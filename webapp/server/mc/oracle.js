@@ -10,10 +10,31 @@
  * so four connections at most: this page must never be the thing that slows
  * the outlets' own stock counts down.
  */
-import oracledb from 'oracledb'
 import { config, missingMcOracle } from '../config.js'
 
 let poolPromise = null
+
+/*
+ * The driver is loaded on first use, not at start-up - 29 Nov 2026. A server
+ * whose install has not fetched `oracledb` yet (the deploy holds new packages
+ * for an admin's approval) must still start; only the MC reads fail, with a
+ * message saying why, instead of the whole app exiting on an import.
+ */
+let driverPromise = null
+function driver() {
+  if (!driverPromise) {
+    driverPromise = import('oracledb')
+      .then((m) => m.default ?? m)
+      .catch((err) => {
+        driverPromise = null
+        if (err?.code === 'ERR_MODULE_NOT_FOUND') {
+          throw new Error("MC reads need the 'oracledb' package, which is not installed on this server yet - run the install (npm ci) once it is approved")
+        }
+        throw err
+      })
+  }
+  return driverPromise
+}
 
 /** The schema is spliced into ALTER SESSION, so it must be a bare identifier. */
 const safeSchema = () => {
@@ -25,8 +46,8 @@ const safeSchema = () => {
 function pool() {
   if (!poolPromise) {
     const schema = safeSchema()
-    poolPromise = oracledb
-      .createPool({
+    poolPromise = driver()
+      .then((oracledb) => oracledb.createPool({
         user: config.mcOracle.user,
         password: config.mcOracle.password,
         connectString: config.mcOracle.connectString,
@@ -46,7 +67,7 @@ function pool() {
         sessionCallback: (conn, _tag, done) => {
           conn.execute(`ALTER SESSION SET CURRENT_SCHEMA = ${schema}`).then(() => done(), done)
         },
-      })
+      }))
       .catch((err) => {
         // A failed pool must not be cached, or one bad start blocks every retry.
         poolPromise = null
@@ -68,6 +89,7 @@ export const mcOracleConfigured = () => missingMcOracle().length === 0
 export async function mcSelect(sql, binds = {}) {
   if (!/^\s*(select|with)\b/i.test(sql)) throw new Error('MC reads are SELECT only')
   if (!mcOracleConfigured()) throw new Error(`MC Oracle is not configured: ${missingMcOracle().join(', ')}`)
+  const oracledb = await driver()
   const p = await pool()
   const conn = await p.getConnection()
   try {
