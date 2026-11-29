@@ -1,5 +1,7 @@
 import { Router } from 'express'
 import { pg } from '../db/accounts.js'
+import { EVENT, enabled as usageEnabled, record as logUsage } from '../usage/log.js'
+import { recordAccessChange } from '../usage/access.js'
 import { generatePassword, hashPassword } from '../auth/passwords.js'
 import { revokeAllForUser } from '../auth/sessions.js'
 import { requireRole } from '../auth/middleware.js'
@@ -149,12 +151,48 @@ const handle = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(n
  * a change that did happen into an error. A failure is logged instead.
  */
 function audit(actorId, action, target, detail) {
+  /*
+   * MIRRORED TO SNOWFLAKE TOO, from 28 Nov 2026.
+   *
+   * Done inside this helper rather than at the twenty call sites, so an
+   * administrative action that is audited is recorded in both places by
+   * construction and a new route cannot be added to one and forgotten in the
+   * other. The PGlite write below is untouched and still the trail the admin
+   * page reads.
+   *
+   * The actor is looked up for its email and name: an admin action is rare -
+   * a few a day - so one small read is nothing, and a usage table where half
+   * the rows name a person and half carry a bare id is a table people have to
+   * join before they can read it.
+   */
+  mirrorAudit(actorId, action, target, detail)
   return pg
     .run(
       'INSERT INTO audit_log (actor_user_id, action, target, detail_json) VALUES (?, ?, ?, ?)',
       [actorId, action, target ?? null, detail ? JSON.stringify(detail) : null]
     )
     .catch((err) => console.warn(`  [admin] could not write an audit row (${err.message})`))
+}
+
+/** Which actions change what somebody is allowed to do. */
+const CHANGES_ACCESS = /^user\.(create|update|delete)$/
+
+async function mirrorAudit(actorId, action, target, detail) {
+  if (!usageEnabled()) return
+  try {
+    const actor = actorId
+      ? await pg.get('SELECT id, email, name, role, department FROM users WHERE id = ?', [actorId])
+      : null
+    if (CHANGES_ACCESS.test(action)) {
+      // Writes the event AND re-mirrors the access table, so the two cannot
+      // disagree about who holds what.
+      recordAccessChange({ actor, action, target, detail })
+      return
+    }
+    logUsage({ type: EVENT.ADMIN, user: actor, action, target, detail, success: true })
+  } catch {
+    /* an audit mirror must never fail the change it is describing */
+  }
 }
 
 async function scopesOf(userId) {

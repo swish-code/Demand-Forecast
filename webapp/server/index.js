@@ -12,6 +12,9 @@ import { purgeExpiredSessions } from './auth/sessions.js'
 import { api } from './routes/api.js'
 import { integration } from './routes/integration.js'
 import { perfMiddleware } from './perf.js'
+import { usageMiddleware } from './usage/middleware.js'
+import { startUsageLog, usageLogStatus } from './usage/log.js'
+import { syncAccess } from './usage/access.js'
 import { auth } from './routes/auth.js'
 import { admin } from './routes/admin.js'
 import { costing } from './routes/costing.js'
@@ -149,6 +152,15 @@ app.use((req, res, next) => {
 
 // Before the routers, so every API request carries a ledger.
 app.use('/api', perfMiddleware)
+
+/*
+ * And a usage row, for the people side of the same question - 28 Nov 2026.
+ *
+ * After `attachUser` above, so the event can name who made the request, and
+ * after `perfMiddleware` so the two listeners fire in a settled order. It
+ * records on 'finish' and never awaits anything; see usage/log.js.
+ */
+app.use('/api', usageMiddleware)
 
 /*
  * Nothing was compressed. Not the JSON, not the bundle.
@@ -441,6 +453,21 @@ const server = app.listen(config.port, async () => {
         `  Local copy on — ${c.rows.toLocaleString()} rows across ${c.brands.length} brand(s), ` +
           `refreshed every ${process.env.CUBE_REFRESH_MINUTES ?? 60} min, full rebuild at ${String(process.env.CUBE_BACKFILL_HOUR ?? 2).padStart(2, '0')}:00`
       )
+    }
+
+    /*
+     * The usage log, and one mirror of who may do what.
+     *
+     * The mirror runs at boot so a restart repairs anything missed while the
+     * app was down - an account created or suspended during an outage would
+     * otherwise sit stale in the warehouse until somebody edited it again.
+     */
+    if (startUsageLog()) {
+      console.log('  Usage log on — sign-ins, page views and access changes go to Snowflake')
+      void syncAccess({ reason: 'startup' })
+    } else {
+      const why = usageLogStatus().enabled ? 'already running' : 'Snowflake not configured, or USAGE_LOG=0'
+      console.log(`  Usage log off (${why})`)
     }
 
     if (startPrewarm()) {

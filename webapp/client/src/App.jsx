@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, fmtDate } from './api.js'
+import { api, fmtDate, setRequestPage } from './api.js'
 import { useData } from './useData.js'
 import { SideNav } from './components/SideNav.jsx'
 import { FilterBar, SLICERS } from './components/FilterBar.jsx'
@@ -1012,6 +1012,18 @@ export default function App({ session, onSignedOut }) {
       return 'summary'
     }
   })
+
+  /*
+   * Tell the API layer which page is open, for the usage log - 28 Nov 2026.
+   *
+   * Set here rather than passed down, because every request made while a tab
+   * is open belongs to that tab and nothing below needs to know. Runs before
+   * paint, so the first request after a tab change already carries the new
+   * name rather than the one being left.
+   */
+  useEffect(() => {
+    setRequestPage(tab)
+  }, [tab])
 
   /*
    * Whether the rail is collapsed, remembered per person.

@@ -29,6 +29,19 @@ function unreachable(message) {
   return err
 }
 
+
+/**
+ * The page the reader is on, sent with each report request.
+ *
+ * A module-level value rather than a parameter on fifty call sites: every
+ * request made while a tab is open belongs to that tab, so the shell sets it
+ * once when the tab changes and nothing else has to carry it.
+ */
+let currentPage = null
+export const setRequestPage = (page) => {
+  currentPage = typeof page === 'string' && page ? page.slice(0, 60) : null
+}
+
 /**
  * What went wrong, in the console, in enough detail to act on.
  *
@@ -105,7 +118,19 @@ async function request(method, path, body, { signal } = {}) {
             ...(method === 'GET'
               ? {}
               : {
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: {
+                    'Content-Type': 'application/json',
+                    /*
+                     * Which page asked - 28 Nov 2026, for the usage log.
+                     *
+                     * The route alone cannot say: Stock Article, Production
+                     * and Swish Bakery all draw /api/component-level, so a
+                     * server-side guess would attribute three pages to one.
+                     * Sent on the report POSTs only; the GET fast path above
+                     * passes no init at all and is left exactly as it was.
+                     */
+                    ...(currentPage ? { 'X-Df-Page': currentPage } : {}),
+                  },
                   body: JSON.stringify(body ?? {}),
                 }),
           }

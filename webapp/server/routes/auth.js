@@ -8,6 +8,15 @@ import {
   sessionCookie,
 } from '../auth/sessions.js'
 import { allowedBrands, loadScope, requireAuth } from '../auth/middleware.js'
+/*
+ * The Snowflake usage log, beside the PGlite one - 28 Nov 2026.
+ *
+ * ADDITIVE: `record` below still writes `login_events` exactly as it did, and
+ * the admin analytics page still reads it. This mirrors the same facts into
+ * the warehouse so sign-ins sit in the same table as what people then did.
+ */
+import { EVENT, record as logUsage, sessionKey } from '../usage/log.js'
+import { syncAccess } from '../usage/access.js'
 import {
   allowedPages,
   maySeeSalesPlan,
@@ -128,6 +137,14 @@ async function sessionPayload(user) {
 
 auth.post('/logout', async (req, res, next) => {
   try {
+    logUsage({
+      type: EVENT.SIGN_OUT,
+      user: req.user,
+      success: true,
+      sessionKey: sessionKey(req.sessionToken),
+      ip: clientIp(req),
+      userAgent: req.headers['user-agent'] ?? null,
+    })
     await revokeSession(req.sessionToken)
   } catch (err) {
     return next(err)
@@ -206,6 +223,15 @@ auth.get('/microsoft/callback', async (req, res) => {
 
     if (user.status !== 'active') {
       record(user.id, identity.email, false, `status_${user.status}`, req)
+      logUsage({
+        type: EVENT.SIGN_IN_FAILED,
+        userId: user.id,
+        email: identity.email,
+        success: false,
+        reason: `status_${user.status}`,
+        ip: clientIp(req),
+        userAgent: req.headers['user-agent'] ?? null,
+      })
       return back({ signin: user.status === 'pending' ? 'pending' : 'blocked', email: identity.email })
     }
 
@@ -216,6 +242,22 @@ auth.get('/microsoft/callback', async (req, res) => {
 
     const token = await createSession(user.id, { ip: req.ip, userAgent: req.headers['user-agent'] })
     await record(user.id, identity.email, true, null, req)
+    logUsage({
+      type: EVENT.SIGN_IN,
+      user,
+      success: true,
+      sessionKey: sessionKey(token),
+      ip: clientIp(req),
+      userAgent: req.headers['user-agent'] ?? null,
+    })
+    /*
+     * A sign-in is the cheapest moment to repair the access mirror: it runs
+     * once per visit rather than per request, and it means an account whose
+     * change was missed - the app down, Snowflake throttled - is correct in
+     * the warehouse the next time its owner appears. Not awaited; a sign-in
+     * must not wait on it.
+     */
+    void syncAccess({ reason: 'sign_in' })
     res.setHeader('Set-Cookie', sessionCookie(token))
     return back({ signin: 'ok' })
   } catch (err) {
