@@ -170,6 +170,25 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
     group: 'planid',
   },
   {
+    /*
+     * Warehouse ID, 30 Nov 2026, on request: the "Current WHS ID" column of the
+     * Swish SPS V3 sheet, joined on the article number by the server - see
+     * `warehouseByArticle` in server/insights/replanPlanning.js. It holds the
+     * warehouse's name, e.g. "MAIN WAREHOUSE (FDC)". Descriptive only: no
+     * total, and it changes no row and no figure.
+     */
+    key: 'Warehouse_ID',
+    label: 'Warehouse ID',
+    hint: 'The warehouse this article is held in, from the "Current WHS ID" column of the Swish SPS V3 sheet. A dash means the sheet does not list the article.',
+    autoWidth: { min: 120 },
+    wrap: true,
+    group: 'planid',
+    // Kept out of the search box so search behaves as before. Delete this line
+    // to make the box find articles by warehouse too.
+    search: false,
+    render: (v) => v || dash('Not listed on the Swish SPS V3 sheet.'),
+  },
+  {
     key: 'Supplier_Name',
     // "Last Supplier Name" until 16 Sep 2026. The source column is
     // [last Supplier Name] and "last" is true of it, but it read as a sort
@@ -615,6 +634,7 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
 const FORMULAS = {
   'Item No.': "The ERP article number. Source: 'RECIPE TABLE'[Item No.]",
   Item: 'The article name',
+  Warehouse_ID: "Source: Swish SPS V3, 'Replan Planning'[Current WHS ID], joined on the article number",
   Supplier_Name: "Source: 'Replan Planning'[last Supplier Name]",
   Purchase_Unit: "Source: 'Replan Planning'[PURCH UNIT]",
   Base_Unit: "Source: 'Replan Planning'[BASE UNIT]. Every quantity below is in this unit",
@@ -706,6 +726,11 @@ const GROUPS = {
       {
         term: 'Article No, Article',
         text: 'What the order will be placed against, and its name. These two identify the row, so they are what the table freezes by default — use the Freeze control to change that.',
+      },
+      {
+        term: 'Warehouse ID',
+        text: 'The warehouse the article is held in, as the Swish SPS V3 sheet records it. A dash means the sheet does not list the article.',
+        formula: "SPS V3 'Replen Planning'[Current WHS ID], matched on Article No",
       },
     ],
   },
@@ -867,6 +892,7 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
         held.set(article, {
           'Item No.': article,
           Item: r.Item ?? null,
+          Warehouse_ID: r.Warehouse_ID ?? null,
           Supplier_Name: r.Supplier_Name ?? null,
           Purchase_Unit: r.Purchase_Unit ?? null,
           Base_Unit: r.Base_Unit ?? null,
@@ -897,6 +923,7 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
       // article carries them, and which one is not knowable from here.
       for (const k of [
         'Item',
+        'Warehouse_ID',
         'Supplier_Name',
         'Purchase_Unit',
         'Base_Unit',

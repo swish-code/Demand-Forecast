@@ -78,6 +78,18 @@ export function readPolicy(raw) {
 }
 
 /**
+ * An article number as a join key: trimmed, and a numeric one without a
+ * trailing ".0" or leading zeros - so 101200054, "101200054 ", "0101200054"
+ * and 101200054.0 are the same article. Added 30 Nov 2026 for the Warehouse ID
+ * join; anything that is not a plain number is only trimmed.
+ */
+export function articleKey(v) {
+  const s = String(v ?? '').trim()
+  const m = /^0*(\d+?)(?:\.0+)?$/.exec(s)
+  return m ? m[1] : s
+}
+
+/**
  * Article number to its planning policy: safety stock, lead time, delivery
  * frequency. One query, because all three sit on the same row of the same sheet.
  *
@@ -85,6 +97,28 @@ export function readPolicy(raw) {
  * rather than showing a page of blanks that look like missing data.
  */
 export async function safetyStockByArticle() {
+  const sheet = await readSheet()
+  return sheet?.policy ?? null
+}
+
+/**
+ * Article number (normalised by `articleKey`) to its warehouse, from
+ * `'Replan Planning'[Current WHS ID]` - the "Current WHS ID" column of the Swish
+ * SPS V3 "Replen Planning" sheet, which is what this Power BI table is loaded
+ * from. Added 30 Nov 2026 for the replenishment table's Warehouse ID column.
+ *
+ * The cell holds the warehouse's NAME ("MAIN WAREHOUSE (FDC)"), not a code.
+ * Measured on 30 Nov 2026: 2,098 codes, every one with exactly one warehouse,
+ * three warehouses in all. Should a code ever carry two, both are kept and
+ * joined with " / " in sorted order - one value per article, so the table's
+ * row count cannot change because of it.
+ */
+export async function warehouseByArticle() {
+  const sheet = await readSheet()
+  return sheet?.warehouse ?? null
+}
+
+async function readSheet() {
   const fm = source()
   if (!fm?.datasetId) return null
 
@@ -93,7 +127,8 @@ export async function safetyStockByArticle() {
    * A safety stock policy changes when somebody revises the planning sheet,
    * which is nothing like per request.
    */
-  return cached('replan:safety-stock', async () => {
+  // `-v2` from 30 Nov 2026, when the warehouse joined the read.
+  return cached('replan:safety-stock-v2', async () => {
     const rows = await executeQuery(
       `EVALUATE
 SUMMARIZECOLUMNS(
@@ -104,17 +139,25 @@ SUMMARIZECOLUMNS(
   'Replan Planning'[last Supplier Name],
   'Replan Planning'[PURCH UNIT],
   'Replan Planning'[BASE UNIT],
-  'Replan Planning'[CURRENT STOCK WAC]
+  'Replan Planning'[CURRENT STOCK WAC],
+  'Replan Planning'[Current WHS ID]
 )`,
       fm.datasetId,
       { bulk: true, workspace: fm.workspaceId || undefined }
     )
 
     const out = new Map()
+    const whs = new Map()
     for (const r of rows) {
       const article = String(r.Code ?? '').trim()
       // 22 rows carry no article number and cannot be matched to anything.
       if (!article) continue
+      const wh = String(r['Current WHS ID'] ?? '').trim()
+      if (wh) {
+        const key = articleKey(article)
+        if (!whs.has(key)) whs.set(key, new Set())
+        whs.get(key).add(wh)
+      }
       const held = {
         ss: readPolicy(r.SS),
         lead: readPolicy(r['LEAD TIME']),
@@ -165,7 +208,8 @@ SUMMARIZECOLUMNS(
       if (!held.ss.text && !held.lead.text && !held.freq.text) continue
       out.set(article, held)
     }
-    return out
+    const warehouse = new Map([...whs].map(([k, set]) => [k, [...set].sort().join(' / ')]))
+    return { policy: out, warehouse }
   })
 }
 

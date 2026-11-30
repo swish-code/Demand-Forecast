@@ -338,7 +338,7 @@ export function planningSheets(rows, cols, { dateFrom, dateTo, days, today, asOf
     [{ v: 'Values, not formulas:', s: S.LABEL }],
     [
       {
-        v: 'Article, supplier, units, WH forecast, outbound, SOH, pending qty, SS days, lead time, delivery freq.',
+        v: 'Article, warehouse ID, supplier, units, WH forecast, outbound, SOH, pending qty, SS days, lead time, delivery freq.',
         s: 0,
       },
     ],

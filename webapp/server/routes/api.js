@@ -118,6 +118,8 @@ import { packByArticle, canRound, roundToPack } from '../insights/stdPkg.js'
 import {
   safetyStockByArticle,
   safetyStockQty,
+  warehouseByArticle,
+  articleKey,
 } from '../insights/replanPlanning.js'
 import { salesRunRate } from '../insights/salesRunRate.js'
 import {
@@ -2599,7 +2601,7 @@ async function withSafetyStock(rows, filters, grain, admin) {
    * planning table below Article Detail needs it for DTL; nothing already on
    * the page can stand in for it.
    */
-  const [held, now] = await Promise.all([
+  const [held, now, whOf] = await Promise.all([
     safetyStockByArticle().catch((err) => {
       console.warn(`  [safety-stock] ${err.message.slice(0, 90)}`)
       return null
@@ -2608,6 +2610,8 @@ async function withSafetyStock(rows, filters, grain, admin) {
       console.warn(`  [wh-stock-now] ${err.message.slice(0, 90)}`)
       return null
     }),
+    // Same query as the policy above, read once - see `insights/replanPlanning.js`.
+    warehouseByArticle().catch(() => null),
   ])
   if (!held) return rows
 
@@ -2661,11 +2665,21 @@ async function withSafetyStock(rows, filters, grain, admin) {
             WH_SOH_Read_On: readOn && now?.asOf && readOn !== now.asOf ? readOn : null,
           }
 
+    /*
+     * Warehouse ID, 30 Nov 2026: SPS V3's "Current WHS ID" for the article, on
+     * the same row as the other planning stamps. Stamped with or without a
+     * policy row; an article the sheet does not list gets nothing, and the
+     * table shows a dash.
+     */
+    const wh = whOf?.get(articleKey(article))
+    const whStamp = wh ? { Warehouse_ID: wh } : null
+
     const policy = held.get(article)
-    if (!policy) return stock ? { ...r, ...stock } : r
+    if (!policy) return stock || whStamp ? { ...r, ...stock, ...whStamp } : r
     return {
       ...r,
       ...stock,
+      ...whStamp,
       // All three as written in the sheet: "15", "NoNeed", "OnDemand", "3".
       Safety_Stock_Days: policy.ss.text,
       Safety_Stock_Qty: safetyStockQty(policy.ss.days, r.WH_Constant_Forecast_Qty, windowDays),

@@ -780,8 +780,11 @@ export function DataTable({
     const q = query.trim().toLowerCase()
     if (!q) return rows
     // Searches what is on screen. Matching a hidden column would return rows
-    // with no visible reason for being there.
-    return rows.filter((r) => shown.some((c) => String(r[c.key] ?? '').toLowerCase().includes(q)))
+    // with no visible reason for being there. A column marked `search: false`
+    // is left out (30 Nov 2026, Warehouse ID on Replenishment Planning).
+    return rows.filter((r) =>
+      shown.some((c) => c.search !== false && String(r[c.key] ?? '').toLowerCase().includes(q))
+    )
   }, [rows, query, shown])
 
   const sorted = useMemo(() => {
