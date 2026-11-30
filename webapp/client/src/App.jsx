@@ -263,7 +263,7 @@ const PAGES = [
      * the exception: Direct Transfer means "the warehouse issued this article
      * to this brand inside the window".
      */
-    slicers: ['location', 'date', 'item', 'nodeType', 'category', 'supply', 'channel', 'transferStatus', 'recipeKind', 'transferType', 'newArticle', 'status'],
+    slicers: ['location', 'date', 'item', 'nodeType', 'category', 'supply', 'channel', 'transferStatus', 'recipeKind', 'newArticle', 'status'],
   },
   {
     /*
@@ -620,7 +620,7 @@ const PAGES = [
       //
       // A prep step still has no article number and so no status at all, which
       // means ANY Status selection hides every PREP row on this page.
-      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferStatus', 'status', 'recipeKind', 'transferType', 'newArticle'],
+      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferStatus', 'status', 'recipeKind', 'newArticle'],
     },
     {
       id: 'src-bakery',
@@ -661,7 +661,9 @@ const PAGES = [
        * for whoever maintains the classification, not a site's work list.
        */
       // Transaction Type and Transfer Status - see the note on Production.
-      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferStatus', 'recipeKind', 'transferType', 'newArticle'],
+      // Transfer type slicer removed 30 Nov 2026, on request, here and on
+      // Stock Article and Production, with its three columns.
+      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferStatus', 'recipeKind', 'newArticle'],
     },
     {
       /*
