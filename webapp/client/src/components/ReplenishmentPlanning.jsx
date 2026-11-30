@@ -559,8 +559,10 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
         label: `${ord} delivery by`,
         hint:
           n === 1
-            ? 'When the first delivery is due: the first selected day plus (DTL - SS days). A date in the past means it is already late.'
-            : `When the ${ord} delivery is due: the ${ordinal(n - 1)} delivery date plus how long the ${ordinal(n - 1)} delivery lasts (its quantity ÷ Per day qty).`,
+            ? 'When the first delivery is due: the first selected day plus (DTL - SS days). A date before today is shown as tomorrow.'
+            : n === 2
+              ? 'When the 2nd delivery is due: the 1st delivery date (before any move to tomorrow) plus how long the 1st delivery lasts (its quantity ÷ Per day qty) - less SS days when DTL is below SS days. A date before today is shown as tomorrow.'
+              : `When the ${ord} delivery is due: the ${ordinal(n - 1)} delivery date (before any move to tomorrow) plus how long the ${ordinal(n - 1)} delivery lasts (its quantity ÷ Per day qty). A date before today is shown as tomorrow.`,
         width: 130,
         group: 'plansplit',
         render: (v, row) =>
@@ -584,10 +586,10 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
         label: `${ord} delivery qty`,
         hint:
           n === 1
-            ? 'How much comes in the first delivery. Delivery Freq 1: Req Qty. Otherwise Req Qty ÷ Delivery Freq, plus (SS days − DTL) × Per day qty when DTL is below SS days.'
+            ? 'How much comes in the first delivery. Delivery Freq 1: Req Qty. DTL below SS days: ss + (Req Qty − ss) ÷ Delivery Freq, where ss = (SS days − DTL − 1) × Per day qty, kept between 0 and Req Qty. Otherwise Req Qty ÷ Delivery Freq.'
             : n === 2
-              ? 'DTL below SS days: 1st delivery qty − Req Qty ÷ Delivery Freq. Otherwise Req Qty ÷ Delivery Freq, the last delivery taking whatever is left of Req Qty.'
-              : `Req Qty ÷ Delivery Freq. When DTL is not below SS days, the last delivery takes whatever is left of Req Qty.`,
+              ? 'The same share as the deliveries before the last (Req Qty ÷ Delivery Freq, or (Req Qty − ss) ÷ Delivery Freq when DTL is below SS days); the last delivery takes whatever is left, so the deliveries add up to Req Qty.'
+              : `The same share as the 2nd; the last delivery takes whatever is left, so the deliveries add up to Req Qty.`,
         autoWidth: true,
         num: true,
         group: 'plansplit',
@@ -664,12 +666,13 @@ const FORMULAS = {
   Lead_Time_Days: "Source: 'Replan Planning'[LEAD TIME], in days",
   Delivery_Freq:
     "Source: 'Replan Planning'[DeliveryFreq], a count of deliveries. The source does not state the period",
-  D1_Date: '(first selected day + DTL) - SS days',
+  D1_Date: '(first selected day + DTL) - SS days. A date before today is shown as tomorrow',
   D1_Qty:
-    'Delivery Freq 1: Req Qty. DTL < SS days: ((SS days - DTL) x Per day qty) + Req Qty / Delivery Freq. Otherwise: Req Qty / Delivery Freq',
-  D2_Date: '1st delivery qty / Per day qty + 1st delivery by. Blank on a Delivery Freq of 1',
+    'Delivery Freq 1: Req Qty. DTL < SS days: ss + (Req Qty - ss) / Delivery Freq, ss = MIN(Req Qty, MAX(0, (SS days - DTL - 1) x Per day qty)). Otherwise: Req Qty / Delivery Freq',
+  D2_Date:
+    'DTL < SS days: (1st qty / Per day qty + unmoved 1st date) - SS days. Otherwise: 1st qty / Per day qty + unmoved 1st date. Before today: tomorrow. Blank on a Delivery Freq of 1',
   D2_Qty:
-    'DTL < SS days: 1st delivery qty - Req Qty / Delivery Freq. Otherwise: Req Qty / Delivery Freq, or Req Qty - 1st delivery qty when it is the last delivery',
+    'Last delivery: Req Qty - 1st delivery qty. Otherwise the share: Req Qty / Delivery Freq, or (Req Qty - ss) / Delivery Freq when DTL < SS days',
 }
 
 /**
@@ -698,8 +701,8 @@ export function csvNotes(cols, { dateFrom, dateTo, days, asOf, today }) {
     const generated =
       nth && Number(nth[1]) > 2
         ? nth[2] === 'Qty'
-          ? 'Req Qty / Delivery Freq. When DTL >= SS days the last delivery is Req Qty - all earlier deliveries'
-          : `${ordinal(Number(nth[1]) - 1)} delivery qty / Per day qty + ${ordinal(Number(nth[1]) - 1)} delivery by`
+          ? 'The share (Req Qty / Delivery Freq, or (Req Qty - ss) / Delivery Freq when DTL < SS days); the last delivery is Req Qty - all earlier deliveries'
+          : `${ordinal(Number(nth[1]) - 1)} delivery qty / Per day qty + unmoved ${ordinal(Number(nth[1]) - 1)} delivery date. Before today: tomorrow`
         : ''
     out.push([c.label, FORMULAS[c.key] ?? generated])
   }
@@ -846,23 +849,23 @@ const GROUPS = {
     help: [
       {
         term: '1st delivery by',
-        text: 'When the first delivery is due. Counted from the FIRST SELECTED DAY, as the business’s delivery-date sheet does - so it equals Req Date + Lead Time only when the range starts today.',
+        text: 'When the first delivery is due. Counted from the FIRST SELECTED DAY, as the business’s delivery-date sheet does - so it equals Req Date + Lead Time only when the range starts today. Any delivery date before today is shown as tomorrow.',
         formula: '(first selected day + DTL) - SS days',
       },
       {
         term: '1st delivery qty',
         text: 'Delivery Freq 1: the whole Req Qty. Otherwise it depends on DTL against SS days.',
-        formula: 'DTL < SS days: ((SS days - DTL) x Per day qty) + Req Qty / Delivery Freq.  DTL >= SS days: Req Qty / Delivery Freq',
+        formula: 'DTL < SS days: ss + (Req Qty - ss) / Delivery Freq, ss = MIN(Req Qty, MAX(0, (SS days - DTL - 1) x Per day qty)).  DTL >= SS days: Req Qty / Delivery Freq',
       },
       {
         term: '2nd and later delivery by',
-        text: 'The delivery before it, pushed out by how long that delivery lasts at the daily rate. Blank past the article’s Delivery Freq, or with no daily rate.',
-        formula: 'previous delivery qty / Per day qty + previous delivery by',
+        text: 'The delivery before it - its date as calculated, before any move to tomorrow - pushed out by how long it lasts at the daily rate. The 2nd also takes off SS days when DTL is below SS days. Blank past the article’s Delivery Freq, for a delivery of 0, or with no daily rate.',
+        formula: 'previous delivery qty / Per day qty + previous delivery by  (2nd, DTL < SS days: then - SS days)',
       },
       {
         term: '2nd and later delivery qty',
-        text: 'DTL < SS days: the 2nd is 1st qty - Req Qty / Delivery Freq, and every later one Req Qty / Delivery Freq. Otherwise Req Qty / Delivery Freq each, the last taking whatever is left of Req Qty. 0 past the article’s Delivery Freq.',
-        example: 'Deliveries 3 and up are an extension of the sheet, which defines only the first two. When DTL is below SS days the deliveries add up to more than Req Qty, as the sheet’s first delivery does.',
+        text: 'The same share each, the last taking whatever is left, so the deliveries always add up to Req Qty. 0 past the article’s Delivery Freq.',
+        example: 'Deliveries 3 and up are an extension of the sheet, which defines only the first two.',
       },
     ],
   },

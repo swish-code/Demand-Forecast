@@ -740,10 +740,12 @@ Target Cover   = (last selected date - stock-out date) + SS days`,
     source: LOCAL,
     expression: `1st delivery by  = (first selected day + DTL) - SS days
 1st delivery qty = Delivery Freq 1:  Req Qty
-                   DTL < SS days:    ((SS days - DTL) * Per day qty) + Req Qty / Delivery Freq
-                   DTL >= SS days:   Req Qty / Delivery Freq`,
+                   DTL < SS days:    ss + (Req Qty - ss) / Delivery Freq
+                                     ss = MIN(Req Qty, MAX(0, (SS days - DTL - 1) * Per day qty))
+                   DTL >= SS days:   Req Qty / Delivery Freq
+any delivery date before today is shown as tomorrow`,
     detail:
-      'From the business’s DELIVERY_DATE_LOGIC sheet, 30 Nov 2026. The date counts from the FIRST ' +
+      'From the business’s NEW DELIVERY LOGIC sheet, 30 Nov 2026. The date counts from the FIRST ' +
       'DAY OF THE SELECTED RANGE, so it equals Req Date + Lead Time only when the range starts today. ' +
       'A blank, zero or non-numeric Delivery Freq counts as one delivery. Blank without a DTL or a day ' +
       'count for SS. When Req Qty is 0 every quantity is 0 and no date is shown.',
@@ -754,18 +756,19 @@ Target Cover   = (last selected date - stock-out date) + SS days`,
     visual: 'Replenishment Planning — 2nd and later deliveries',
     label: 'Later deliveries',
     source: LOCAL,
-    expression: `k-th delivery by  = (k-1)th delivery qty / Per day qty + (k-1)th delivery by
-2nd delivery qty  = DTL < SS days:  1st qty - Req Qty / Delivery Freq
-                    otherwise:      Req Qty - 1st qty (Delivery Freq 2)
-k-th delivery qty = DTL < SS days:  Req Qty / Delivery Freq
-                    otherwise:      Req Qty / Delivery Freq, the last = Req Qty - all earlier`,
+    expression: `2nd delivery by   = DTL < SS days: ((1st qty / Per day qty) + 1st by) - SS days
+                    otherwise:      (1st qty / Per day qty) + 1st by
+k-th delivery by  = (k-1)th delivery qty / Per day qty + (k-1)th delivery by   (k >= 3)
+                    every "by" here is the date before any move to tomorrow
+k-th delivery qty = the share (Req Qty / Delivery Freq; DTL < SS days: (Req Qty - ss) / Delivery Freq)
+last delivery qty = Req Qty - all earlier deliveries`,
     detail:
       'The sheet defines the first two deliveries; the third and later follow the same date rule and ' +
       'the quantity rule above, an extension agreed on 30 Nov 2026 (`laterDeliveryQty` in ' +
       'client/src/replenishment.js). With no daily rate the dates after the first are blank and ' +
-      'their quantities 0. Slots past the article’s Delivery Freq show 0. When DTL is below SS days ' +
-      'the deliveries add up to more than Req Qty, because the sheet’s first delivery adds the ' +
-      'shortfall below the buffer on top of an equal share.',
+      'their quantities 0. Slots past the article’s Delivery Freq show 0. The deliveries always add ' +
+      'up to Req Qty. A delivery of 0 has no date, and a date before today is shown as tomorrow ' +
+      '(the sheet’s "make all next day delivery"; `clampToNextDay`).',
   },
   {
     id: 'plan-buffered',
