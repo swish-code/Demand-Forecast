@@ -70,8 +70,13 @@ const REQUEST_DEADLINE_MS = Number(process.env.PBI_DEADLINE_MS) || 20_000
  * instruction because a hang-budget expired is how a page that would have
  * loaded fine ends up showing "Power BI throttled the request". Waiting is the
  * correct response to being asked to wait.
+ *
+ * 150 seconds from 30 Nov 2026 (was 75). Power BI's Retry-After is 60 seconds,
+ * so 75 covered ONE wait: a second refusal in a busy minute - a server restart
+ * with an empty cache while the prewarm runs - failed the Stock Article page
+ * with "Power BI throttled the request (429)". 150 rides out two.
  */
-const THROTTLE_DEADLINE_MS = Number(process.env.PBI_THROTTLE_DEADLINE_MS) || 75_000
+const THROTTLE_DEADLINE_MS = Number(process.env.PBI_THROTTLE_DEADLINE_MS) || 150_000
 
 /** `fetch` buries the real reason one or two levels down in `cause`. */
 function causeChain(err) {
