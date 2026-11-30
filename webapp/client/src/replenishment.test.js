@@ -20,8 +20,12 @@ test('1) the sheet’s own Case 1 example (row 21)', () => {
   close(sum(d), 2188, 'total')
   assert.equal(d[0].rawMs, at('2026-11-17T00:00:00'))
   assert.equal(d[0].ms, at('2026-12-01T00:00:00'), '17 Nov is before today: shown 1 Dec')
-  closeMs(d[1].rawMs, at('2026-12-02T06:10:22.616'), 'd2 raw, as the sheet’s I21')
-  assert.equal(d[1].ms, d[1].rawMs, '2 Dec is not before today')
+  // The 2nd is counted from the date the 1st is SHOWN on (1 Dec): 1 Dec + 30.26 - 15.
+  closeMs(d[1].rawMs, at('2026-12-16T06:10:22.616'), 'd2 from the moved 1st')
+  assert.equal(d[1].ms, d[1].rawMs, '16 Dec is not before today')
+  // With nothing moved (no today), it is exactly the sheet's I21: 2 Dec 06:10.
+  const sheet = deliverySchedule({ startMs: S, perDay: 45.1, dtl: 2, ss: 15, freq: 2, reqQty: 2188 }).deliveries
+  closeMs(sheet[1].ms, at('2026-12-02T06:10:22.616'), 'd2 as the sheet’s I21')
 })
 
 test('2) Case 2: a first delivery due today is NOT moved', () => {
@@ -48,17 +52,15 @@ test('4) Delivery Freq = 1: past date moved to tomorrow, one delivery', () => {
   assert.equal(s.deliveries[0].qty, 70)
 })
 
-test('5) Case 1, Freq 3: chained from RAW dates, not moved ones', () => {
+test('5) Case 1, Freq 3: each date counted from the one before AS SHOWN', () => {
   const { deliveries: d } = run({ dtl: 2, ss: 10, freq: 3, reqQty: 90 })
   close(case1Buffer({ ss: 10, dtl: 2, perDay: 3, reqQty: 90 }), 21, 'ss')
   d.forEach((x, i) => close(x.qty, [44, 23, 23][i], `q${i + 1}`))
   close(sum(d), 90, 'total')
   assert.equal(d[0].rawMs, at('2026-11-22T00:00:00'))
-  closeMs(d[1].rawMs, at('2026-11-26T16:00:00'), 'd2 raw')
-  closeMs(d[2].rawMs, at('2026-12-04T08:00:00'), 'd3 raw = d2 raw + 23/3 days')
   assert.equal(d[0].ms, at('2026-12-01T00:00:00'))
-  assert.equal(d[1].ms, at('2026-12-01T00:00:00'))
-  closeMs(d[2].ms, at('2026-12-04T08:00:00'), 'd3 shown')
+  closeMs(d[1].ms, at('2026-12-05T16:00:00'), 'd2 = 1 Dec + 44/3 - 10')
+  closeMs(d[2].ms, at('2026-12-13T08:00:00'), 'd3 = d2 + 23/3 days')
 })
 
 test('6) Case 3, Freq 3', () => {
@@ -84,8 +86,7 @@ test('8) SS floor: DTL within a day of SS gives ss = 0, never negative', () => {
   close(d[1].qty, 35, 'q2')
   assert.equal(d[0].rawMs, at('2026-11-29T12:00:00'))
   assert.equal(d[0].ms, at('2026-12-01T00:00:00'))
-  closeMs(d[1].rawMs, at('2026-12-01T04:00:00'), 'd2 raw')
-  closeMs(d[1].ms, at('2026-12-01T04:00:00'), 'd2 shown, 1 Dec')
+  closeMs(d[1].ms, at('2026-12-02T16:00:00'), 'd2 = 1 Dec + 35/3 - 10')
 })
 
 test('9) SS cap: ss above Req Qty is capped; a 0 delivery has no date', () => {

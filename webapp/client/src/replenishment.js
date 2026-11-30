@@ -50,9 +50,10 @@ export function laterDeliveryQty({ k, freq, share, reqQty, earlierSum }) {
 /**
  * The sheet's row 26: "if Delivery dates are older than Today, make all next day
  * delivery". A delivery whose calendar day is before today is shown as TOMORROW;
- * one due today is left alone. Display only - later dates are chained from the
- * raw date, as the sheet's I21 chains from G21. Kept here so the rule can be
- * changed in one place. Both arguments are UTC-midnight-based milliseconds.
+ * one due today is left alone. Each later delivery is then counted from the
+ * date the one before it is SHOWN on (30 Nov 2026, on request), so a moved 1st
+ * delivery moves the 2nd with it. Kept here so the rule can be changed in one
+ * place. Both arguments are UTC-midnight-based milliseconds.
  */
 export function clampToNextDay(rawMs, todayMs) {
   if (rawMs === null || rawMs === undefined || todayMs === null || todayMs === undefined) return rawMs ?? null
@@ -90,18 +91,21 @@ const snapZero = (q) => (Math.abs(q) < 1e-9 ? 0 : q)
  *   Freq 1:        1st qty = F
  *   Case 1 (C < D):  ss = (D - C - 1) * B  (guarded, see case1Buffer)
  *                    share = (F - ss) / E;  1st qty = ss + share
- *                    2nd by (raw) = ((1st qty / B) + 1st by) - D
+ *                    2nd by = ((1st qty / B) + 1st by) - D
  *   Case 2 (C = D), Case 3 (C > D):
  *                    share = F / E;  1st qty = share
- *                    2nd by (raw) = (1st qty / B) + 1st by
- *   k >= 3:          k-th by (raw) = (k-1)th qty / B + (k-1)th by   (no - D)
+ *                    2nd by = (1st qty / B) + 1st by
+ *   k >= 3:          k-th by = (k-1)th qty / B + (k-1)th by   (no - D)
  *   quantities after the first: laterDeliveryQty
- *   every date shown: clampToNextDay(raw, T)
+ *   every date shown: clampToNextDay(date, T), and every "by" on the right of
+ *   these formulas is the date the delivery before was SHOWN on - so when the
+ *   1st is moved to tomorrow, the 2nd is counted from tomorrow (30 Nov 2026).
  *
  * Dates are fractional days and nothing is rounded here; the table rounds for
  * display only. A delivery of quantity 0 has no date. Returns null when DTL or
  * SS is missing (the columns show a dash), otherwise
- * `{ count, deliveries: [{ n, ms, rawMs, qty }] }` - `ms` is the date shown.
+ * `{ count, deliveries: [{ n, ms, rawMs, qty }] }` - `ms` is the date shown,
+ * `rawMs` the date before its own move to tomorrow.
  */
 export function deliverySchedule({ startMs, todayMs = null, perDay, dtl, ss, freq, reqQty }) {
   if (dtl === null || dtl === undefined || ss === null || ss === undefined) return null
@@ -127,12 +131,16 @@ export function deliverySchedule({ startMs, todayMs = null, perDay, dtl, ss, fre
   }
 
   const shown = (rawMs, qty) => (qty > 0 ? clampToNextDay(rawMs, todayMs) : null)
+  // The date the next delivery is counted from: this one's, after any move to
+  // tomorrow - even for a delivery of 0, which shows no date but still has one.
+  const anchor = (rawMs) => (rawMs === null ? null : clampToNextDay(rawMs, todayMs))
 
   if (E === 1) {
     // Delivery Freq = 1: 1st delivery qty = F.
     return { count: 1, deliveries: [{ n: 1, ms: shown(d1, F), rawMs: d1, qty: F }] }
   }
 
+  const a1 = anchor(d1)
   let share
   let q1
   let d2Raw
@@ -141,17 +149,17 @@ export function deliverySchedule({ startMs, todayMs = null, perDay, dtl, ss, fre
     const buffer = case1Buffer({ ss, dtl, perDay: B, reqQty: F })
     share = (F - buffer) / E
     q1 = buffer + share
-    d2Raw = B > 0 ? d1 + (q1 / B - ss) * DAY : null
+    d2Raw = B > 0 ? a1 + (q1 / B - ss) * DAY : null
   } else if (dtl === ss) {
     // Case 2, DTL = SS.
     share = F / E
     q1 = share
-    d2Raw = B > 0 ? d1 + (q1 / B) * DAY : null
+    d2Raw = B > 0 ? a1 + (q1 / B) * DAY : null
   } else {
     // Case 3, DTL > SS: identical to Case 2 in the sheet, kept as its own branch.
     share = F / E
     q1 = share
-    d2Raw = B > 0 ? d1 + (q1 / B) * DAY : null
+    d2Raw = B > 0 ? a1 + (q1 / B) * DAY : null
   }
 
   const out = [{ n: 1, ms: shown(d1, q1), rawMs: d1, qty: q1 }]
@@ -159,8 +167,8 @@ export function deliverySchedule({ startMs, todayMs = null, perDay, dtl, ss, fre
   let sum = q1
   for (let k = 2; k <= E; k++) {
     const qty = laterDeliveryQty({ k, freq: E, share, reqQty: F, earlierSum: sum })
-    // k = 2 uses the case's own rule; k >= 3 = (k-1)th qty / B + (k-1)th by, raw.
-    const rawMs = k === 2 ? d2Raw : B > 0 && prev.rawMs !== null ? prev.rawMs + (prev.qty / B) * DAY : null
+    // k = 2 uses the case's own rule; k >= 3 = (k-1)th qty / B + (k-1)th by as moved.
+    const rawMs = k === 2 ? d2Raw : B > 0 && prev.rawMs !== null ? anchor(prev.rawMs) + (prev.qty / B) * DAY : null
     const q = B > 0 ? qty : 0
     const d = { n: k, ms: rawMs === null ? null : shown(rawMs, q), rawMs, qty: q }
     out.push(d)

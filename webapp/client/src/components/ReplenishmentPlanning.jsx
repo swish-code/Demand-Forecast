@@ -31,12 +31,13 @@
  * amount already distributed, which is the opposite of the reading the column
  * is for.
  */
-import { useMemo } from 'react'
+import { Fragment, useMemo } from 'react'
 import { exportFileName } from '../exportName.js'
 import { fmtQty, fmtPct, downloadCsv } from '../api.js'
 import { Panel, Pill, ChartSkeleton } from '../components/ui.jsx'
 import { DataTable } from '../components/DataTable.jsx'
-import { IconDownload } from '../components/Icons.jsx'
+import { Popover } from '../components/Popover.jsx'
+import { IconDownload, IconInfo } from '../components/Icons.jsx'
 import { planFor, windowDays } from '../replenishment.js'
 import { downloadXlsx } from '../xlsx.js'
 import { planningSheets } from '../replenishmentXlsx.js'
@@ -561,8 +562,8 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
           n === 1
             ? 'When the first delivery is due: the first selected day plus (DTL - SS days). A date before today is shown as tomorrow.'
             : n === 2
-              ? 'When the 2nd delivery is due: the 1st delivery date (before any move to tomorrow) plus how long the 1st delivery lasts (its quantity ÷ Per day qty) - less SS days when DTL is below SS days. A date before today is shown as tomorrow.'
-              : `When the ${ord} delivery is due: the ${ordinal(n - 1)} delivery date (before any move to tomorrow) plus how long the ${ordinal(n - 1)} delivery lasts (its quantity ÷ Per day qty). A date before today is shown as tomorrow.`,
+              ? 'When the 2nd delivery is due: the 1st delivery date as shown (after any move to tomorrow) plus how long the 1st delivery lasts (its quantity ÷ Per day qty) - less SS days when DTL is below SS days. A date before today is shown as tomorrow.'
+              : `When the ${ord} delivery is due: the ${ordinal(n - 1)} delivery date as shown (after any move to tomorrow) plus how long the ${ordinal(n - 1)} delivery lasts (its quantity ÷ Per day qty). A date before today is shown as tomorrow.`,
         width: 130,
         group: 'plansplit',
         render: (v, row) =>
@@ -670,7 +671,7 @@ const FORMULAS = {
   D1_Qty:
     'Delivery Freq 1: Req Qty. DTL < SS days: ss + (Req Qty - ss) / Delivery Freq, ss = MIN(Req Qty, MAX(0, (SS days - DTL - 1) x Per day qty)). Otherwise: Req Qty / Delivery Freq',
   D2_Date:
-    'DTL < SS days: (1st qty / Per day qty + unmoved 1st date) - SS days. Otherwise: 1st qty / Per day qty + unmoved 1st date. Before today: tomorrow. Blank on a Delivery Freq of 1',
+    'DTL < SS days: (1st qty / Per day qty + 1st date as shown) - SS days. Otherwise: 1st qty / Per day qty + 1st date as shown. Before today: tomorrow. Blank on a Delivery Freq of 1',
   D2_Qty:
     'Last delivery: Req Qty - 1st delivery qty. Otherwise the share: Req Qty / Delivery Freq, or (Req Qty - ss) / Delivery Freq when DTL < SS days',
 }
@@ -702,12 +703,63 @@ export function csvNotes(cols, { dateFrom, dateTo, days, asOf, today }) {
       nth && Number(nth[1]) > 2
         ? nth[2] === 'Qty'
           ? 'The share (Req Qty / Delivery Freq, or (Req Qty - ss) / Delivery Freq when DTL < SS days); the last delivery is Req Qty - all earlier deliveries'
-          : `${ordinal(Number(nth[1]) - 1)} delivery qty / Per day qty + unmoved ${ordinal(Number(nth[1]) - 1)} delivery date. Before today: tomorrow`
+          : `${ordinal(Number(nth[1]) - 1)} delivery qty / Per day qty + ${ordinal(Number(nth[1]) - 1)} delivery date as shown. Before today: tomorrow`
         : ''
     out.push([c.label, FORMULAS[c.key] ?? generated])
   }
   return out
 }
+
+/*
+ * The "Delivery logic" reference beside the downloads - 30 Nov 2026, on
+ * request. Plain words for the rules in `deliverySchedule` (replenishment.js);
+ * the examples are the NEW DELIVERY LOGIC sheet's own rows 21 and 25.
+ */
+const DELIVERY_HELP = [
+  {
+    term: 'Terms',
+    text: 'Per day = daily need. DTL = days the current stock lasts. SS = safety-stock days. Freq = number of deliveries. Req = quantity to order. Start = first day of the selected range.',
+  },
+  {
+    term: '1st delivery date (every case)',
+    text: 'The day stock falls to the safety level.',
+    formula: 'Start + DTL − SS',
+    example: 'Start 30 Nov, DTL 2, SS 15 → 17 Nov.',
+  },
+  {
+    term: 'Delivery Freq = 1',
+    text: 'One delivery of the whole Req Qty, on the 1st delivery date. A blank or 0 Delivery Freq counts as 1.',
+    example: 'Req 70 → one delivery of 70.',
+  },
+  {
+    term: 'DTL below SS (stock runs short of the buffer)',
+    text: 'The shortfall below the buffer comes first, then the rest is shared out. The 2nd date comes back by SS days.',
+    formula:
+      'safety part = (SS − DTL − 1) × Per day, kept between 0 and Req · share = (Req − safety part) ÷ Freq · 1st qty = safety part + share · 2nd date = (1st date + 1st qty ÷ Per day) − SS',
+    example:
+      'Per day 45.1, DTL 2, SS 15, Freq 2, Req 2,188 → safety part 541.2, share 823.4. 1st: 1,364.6 on 17 Nov. 2nd: 823.4 on 2 Dec. If today is 30 Nov, 17 Nov is moved to 1 Dec, so the 2nd becomes 1 Dec + 30.3 − 15 = 16 Dec.',
+  },
+  {
+    term: 'DTL equal to or above SS',
+    text: 'Req is split evenly. Each date is the one before plus how long that delivery lasts.',
+    formula: 'each qty = Req ÷ Freq · 2nd date = 1st date + 1st qty ÷ Per day',
+    example: 'Per day 3, DTL 15, SS 10, Freq 2, Req 70 → 35 on 5 Dec and 35 on 16 Dec.',
+  },
+  {
+    term: '3rd delivery and later',
+    text: 'Same share each time; the last delivery takes whatever is left, so the deliveries always add up to Req Qty. Each date = the previous date + its qty ÷ Per day (no SS taken off).',
+    example: 'Per day 3, DTL 15, SS 10, Freq 3, Req 90 → 30 / 30 / 30 on 5, 15 and 25 Dec.',
+  },
+  {
+    term: 'Dates before today',
+    text: 'Any delivery date before today is shown as tomorrow. A date that is today stays. The next delivery is then counted from the moved date.',
+    example: 'Today 30 Nov: a 17 Nov delivery shows as 1 Dec, and the 2nd delivery is counted from 1 Dec.',
+  },
+  {
+    term: 'When columns are blank',
+    text: 'Req Qty 0: every quantity is 0 and no date is shown. A delivery of 0 has no date. No DTL or no SS: the delivery columns stay blank. Slots past the article’s Delivery Freq show 0.',
+  },
+]
 
 const GROUPS = {
   /*
@@ -859,7 +911,7 @@ const GROUPS = {
       },
       {
         term: '2nd and later delivery by',
-        text: 'The delivery before it - its date as calculated, before any move to tomorrow - pushed out by how long it lasts at the daily rate. The 2nd also takes off SS days when DTL is below SS days. Blank past the article’s Delivery Freq, for a delivery of 0, or with no daily rate.',
+        text: 'The delivery before it - its date as shown, after any move to tomorrow - pushed out by how long it lasts at the daily rate. The 2nd also takes off SS days when DTL is below SS days. Blank past the article’s Delivery Freq, for a delivery of 0, or with no daily rate.',
         formula: 'previous delivery qty / Per day qty + previous delivery by  (2nd, DTL < SS days: then - SS days)',
       },
       {
@@ -1039,6 +1091,48 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
       fill
       tools={
         <>
+        {/*
+          * How the delivery dates and quantities are worked out - 30 Nov 2026,
+          * on request, beside the downloads for reference. Same panel style as
+          * the group "!" help in the table.
+          */}
+        <Popover
+          align="right"
+          panelClassName="pop--help"
+          trigger={({ toggle }) => (
+            <button
+              type="button"
+              className="btn"
+              onClick={toggle}
+              title="How delivery dates and quantities are calculated"
+              aria-label="How delivery dates and quantities are calculated"
+            >
+              <IconInfo size={12} />
+              Delivery logic
+            </button>
+          )}
+          render={() => (
+            <div className="help">
+              <h3 className="help__title">How deliveries are calculated</h3>
+              <dl className="help__list">
+                {DELIVERY_HELP.map((h) => (
+                  <Fragment key={h.term}>
+                    <dt>{h.term}</dt>
+                    <dd>
+                      {h.text}
+                      {h.formula ? <span className="help__sum">{h.formula}</span> : null}
+                      {h.example ? (
+                        <span className="help__eg">
+                          <b>Example</b> {h.example}
+                        </span>
+                      ) : null}
+                    </dd>
+                  </Fragment>
+                ))}
+              </dl>
+            </div>
+          )}
+        />
         {/*
           * Two downloads, because they answer different questions.
           *

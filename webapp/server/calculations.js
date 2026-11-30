@@ -759,7 +759,7 @@ any delivery date before today is shown as tomorrow`,
     expression: `2nd delivery by   = DTL < SS days: ((1st qty / Per day qty) + 1st by) - SS days
                     otherwise:      (1st qty / Per day qty) + 1st by
 k-th delivery by  = (k-1)th delivery qty / Per day qty + (k-1)th delivery by   (k >= 3)
-                    every "by" here is the date before any move to tomorrow
+                    every "by" here is the date as shown, after any move to tomorrow
 k-th delivery qty = the share (Req Qty / Delivery Freq; DTL < SS days: (Req Qty - ss) / Delivery Freq)
 last delivery qty = Req Qty - all earlier deliveries`,
     detail:
