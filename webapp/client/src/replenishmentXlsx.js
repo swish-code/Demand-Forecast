@@ -275,7 +275,13 @@ export function planningSheets(rows, cols, { dateFrom, dateTo, days, today, asOf
       }
 
       const raw = row[c.key]
-      if (isDateCol(c.key)) return { v: excelDate(raw), s: style }
+      /*
+       * Delivery dates keep their time of day (`exact`), 30 Nov 2026. They are
+       * fractional - "11 Dec 16:00" - and rounding to the nearest day put every
+       * one from noon on a day LATE in Excel (580 of 1,248 cells on 30 Nov).
+       * Kept exact, the date format shows the same calendar day as the screen.
+       */
+      if (isDateCol(c.key)) return { v: excelDate(raw, { exact: DELIVERY_DATE.test(c.key) }), s: style }
       if (NUMERIC_TEXT.has(c.key)) {
         const n = Number(String(raw ?? '').trim())
         // A policy word stays a word; "30" becomes 30 so it can be divided by.

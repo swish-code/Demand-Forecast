@@ -876,7 +876,16 @@ const GROUPS = {
  * reads it.
  */
 export default function ReplenishmentPlanning({ rows, filters, busy }) {
-  const today = useMemo(() => Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`), [])
+  /*
+   * Today's LOCAL calendar date, held as UTC midnight like every other date in
+   * this table. Fixed 30 Nov 2026: it was read off `toISOString()`, the UTC
+   * date, so in Kuwait (UTC+3) between midnight and 03:00 "today" was still
+   * yesterday - shifting OOS, Req Date, Req Qty and the overdue marks by a day.
+   */
+  const today = useMemo(() => {
+    const d = new Date()
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+  }, [])
 
   const planned = useMemo(() => {
     if (!rows?.length) return []
