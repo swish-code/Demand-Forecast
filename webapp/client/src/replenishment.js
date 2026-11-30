@@ -31,6 +31,96 @@
 
 const DAY = 86_400_000
 
+/**
+ * The quantity of the k-th delivery for k >= 3 - and, in Cases 2 and 3, for
+ * k = 2 when there are more than two deliveries. NOT in the business's Excel,
+ * which defines only the 1st and 2nd: this is the extension asked for on 30 Nov
+ * 2026, kept in one function so it can be changed with a one-line edit.
+ *
+ *   Case 1 (DTL < SS):      Req Qty / Delivery Freq for every k >= 3
+ *   Cases 2 and 3:          Req Qty / Delivery Freq for k < Delivery Freq, and
+ *                           the last one Req Qty - everything before it
+ *                           (for a frequency of 2 that is the Excel's own
+ *                           "Req Qty - 1st qty")
+ */
+export function laterDeliveryQty({ k, freq, reqQty, isCase1, earlierSum }) {
+  if (isCase1) return reqQty / freq
+  return k < freq ? reqQty / freq : reqQty - earlierSum
+}
+
+/**
+ * The delivery schedule, from the business's DELIVERY_DATE_LOGIC sheet - 30 Nov
+ * 2026, replacing the equal split counted from today.
+ *
+ * Terms, as the sheet names them:
+ *   B  Per Day        perDay  - the same daily rate DTL is divided by
+ *   C  DTL            dtl     - days the current stock lasts
+ *   D  SS             ss      - safety stock in days (the SS days column)
+ *   E  Delivery Freq  freq    - number of deliveries
+ *   F  Req Qty        reqQty
+ *   B2                startMs - the first day of the selected range
+ *
+ * Dates are fractional days and nothing is rounded here; the table rounds for
+ * display only. Returns null when DTL or SS is missing (the columns show a
+ * dash), otherwise `{ count, deliveries: [{ n, ms, qty }] }`, where an `ms` of
+ * null is a delivery with no date (no daily rate to space it by).
+ */
+export function deliverySchedule({ startMs, perDay, dtl, ss, freq, reqQty }) {
+  if (dtl === null || dtl === undefined || ss === null || ss === undefined) return null
+  if (startMs === null || startMs === undefined || reqQty === null || reqQty === undefined) return null
+
+  // Blank, 0 or anything that is not a positive number counts as one delivery.
+  const f = Number(freq)
+  const E = Number.isFinite(f) && f >= 1 ? Math.round(f) : 1
+  const F = reqQty
+  // No consumption: every date from the 2nd on is "–" and its quantity 0.
+  const B = Number.isFinite(perDay) && perDay > 0 ? perDay : 0
+
+  // 1st delivery by = (B2 + C) - D, the same in every case.
+  const d1 = startMs + (dtl - ss) * DAY
+
+  // Nothing to order: every quantity is 0, and no date asserts a delivery.
+  if (!(F > 0)) {
+    return { count: E, deliveries: Array.from({ length: E }, (_, i) => ({ n: i + 1, ms: null, qty: 0 })) }
+  }
+
+  if (E === 1) {
+    // Delivery Freq = 1: 1st delivery qty = F.
+    return { count: 1, deliveries: [{ n: 1, ms: d1, qty: F }] }
+  }
+
+  const isCase1 = dtl < ss
+  let q1
+  let q2
+  if (isCase1) {
+    // Case 1, DTL < SS: 1st qty = ((D - C) * B) + F / E;  2nd qty = 1st qty - F / E
+    q1 = (ss - dtl) * B + F / E
+    q2 = q1 - F / E
+  } else if (dtl === ss) {
+    // Case 2, DTL = SS: 1st qty = F / E;  2nd qty = F - 1st qty
+    q1 = F / E
+    q2 = E === 2 ? F - q1 : laterDeliveryQty({ k: 2, freq: E, reqQty: F, isCase1, earlierSum: q1 })
+  } else {
+    // Case 3, DTL > SS: identical to Case 2 in the sheet, kept as its own branch.
+    q1 = F / E
+    q2 = E === 2 ? F - q1 : laterDeliveryQty({ k: 2, freq: E, reqQty: F, isCase1, earlierSum: q1 })
+  }
+
+  const out = [{ n: 1, ms: d1, qty: q1 }]
+  let prev = out[0]
+  let sum = q1
+  for (let k = 2; k <= E; k++) {
+    const qty = k === 2 ? q2 : laterDeliveryQty({ k, freq: E, reqQty: F, isCase1, earlierSum: sum })
+    // k-th delivery by = (k-1)th qty / B + (k-1)th delivery by
+    const ms = B > 0 && prev.ms !== null ? prev.ms + (prev.qty / B) * DAY : null
+    const d = { n: k, ms, qty: B > 0 ? qty : 0 }
+    out.push(d)
+    prev = d
+    sum += qty
+  }
+  return { count: E, deliveries: out }
+}
+
 /** Inclusive calendar days in the selected range - 15 Sep to 5 Nov is 52. */
 export function windowDays(dateFrom, dateTo) {
   if (!dateFrom || !dateTo) return null
@@ -147,104 +237,41 @@ export function planFor(row, { dateFrom, dateTo, today }) {
    * the offset is kept on the row so the column can show the date and say the
    * offset in its tooltip.
    */
-  const d1Off = dtl === null || ssDays === null ? null : dtl - ssDays
-
   /*
-   * The whole schedule, not the first two. Asked for on 23 Sep 2026.
+   * The delivery schedule - REPLACED 30 Nov 2026 by the business's
+   * DELIVERY_DATE_LOGIC (see `deliverySchedule` above).
    *
-   * The requirement is split EQUALLY across the frequency, which is what the
-   * first-delivery column always said it did - "Req Qty / Delivery Freq" - and
-   * what the second one did not. `d2Qty` was `Req Qty - d1Qty`, the entire
-   * remainder, so a frequency of 3 put a third in the first delivery and TWO
-   * thirds in the second, and deliveries three and up did not exist at all.
-   * Identical for a frequency of 1 or 2, which is 1,057 of the 1,188 articles
-   * that carry a numeric one and why it went unnoticed; wrong for the 131 that
-   * do not, and the frequencies run to 10.
+   * What changed: the 1st delivery is now counted from the FIRST DAY OF THE
+   * SELECTED RANGE (the sheet's B2), not from today - (B2 + DTL) - SS days. The
+   * quantities follow the sheet's three cases (DTL < SS, = SS, > SS) rather
+   * than an equal split, and each later date is the one before it plus how
+   * long the delivery before it lasts at the daily rate. Req Date and Forecasted
+   * OOS Date still count from today and are untouched.
    *
-   * Each delivery lasts `qty / per-day` days, so the nth deadline is the first
-   * pushed out by (n-1) of those - the same arithmetic the second deadline
-   * already used, applied all the way down.
+   * The offset kept beside each date is still measured from TODAY, so the table
+   * keeps marking a date that has already passed in red.
    */
-  const count = freq === null || !(freq > 0) ? null : Math.max(1, Math.round(freq))
-  const d1Qty = reqQty === null || count === null ? null : reqQty / count
-  // A frequency of 1 leaves nothing for a second delivery, and says so with a
-  // zero rather than a blank - the same answer this line has always given.
-  const d2Qty = d1Qty === null ? null : count >= 2 ? d1Qty : 0
-  /*
-   * No second delivery, no second deadline. Fixed 16 Sep 2026.
-   *
-   * This was worked out from the first delivery's size alone, so an article on
-   * a delivery frequency of 1 - the commonest setting, 928 rows of the planning
-   * sheet - got a date for a delivery that does not exist. The whole request
-   * arrives once, the remainder is nought, and the row still announced a second
-   * arrival in November.
-   *
-   * The source spreadsheet does the same and it was reproduced faithfully,
-   * quirk included, when this was built: its own row shows a D2 offset of 50.00
-   * against a D2 quantity of 0. A number in a spare cell is harmless; a date in
-   * a column headed "2nd delivery by" reads as a commitment.
-   *
-   * The quantity is left exactly as specified - Req Qty minus the first
-   * delivery, which really is nought - because that is a true remainder. It is
-   * the date that asserted an event, so it is the date that goes.
-   */
-  const d2Off =
-    d1Qty === null || perDay === null || d1Off === null || !(d2Qty > 0)
-      ? null
-      : d1Qty / perDay + d1Off
+  const startMs = dateFrom ? Date.parse(`${dateFrom}T00:00:00Z`) : NaN
+  const schedule = deliverySchedule({
+    startMs: Number.isFinite(startMs) ? startMs : null,
+    perDay,
+    dtl,
+    ss: ssDays,
+    freq,
+    reqQty,
+  })
+  const deliveries = schedule?.deliveries ?? []
+  const offsetFromToday = (ms) => (ms === null || nowMs === null ? null : (ms - nowMs) / DAY)
+  const at = (n) => deliveries.find((d) => d.n === n) ?? null
 
   /*
-   * The same rule for the FIRST delivery. Fixed 30 Sep 2026.
-   *
-   * The guard above was applied to the second delivery on 16 Sep and never to
-   * the first, which is computed from the lead time and the buffer alone and
-   * so has never asked whether there is anything to deliver. Wherever the
-   * requirement is nought - stock already outlasts the window, which is the
-   * whole of the planning table on a well-stocked day - the row showed a zero
-   * first-delivery quantity beside a confident first-delivery date.
-   *
-   * Reported by a reader about to order from the table. A date in a column
-   * headed "1st delivery by" reads as a commitment exactly as the second one
-   * did; the reasoning there applies here word for word.
-   *
-   * The QUANTITY is left alone, again as it is for the second delivery: nought
-   * is the true answer to how much to order. It is the date that asserted an
-   * event that is not going to happen.
-   */
-  const d1OffLive = !(d1Qty > 0) ? null : d1Off
-
-  const offsetDate = (off) => (off === null || nowMs === null ? null : nowMs + off * DAY)
-
-  /*
-   * Every delivery, in order, for the column that lists them.
-   *
-   * Built only when there is something to deliver and a rate to space them by.
-   * A zero-quantity requirement produces no schedule at all rather than a row
-   * of dates for deliveries nobody will make, which is the same judgement the
-   * second deadline above makes for a frequency of one.
-   */
-  const step = d1Qty !== null && perDay !== null && perDay > 0 ? d1Qty / perDay : null
-  const deliveries =
-    count === null || d1Qty === null || !(d1Qty > 0) || d1Off === null
-      ? []
-      : Array.from({ length: count }, (_, i) => {
-          const off = i === 0 ? d1Off : step === null ? null : d1Off + i * step
-          return { n: i + 1, offset: off, qty: d1Qty, date: offsetDate(off) }
-        }).filter((d) => d.offset !== null)
-
-  /*
-   * Every date on this row counts from today, the first delivery included.
-   *
-   * From 16 Sep 2026 this one column alone was anchored on the first day of the
-   * selected range, to reproduce the source spreadsheet cell for cell. Reverted
-   * on 23 Sep 2026: the slicer picks which window to PLAN, not what day it is,
-   * so anchoring a deadline on it made the answer depend on the range chosen to
-   * look at it. Picking a range that started a month ago moved the first
-   * delivery a month into the past.
-   *
-   * It also puts the column back in step with the one beside it. The gap
-   * between Forecasted OOS Date and the first delivery is once again exactly
-   * the safety stock, instead of SS + (today - first selected day).
+   * History: from 16 to 23 Sep 2026 the 1st delivery was anchored on the first
+   * day of the selected range, then on today until 30 Nov 2026, when the
+   * business's sheet put it back on the range start. Consequence, stated so it
+   * is not mistaken for a bug: the gap between Forecasted OOS Date (from today)
+   * and the 1st delivery is SS + (today - first selected day), not exactly SS,
+   * and 1st delivery by no longer equals Req Date + Lead Time unless the range
+   * starts today.
    */
 
   /*
@@ -271,16 +298,17 @@ export function planFor(row, { dateFrom, dateTo, today }) {
     Req_Qty: reqQty,
     Req_Date: reqDateMs,
     OOS_Date: oosMs,
-    // Counted from today, like every other date here - see the note above.
-    // Blank when there is nothing to deliver, as the second delivery already is.
-    D1_Date: offsetDate(d1OffLive),
-    D1_Offset: d1OffLive,
-    D1_Qty: d1Qty,
-    // Still counted from today, like every other date here.
-    D2_Date: offsetDate(d2Off),
-    D2_Offset: d2Off,
-    D2_Qty: d2Qty,
-    Delivery_Count: deliveries.length,
+    // From the first selected day - see `deliverySchedule`. Blank (null) where
+    // there is no schedule or no date; a 2nd slot on a frequency of 1 is 0.
+    D1_Date: at(1)?.ms ?? null,
+    D1_Offset: offsetFromToday(at(1)?.ms ?? null),
+    D1_Qty: schedule ? at(1)?.qty ?? 0 : null,
+    D2_Date: at(2)?.ms ?? null,
+    D2_Offset: offsetFromToday(at(2)?.ms ?? null),
+    D2_Qty: schedule ? at(2)?.qty ?? 0 : null,
+    // How many deliveries this row has: Delivery Freq, read as 1 when blank or
+    // invalid. Zero when there is no schedule at all.
+    Delivery_Count: schedule ? schedule.count : 0,
     /*
      * Every delivery as its own three fields: D3_Date, D3_Qty, D3_Offset and so
      * on, up to whatever the frequency asks for.
@@ -292,9 +320,9 @@ export function planFor(row, { dateFrom, dateTo, today }) {
      */
     ...Object.fromEntries(
       deliveries.flatMap((d) => [
-        [`D${d.n}_Date`, d.date],
+        [`D${d.n}_Date`, d.ms],
         [`D${d.n}_Qty`, d.qty],
-        [`D${d.n}_Offset`, d.offset],
+        [`D${d.n}_Offset`, offsetFromToday(d.ms)],
       ])
     ),
     Total_SOH: totalSoh,

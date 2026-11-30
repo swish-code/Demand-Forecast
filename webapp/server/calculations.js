@@ -738,37 +738,34 @@ Target Cover   = (last selected date - stock-out date) + SS days`,
     visual: 'Replenishment Planning — 1st delivery by, 1st delivery qty',
     label: 'First delivery',
     source: LOCAL,
-    expression: `1st delivery by  = first selected date + (DTL - SS days)
-1st delivery qty = Req Qty / Delivery Freq`,
+    expression: `1st delivery by  = (first selected day + DTL) - SS days
+1st delivery qty = Delivery Freq 1:  Req Qty
+                   DTL < SS days:    ((SS days - DTL) * Per day qty) + Req Qty / Delivery Freq
+                   DTL >= SS days:   Req Qty / Delivery Freq`,
     detail:
-      'The ONLY date in this table counted from the first day of the selected range rather than ' +
-      'from today — changed 16 Sep 2026 to reproduce the source spreadsheet, which anchors this ' +
-      'one cell on the slicer start and its other three on TODAY(). One consequence: the gap ' +
-      'between Forecasted OOS Date and this column is no longer exactly the safety stock, but ' +
-      'SS + (today - first selected day). ' +
-      'A DEADLINE, not a plan — which is why the header says "by". It is the day stock falls TO ' +
-      'the safety buffer rather than to nothing, so it is the last date the first delivery can ' +
-      'land without eating into the buffer. Negative offsets are common and mean the deadline has ' +
-      'passed; the date is shown with the day offset in its tooltip. Blank quantity when Delivery ' +
-      'Freq is zero, missing, "NoNeed" or "OnDemand" — none of those is a number to divide by.',
+      'From the business’s DELIVERY_DATE_LOGIC sheet, 30 Nov 2026. The date counts from the FIRST ' +
+      'DAY OF THE SELECTED RANGE, so it equals Req Date + Lead Time only when the range starts today. ' +
+      'A blank, zero or non-numeric Delivery Freq counts as one delivery. Blank without a DTL or a day ' +
+      'count for SS. When Req Qty is 0 every quantity is 0 and no date is shown.',
   },
   {
     id: 'plan-d2',
     page: 'Stock Article',
-    visual: 'Replenishment Planning — 2nd delivery by, 2nd delivery qty',
-    label: 'Second delivery',
+    visual: 'Replenishment Planning — 2nd and later deliveries',
+    label: 'Later deliveries',
     source: LOCAL,
-    expression: `2nd delivery qty = Req Qty - 1st delivery qty
-2nd delivery by  = TODAY + ((1st delivery qty / Per day qty) + DTL - SS days)
-                   shown only while 2nd delivery qty > 0`,
+    expression: `k-th delivery by  = (k-1)th delivery qty / Per day qty + (k-1)th delivery by
+2nd delivery qty  = DTL < SS days:  1st qty - Req Qty / Delivery Freq
+                    otherwise:      Req Qty - 1st qty (Delivery Freq 2)
+k-th delivery qty = DTL < SS days:  Req Qty / Delivery Freq
+                    otherwise:      Req Qty / Delivery Freq, the last = Req Qty - all earlier`,
     detail:
-      'The first deadline pushed out by however long the first delivery lasts at the daily rate. ' +
-      'The "only while the quantity is positive" guard is the second departure from the source ' +
-      'spreadsheet, added 16 Sep 2026: on a Delivery Freq of 1 — the commonest setting, 928 rows ' +
-      'of the sheet — the whole request arrives once, the remainder is nought, and the sheet still ' +
-      'printed an offset for it. A stray number in a spare cell is harmless; a date under a column ' +
-      'headed "2nd delivery by" reads as a commitment. The quantity is left exactly as specified ' +
-      'and still reads 0, because that is a true remainder.',
+      'The sheet defines the first two deliveries; the third and later follow the same date rule and ' +
+      'the quantity rule above, an extension agreed on 30 Nov 2026 (`laterDeliveryQty` in ' +
+      'client/src/replenishment.js). With no daily rate the dates after the first are blank and ' +
+      'their quantities 0. Slots past the article’s Delivery Freq show 0. When DTL is below SS days ' +
+      'the deliveries add up to more than Req Qty, because the sheet’s first delivery adds the ' +
+      'shortfall below the buffer on top of an equal share.',
   },
   {
     id: 'plan-buffered',

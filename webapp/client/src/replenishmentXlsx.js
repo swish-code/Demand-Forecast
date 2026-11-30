@@ -94,46 +94,13 @@ export const FORMULAS = {
     return `IF(OR(NOT(ISNUMBER(${oos})),NOT(ISNUMBER(${lead})),NOT(ISNUMBER(${ss}))),"",${oos}-${lead}-${ss})`
   },
   /*
-   * Counted from today, like every other date in this table. It was anchored on
-   * the range start until 23 Sep 2026; see `replenishment.js` for why that was
-   * reverted, and note that this formula must match it cell for cell.
+   * The delivery columns are written as VALUES from 30 Nov 2026, when they
+   * moved to the business's DELIVERY_DATE_LOGIC (`deliverySchedule` in
+   * replenishment.js): three cases, a first date counted from the range start
+   * and a variable number of deliveries. The old live formulas here described
+   * the equal split from today and would have disagreed with the screen. Deliveries
+   * 3 and up were always values.
    */
-  /*
-   * The `d1<=0` test matches the guard added to the app on 30 Sep 2026: no
-   * first delivery date where there is no first delivery. The second delivery's
-   * formula below has carried the equivalent test since 16 Sep, and this
-   * formula has to agree with the screen cell for cell or the sheet becomes a
-   * second opinion rather than a copy.
-   */
-  D1_Date: (c, r) => {
-    const dtl = `${c.DTL}${r}`
-    const ss = ssDays(c, r)
-    const d1 = `${c.D1_Qty}${r}`
-    return `IF(OR(NOT(ISNUMBER(${dtl})),NOT(ISNUMBER(${ss})),NOT(ISNUMBER(${d1})),${d1}<=0),"",${B.today}+${dtl}-${ss})`
-  },
-  D1_Qty: (c, r) => {
-    const req = `${c.Req_Qty}${r}`
-    const freq = `${c.Delivery_Freq}${r}`
-    return `IF(OR(NOT(ISNUMBER(${req})),NOT(ISNUMBER(${freq})),${freq}<=0),"",${req}/${freq})`
-  },
-  D2_Qty: (c, r) => {
-    const req = `${c.Req_Qty}${r}`
-    const d1 = `${c.D1_Qty}${r}`
-    return `IF(OR(NOT(ISNUMBER(${req})),NOT(ISNUMBER(${d1}))),"",${req}-${d1})`
-  },
-  /*
-   * Suppressed when there is nothing left to deliver, which is the guard added
-   * on 16 Sep 2026: on a delivery frequency of 1 the whole request arrives
-   * once, and a date for a delivery of nought reads as a commitment.
-   */
-  D2_Date: (c, r) => {
-    const d2 = `${c.D2_Qty}${r}`
-    const d1 = `${c.D1_Qty}${r}`
-    const pd = `${c.Per_Day_Qty}${r}`
-    const dtl = `${c.DTL}${r}`
-    const ss = ssDays(c, r)
-    return `IF(OR(NOT(ISNUMBER(${d2})),${d2}<=0,NOT(ISNUMBER(${d1})),NOT(ISNUMBER(${pd})),${pd}<=0,NOT(ISNUMBER(${dtl})),NOT(ISNUMBER(${ss}))),"",${B.today}+(${d1}/${pd})+${dtl}-${ss})`
-  },
   Total_SOH: (c, r) => {
     const soh = `${c.Plan_WH_SOH}${r}`
     const out = `${c.Consumed_Qty}${r}`
@@ -338,7 +305,7 @@ export function planningSheets(rows, cols, { dateFrom, dateTo, days, today, asOf
     [{ v: 'Values, not formulas:', s: S.LABEL }],
     [
       {
-        v: 'Article, warehouse ID, supplier, units, WH forecast, outbound, SOH, pending qty, SS days, lead time, delivery freq.',
+        v: 'Article, warehouse ID, supplier, units, WH forecast, outbound, SOH, pending qty, SS days, lead time, delivery freq, and every delivery date and quantity.',
         s: 0,
       },
     ],
