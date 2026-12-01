@@ -7,6 +7,7 @@ import { averageScore, weightedScore } from '../scores.js'
 import { FmNotice, Panel, ErrorBanner, ChartSkeleton, Empty, Pill, MetricCard } from '../components/ui.jsx'
 import { BrandTag } from '../components/BrandTag.jsx'
 import { DataTable } from '../components/DataTable.jsx'
+import { WH_ONCE_KEYS, rememberOnce, sumOncePerArticle, totalOnce } from '../whOnce.js'
 import { whAccuracy, coveredByStock, whRatioAccuracy } from '../whAccuracy.js'
 import { mixAccuracy } from '../mixAccuracy.js'
 import { exportFileName } from '../exportName.js'
@@ -1397,7 +1398,8 @@ const COLUMNS = [
     autoWidth: true,
     num: true,
     group: 'whstock',
-    total: 'sum',
+    // Once per article, not per row - see whOnce.js (1 Dec 2026).
+    total: (rows) => sumOncePerArticle(rows, 'WH_Opening_SOH'),
     renderTotal: fmtQty,
     render: (v, row) => {
       if (v === null || v === undefined)
@@ -1436,7 +1438,8 @@ const COLUMNS = [
     autoWidth: true,
     num: true,
     group: 'whstock',
-    total: 'sum',
+    // Once per article, not per row - see whOnce.js (1 Dec 2026).
+    total: (rows) => sumOncePerArticle(rows, 'WH_Closing_SOH'),
     renderTotal: fmtQty,
     render: (v, row) => {
       if (v === null || v === undefined)
@@ -1492,7 +1495,8 @@ const COLUMNS = [
     autoWidth: true,
     num: true,
     group: 'whstock',
-    total: 'sum',
+    // Once per article, not per row - see whOnce.js (1 Dec 2026).
+    total: (rows) => sumOncePerArticle(rows, 'Open_PO_Qty'),
     renderTotal: fmtQty,
     render: (v) =>
       v === null || v === undefined ? (
@@ -3191,6 +3195,13 @@ export function ComponentLevel({
            * and the sum below is the figure the folded row actually describes.
            */
           __siteOb: new Map([[String(r['Item No.'] ?? '').trim(), r.Site_Outbound_Qty]]),
+          /*
+           * WH opening, WH closing and Pending PO, kept once per article - the
+           * same idea as `__siteOb`, see `whOnce.js`. They describe the one
+           * warehouse pool and arrive on every brand's row of the article, so
+           * adding rows counted the same stock once per brand (1 Dec 2026).
+           */
+          __whOnce: rememberOnce(new Map(), r, out.size),
         })
         continue
       }
@@ -3236,8 +3247,14 @@ export function ComponentLevel({
        * article and the group's total when it is several. `add` keeps null as
        * null, so "no reading" survives and does not become a zero.
        */
-      held.WH_Opening_SOH = add(held.WH_Opening_SOH, r.WH_Opening_SOH)
-      held.WH_Closing_SOH = add(held.WH_Closing_SOH, r.WH_Closing_SOH)
+      /*
+       * WH opening, WH closing and Pending PO are NOT added any more - 1 Dec
+       * 2026. The note above assumed one carrying row per article; at brand
+       * level every brand's row carries the warehouse figures, so adding them
+       * doubled 2 OZ CLEAR SOUFFLE CUP's 116,000 to 232,000. Each article's
+       * figure is remembered once here and summed across articles below.
+       */
+      rememberOnce(held.__whOnce, r, `${held.__n}:${out.size}`)
       /*
        * The reading dates are NOT added - they are dates, and a fold can hold
        * several articles read on different days. The oldest is kept, because it
@@ -3248,7 +3265,7 @@ export function ComponentLevel({
       for (const k of ['WH_Opening_Read_On', 'WH_Closing_Read_On']) {
         if (r[k] && (!held[k] || r[k] < held[k])) held[k] = r[k]
       }
-      held.Open_PO_Qty = add(held.Open_PO_Qty, r.Open_PO_Qty)
+      // Open_PO_Qty is counted once per article - see `__whOnce` above.
       held.Open_PO_Value = add(held.Open_PO_Value, r.Open_PO_Value)
       held.Store_SOH = add(held.Store_SOH, r.Store_SOH)
       /*
@@ -3341,6 +3358,13 @@ export function ComponentLevel({
         delete r.__siteOb
         r.Site_Outbound_Qty = vals.length ? vals.reduce((s, v) => s + (Number(v) || 0), 0) : null
       }
+      /*
+       * WH opening, WH closing, Pending PO: one figure per article, summed
+       * across the articles in the group - see `whOnce.js`. Null when no
+       * article had one, as the old `add` kept it.
+       */
+      for (const k of WH_ONCE_KEYS) r[k] = totalOnce(r.__whOnce, k)
+      delete r.__whOnce
       if (!oneArticle) {
         r.Safety_Stock_Days = null
         r.Lead_Time_Days = null
