@@ -3673,7 +3673,10 @@ async function withResponsibility(rows, filters, user) {
      * Inbound. Failing it leaves the column reading as it did before 28 Nov,
      * which is a smaller wrong answer than an unfiltered or empty page.
      */
-    receiptsByArticle().catch(() => null),
+    // `receiptsByArticle` is only in the uncommitted inbound-direction work; the
+    // committed responsibility.js does not export it. No receipts is the case the
+    // comment above allows for. (1 Dec 2026 hotfix)
+    null,
   ])
   /*
    * ANY missing lookup is a degraded classification, not just all three.
@@ -3765,12 +3768,12 @@ async function withResponsibility(rows, filters, user) {
    * a few steps earlier in this pipeline - so this joins it rather than asking
    * Power BI a second time.
    */
-  const legs = oneSide
-    ? await channelsForWindow(filters?.dateFrom ?? null, filters?.dateTo ?? null).catch((err) => {
-        console.warn(`  [direction] legs unavailable: ${String(err.message).slice(0, 90)}`)
-        return null
-      })
-    : null
+  /*
+   * Hotfix 1 Dec 2026: `legFor` ships with the uncommitted inbound-direction work
+   * and the committed responsibility.js does not export it. No legs is the
+   * "could not tell" case below, so rows go through on the unfiltered path.
+   */
+  const legs = null
 
   const out = []
   for (const r of rows) {
