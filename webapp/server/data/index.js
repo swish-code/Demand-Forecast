@@ -4,6 +4,7 @@ import * as cube from '../cube/query.js'
 import { deriveKpis } from './merge.js'
 import { raise } from '../insights/alerts.js'
 import { isPlannedYearWindow } from '../insights/salesPlan.js'
+import { yearForecastCovers, yearForecastProductRows } from '../insights/yearForecast.js'
 import { demoProvider } from './demo.js'
 import { liveProvider } from './live.js'
 
@@ -198,6 +199,15 @@ export const data = {
    */
   kpis: (f, ds, { live = false } = {}) =>
     call('kpis', f, ds, async () => {
+      /*
+       * A planned-year window the next-year product forecast covers: the cards
+       * total the same rows the Products table shows (1 Dec 2026). Nothing has
+       * sold yet, so actual is zero, as the planned year already reads.
+       */
+      if (!live && (await yearForecastCovers(f.brand, f).catch(() => false))) {
+        const rows = await yearForecastProductRows(f.brand, f)
+        return deriveKpis(0, rows.reduce((n, r) => n + (Number(r.Forecast_Qty) || 0), 0))
+      }
       if (live || !cube.canAnswer(f.brand, f)) return provider.kpis(f, ds)
       return fromCopyOrLive(
         'kpis',
@@ -280,8 +290,17 @@ export const data = {
       'productLevel',
       f,
       ds,
-      () =>
-        !grain.date && !grain.location && cube.canAnswerArticles(f.brand, f)
+      async () =>
+        /*
+         * 1 Dec 2026: a planned-year window (2027) is answered from the
+         * next-year product forecast - Power BI's method carried to the end of
+         * the year, 30-day rule, see insights/yearForecast.js. The model's own
+         * product table holds nothing past 2026, which is why these windows
+         * came back blank.
+         */
+        (await yearForecastCovers(f.brand, f).catch(() => false))
+          ? yearForecastProductRows(f.brand, f, grain)
+          : !grain.date && !grain.location && cube.canAnswerArticles(f.brand, f)
           ? fromCopyOrLive(
               'productLevel',
               () => cube.productLevel(f.brand, f),

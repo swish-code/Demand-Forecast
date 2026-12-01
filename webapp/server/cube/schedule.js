@@ -13,6 +13,7 @@ import { refreshPlanSources } from './planSource.js'
 import { loadSalesPlans, salesPlans } from '../insights/salesPlan.js'
 import { raise, clear } from '../insights/alerts.js'
 import { buildAllLocalForecasts } from '../insights/localForecast.js'
+import { buildAllYearForecasts } from '../insights/yearForecast.js'
 
 /**
  * Keeping the local copy current.
@@ -736,6 +737,9 @@ async function refreshShapesForPlannedYears() {
      * whether this runs.
      */
     detached('local forecast', () => buildAllLocalForecasts())
+    // The next-year product forecast the Products page reads for 2027 - see
+    // insights/yearForecast.js. Its own task, built on boot if stale.
+    detached('year forecast', () => buildAllYearForecasts())
     setInterval(
       () => detached('recent refresh', refreshRecentAll),
       REFRESH_MINUTES * 60_000
@@ -759,6 +763,9 @@ async function refreshShapesForPlannedYears() {
          * is the point rather than a freshness check that would skip it.
          */
         .then(() => buildAllLocalForecasts({ force: true }))
+        // Rebuilt nightly for the same reason: every rate re-anchors on the
+        // item's last sale, and the 3-day activity window moves with it.
+        .then(() => buildAllYearForecasts({ force: true }))
         .then(() => vacuum({ full: true }))
     detached('nightly backfill', nightly)
     setInterval(() => detached('nightly backfill', nightly), 24 * HOUR).unref?.()

@@ -209,8 +209,6 @@ export function ProductLevel({ filters, options, ready, refreshNonce, onLoaded, 
     onLoaded,
   })
 
-  if (error) return <ErrorBanner error={error} onRetry={reload} />
-
   const kpis = data?.kpis ?? {}
   /*
    * Accuracy is computed onto the row, not only in the cell's renderer.
@@ -304,6 +302,14 @@ export function ProductLevel({ filters, options, ready, refreshNonce, onLoaded, 
     }
     return w > 0 ? sum / w : null
   }, [rows])
+
+  /*
+   * After every hook, never before - 1 Dec 2026. This returned straight after
+   * `useData`, so a page that had loaded and then got an error (January 2027)
+   * rendered four fewer hooks than the time before, and React threw "Rendered
+   * fewer hooks than expected" instead of showing the error.
+   */
+  if (error) return <ErrorBanner error={error} onRetry={reload} />
 
   return (
     <>
