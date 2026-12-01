@@ -4,12 +4,17 @@ import { canonPlu, foldSales, salesFromSnowflake, mcPlu, windowEnd } from './foo
 import { isSingleSelect } from './read.js'
 import { assemblePm } from '../insights/recipeLevel.js'
 
-test('BBT, Yelo, MM and TBL read their sales from Snowflake', () => {
-  assert.equal(salesFromSnowflake('BBT'), true)
-  assert.equal(salesFromSnowflake(' yp '), true)
-  assert.equal(salesFromSnowflake('MM'), true)
-  assert.equal(salesFromSnowflake('tbl'), true)
-  for (const b of ['SS', 'PAT', 'CHP', 'SLC', 'BUR', '']) assert.equal(salesFromSnowflake(b), false)
+test('all nine brands read their sales from Snowflake', () => {
+  /*
+   * Was BBT, Yelo, MM and TBL only. The other five were added on 1 Dec 2026
+   * once `POWERBI_ROLE` was granted read on their schemas; each schema was
+   * verified to hold that brand's branches before being wired up - notably
+   * BUR, whose sales are in AIRBYTE_JUSTC and not with SLC in AIRBYTE_SLICE.
+   */
+  for (const b of ['BBT', ' yp ', 'MM', 'tbl', 'SS', 'PAT', 'CHP', 'SLC', 'bur']) {
+    assert.equal(salesFromSnowflake(b), true, `${b} should read from Snowflake`)
+  }
+  for (const b of ['', null, undefined, 'NOPE']) assert.equal(salesFromSnowflake(b), false)
 })
 
 test('a PLU is written one way, including 14-digit combo ids', () => {

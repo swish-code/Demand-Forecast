@@ -1,6 +1,8 @@
 import { config } from './config.js'
 import { data } from './data/index.js'
-import { previousWindow, nonRecipeFor } from './routes/api.js'
+import { previousWindow, nonRecipeFor, forecastHistoryFrom } from './routes/api.js'
+import { pmByArticle } from './insights/powerbiMethod.js'
+import { snowflakeSalesDaily } from './snowflake/foodicsSales.js'
 
 /**
  * Keeping the cache warm, so nobody waits for the capacity.
@@ -116,6 +118,36 @@ async function warmBrand(brand) {
     async () => {
       if (!componentRows) return null
       return nonRecipeFor({ ds: brand.datasetId, f, brand, rows: componentRows })
+    },
+
+    /*
+     * THE PM FORECAST (PA) FIGURE - 1 Dec 2026.
+     *
+     * `pmByArticle` reproduces Power BI's incidence method over every PLU the
+     * tills recorded, and that is genuinely expensive: measured 1 Dec 2026,
+     * BBT 44.5s and Yelo 75.6s for one month. Nine brands cold is several
+     * minutes, which is far too long for a page to wait - the Production page
+     * timed out with "The server did not answer in time" before the work was
+     * narrowed and made to yield.
+     *
+     * So it is warmed instead. The answer caches for six hours, so a reader
+     * arriving after the warmer finds it already there.
+     *
+     * THE PREVIOUS WHOLE MONTH, not the warmer's rolling 30-day window. MC
+     * posts Store Consumption per calendar month, so the PA column is blank
+     * for anything else - warming the rolling window would fill a key the page
+     * never asks for, which is the trap `defaultWindow` above warns about.
+     */
+    async () => {
+      const end = new Date()
+      const lastMonthEnd = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), 0))
+      const from = iso(Date.UTC(lastMonthEnd.getUTCFullYear(), lastMonthEnd.getUTCMonth(), 1))
+      const to = iso(lastMonthEnd.getTime())
+      const daily = await Promise.resolve()
+        .then(() => snowflakeSalesDaily(brand.code, forecastHistoryFrom({ dateFrom: from }), to))
+        .catch(() => null)
+      if (!daily) return null
+      return pmByArticle(brand.code, { from, to, daily })
     },
   ]
 

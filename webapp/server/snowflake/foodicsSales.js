@@ -48,12 +48,31 @@
 import { cached } from '../cache.js'
 import { sfSelect, snowflakeReadConfigured } from './read.js'
 
-/** The brands whose PM sales come from Snowflake, and where. */
+/**
+ * The brands whose PM sales come from Snowflake, and where.
+ *
+ * THE LAST FIVE WERE ADDED 1 DEC 2026, once `POWERBI_ROLE` was granted read on
+ * their schemas. Each schema was checked before being wired up, because the
+ * brand-to-schema mapping is not guessable from the names:
+ *
+ *   CHP   AIRBYTE_CHP     3 CHP branches (+1 with no chain suffix)
+ *   PAT   AIRBYTE_PAT     16 branch rows for 8 ids - SEE THE DE-DUPLICATION BELOW
+ *   SS    AIRBYTE_SS      12 branches, clean
+ *   SLC   AIRBYTE_SLICE   7 branches, ALL of them SLC - no BUR here
+ *   BUR   AIRBYTE_JUSTC   3 branches, all BUR - NOT in AIRBYTE_SLICE with its
+ *                         sibling brand, which is where it was looked for and
+ *                         wrongly reported missing
+ */
 export const SNOWFLAKE_SALES = new Map([
   ['BBT', 'AIRBYTE_BBT'],
   ['YP', 'AIRBYTE_YELO'],
   ['MM', 'AIRBYTE_MSH'],
   ['TBL', 'AIRBYTE_TBL'],
+  ['CHP', 'AIRBYTE_CHP'],
+  ['PAT', 'AIRBYTE_PAT'],
+  ['SS', 'AIRBYTE_SS'],
+  ['SLC', 'AIRBYTE_SLICE'],
+  ['BUR', 'AIRBYTE_JUSTC'],
 ])
 
 /*
@@ -75,9 +94,22 @@ export const SNOWFLAKE_SALES = new Map([
  *
  * The other 16% of TBL is fixed by `TBL_BROWN_RICE` below.
  */
+const DIGITS_OF_SKU = `REGEXP_REPLACE(TO_VARCHAR(o.PRODUCT_SKU), '[^0-9]', '')`
+/*
+ * Only BBT and YELO carry `MAPPED_SKU`; every other schema has `PRODUCT_SKU`
+ * alone, written as a two-letter brand prefix and then the PLU - SS2000195,
+ * PA9265, SD4001063. Stripping to digits recovers the PLU the recipe file
+ * joins on. Match rates against `'RECIPE TABLE'[Product PLU]`, October 2026:
+ * CHP 96.8%, PAT 89.5%, SLC 88.6%, SS 76.6%.
+ */
 const SKU_EXPR = new Map([
-  ['MM', `REGEXP_REPLACE(TO_VARCHAR(o.PRODUCT_SKU), '[^0-9]', '')`],
-  ['TBL', `REGEXP_REPLACE(TO_VARCHAR(o.PRODUCT_SKU), '[^0-9]', '')`],
+  ['MM', DIGITS_OF_SKU],
+  ['TBL', DIGITS_OF_SKU],
+  ['CHP', DIGITS_OF_SKU],
+  ['PAT', DIGITS_OF_SKU],
+  ['SS', DIGITS_OF_SKU],
+  ['SLC', DIGITS_OF_SKU],
+  ['BUR', DIGITS_OF_SKU],
 ])
 const skuExpr = (brand) => SKU_EXPR.get(brand) ?? 'TO_VARCHAR(o.MAPPED_SKU)'
 
@@ -232,7 +264,9 @@ export function snowflakeSales(code, from, to) {
                 o.LINE_TYPE                      AS T,
                 SUM(o.QUANTITY)                  AS Q
            FROM AIRBYTE_FOODICS.${schema}.V_ORDER_PRODUCTS_COMBINED o
-           LEFT JOIN AIRBYTE_FOODICS.${schema}.BRANCHES b ON b.ID = o.BRANCH_ID
+           LEFT JOIN (SELECT ID, MAX(NAME) AS NAME
+                        FROM AIRBYTE_FOODICS.${schema}.BRANCHES
+                       GROUP BY ID) b ON b.ID = o.BRANCH_ID
           WHERE o.ORDER_STATUS IN (4, 5)
             AND o.BUSINESS_DATE >= TO_DATE(?) AND o.BUSINESS_DATE < TO_DATE(?)
           GROUP BY 1, 2, 3`,
@@ -273,7 +307,9 @@ export function snowflakeSalesDaily(code, from, to) {
                 o.LINE_TYPE                      AS T,
                 SUM(o.QUANTITY)                  AS Q
            FROM AIRBYTE_FOODICS.${schema}.V_ORDER_PRODUCTS_COMBINED o
-           LEFT JOIN AIRBYTE_FOODICS.${schema}.BRANCHES b ON b.ID = o.BRANCH_ID
+           LEFT JOIN (SELECT ID, MAX(NAME) AS NAME
+                        FROM AIRBYTE_FOODICS.${schema}.BRANCHES
+                       GROUP BY ID) b ON b.ID = o.BRANCH_ID
           WHERE o.ORDER_STATUS IN (4, 5)
             AND o.BUSINESS_DATE >= TO_DATE(?) AND o.BUSINESS_DATE < TO_DATE(?)
           GROUP BY 1, 2, 3, 4`,

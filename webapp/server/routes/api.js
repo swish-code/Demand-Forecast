@@ -14,7 +14,7 @@ import {
 import { cached, clearCache, ttlForWindow } from '../cache.js'
 import { tag } from '../perf.js'
 import { refreshRecentAll, cubeState } from '../cube/schedule.js'
-import { config, missingSettings, missingWarehouse } from '../config.js'
+import { config, missingSettings, missingWarehouse, missingMcOracle } from '../config.js'
 import { allowedPages, seesStockDetail, seesRecipeDetail } from '../departments.js'
 import * as cube from '../cube/query.js'
 import {
@@ -44,6 +44,7 @@ import {
   mcScore,
   mcStatus,
   variancePct,
+  monthStartOf,
 } from '../powerbi/consumption.js'
 import {
   formatChannels,
@@ -68,9 +69,27 @@ import { narrowToBrands } from '../insights/brandScope.js'
  * Level 1 PM theoretical, for the Variance Analysis page alone - 15 Nov 2026.
  * See `insights/recipeLevel.js` for why it cannot come from the local copy.
  */
-import { level1ByArticle, level1ByArticleMonth } from '../insights/recipeLevel.js'
+import { level1ByArticle, level1ByArticleMonth, level1ForecastByArticle } from '../insights/recipeLevel.js'
+import { pmByArticle } from '../insights/powerbiMethod.js'
+import { snowflakeSalesDaily } from '../snowflake/foodicsSales.js'
+
+/**
+ * How far back the incidence window needs sales history: 28 days for the
+ * rolling rate plus 14 for the two weekday look-backs, rounded up.
+ */
+export const forecastHistoryFrom = (filters) => {
+  const from = String(filters?.dateFrom ?? '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return from
+  const d = new Date(from + 'T00:00:00Z')
+  d.setUTCDate(d.getUTCDate() - 45)
+  return d.toISOString().slice(0, 10)
+}
 import { placerFor, countsTowardPm } from '../insights/paScope.js'
 import { branchMonthlyVariance } from '../insights/branchVariance.js'
+import { theoreticalDrivers } from '../insights/theoreticalDrivers.js'
+import { mcPotentialCos } from '../mc/potentialCos.js'
+import { mcConsumptionByArticle, mcConsumptionTrend } from '../mc/consumptionLive.js'
+import { salesFromSnowflake } from '../snowflake/foodicsSales.js'
 import { newStoreForecast, newStoreProducts } from '../insights/newStore.js'
 import { siteOnlyRows } from '../insights/siteArticles.js'
 import { coveredByStock } from '../insights/stockCover.js'
@@ -86,11 +105,14 @@ import {
 import {
   DEPARTMENT,
   DEPARTMENTS,
+  DIRECTION,
   DIRECTIONS,
   counterpartiesFor,
   departmentsForRow,
+  legFor,
   pathsForDepartment,
   purchasesByArticle,
+  receiptsByArticle,
   rowBelongs,
   transferTypeFor,
   transfersByArticle,
@@ -280,8 +302,20 @@ async function withOracleConsumption(
    * cached call on a path that is already broken, and it buys the saving on
    * every path that is not.
    */
-  const [held, trend] = await Promise.all([
-    oracleConsumptionByArticle({
+  /*
+   * THE VARIANCE ANALYSIS PAGE READS MC DIRECTLY - 25 Nov 2026, on request:
+   * "In the MC Reconciliation tab as well, query the data directly from MC
+   * instead of using Power BI." `fullTable` is that page; Stock Article and
+   * Procurement keep the Power BI reads. Same arguments, same return shapes
+   * (see mc/consumptionLive.js, which reproduced Power BI's August-October
+   * figures to the unit, all nine brands, both columns). No fallback to Power
+   * BI: when MC cannot be read the page's MC figures are missing and the log
+   * says why.
+   */
+  const byArticleRead = fullTable ? mcConsumptionByArticle : oracleConsumptionByArticle
+  const trendRead = fullTable ? mcConsumptionTrend : oracleConsumptionTrend
+  const [held, trend, live] = await Promise.all([
+    byArticleRead({
       from: filters?.dateFrom ?? null,
       to: filters?.dateTo ?? null,
       brands: brands ?? null,
@@ -306,7 +340,7 @@ async function withOracleConsumption(
      * to. Same `includeUnmapped` scope as the window read, or an unmapped row
      * would have figures in the table and no trend beside it.
      */
-    oracleConsumptionTrend({
+    trendRead({
       brands: brands ?? null,
       includeUnmapped,
       // The same exclusion as the window read above, or the monthly table and
@@ -316,8 +350,100 @@ async function withOracleConsumption(
       console.warn(`  [consumption-trend] unavailable: ${String(err.message).slice(0, 90)}`)
       return null
     }),
+    /*
+     * MC THEORETICAL FOR THE PM TAB, READ LIVE FROM MC - 25 Nov 2026, on
+     * request: "MC must be the direct source of theoretical quantities. Do not
+     * rely on the existing Power Query/Power BI table."
+     *
+     * The same definition the Power Query used (INVPOSWES.INP_SALES over closed
+     * monthly counts), read from MC itself - see `mc/potentialCos.js`. It feeds
+     * `MC_Live_Theoretical` and the MC side of `Engine_Trend`, which are what
+     * the PM Historical Reconciliation tab reads. `Sys_Potential_COS` - the MC
+     * Reconciliation tab's figure - is untouched.
+     *
+     * NO FALLBACK TO POWER BI. When MC cannot be read the PM tab's MC column is
+     * blank and the page says why, rather than quietly showing the figure it
+     * was asked to stop using.
+     */
+    fullTable
+      ? mcPotentialCos().then(
+          (v) => v ?? { error: `not connected - missing ${missingMcOracle().join(', ')}` },
+          (err) => {
+            console.warn(`  [mc-potential-cos] unavailable: ${String(err.message).slice(0, 120)}`)
+            return { error: String(err.message).slice(0, 200) }
+          }
+        )
+      : null,
   ])
   if (!held) return rows
+
+  /*
+   * The live MC side, shaped for the rows below.
+   *
+   * `liveOk` is false when MC could not be read; every MC figure on the PM tab
+   * is then null. A month MC has not closed its count for is null too - not
+   * zero - because MC has not yet produced a theoretical for it.
+   */
+  const liveOk = Boolean(live && !live.error && live.series)
+  const liveMonthSet = new Set(liveOk ? live.months : [])
+  const wantedBrands = new Set((brands ?? []).map((b) => String(b).trim().toUpperCase()))
+  const windowMonths = (() => {
+    const from = filters?.dateFrom ? monthStartOf(filters.dateFrom) : null
+    const to = filters?.dateTo ? monthStartOf(filters.dateTo) : null
+    if (!from || !to) return []
+    const out = []
+    for (let m = from; m <= to; ) {
+      out.push(m)
+      const [y, mo] = m.split('-').map(Number)
+      m = new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 10)
+    }
+    return out
+  })()
+  const windowClosed = windowMonths.filter((m) => liveMonthSet.has(m))
+  /** article -> month -> qty over the brands asked for, for brand-less rows. */
+  const liveByArticle = new Map()
+  if (liveOk) {
+    for (const [k, inner] of live.series) {
+      const cut = k.lastIndexOf('|')
+      if (wantedBrands.size && !wantedBrands.has(k.slice(cut + 1))) continue
+      const article = k.slice(0, cut)
+      const acc = liveByArticle.get(article) ?? new Map()
+      for (const [m, q] of inner) acc.set(m, (acc.get(m) ?? 0) + q)
+      liveByArticle.set(article, acc)
+    }
+  }
+  const liveSeries = (k) => (k.includes('|') ? live.series.get(k) : liveByArticle.get(k))
+  /** MC's theoretical for the window on screen; null where MC has none to give. */
+  const liveWindow = (k) => {
+    if (!liveOk || !k || !windowClosed.length) return null
+    const inner = liveSeries(k)
+    let sum = 0
+    for (const m of windowClosed) sum += inner?.get(m) ?? 0
+    return sum
+  }
+  /** What the PM tab says about its MC column. One object, shared by every row. */
+  const liveInfo = !fullTable
+    ? null
+    : {
+        source: 'MC live (INVPOSWES.INP_SALES, closed monthly counts)',
+        status: !liveOk ? 'unavailable' : windowClosed.length === windowMonths.length ? 'live' : windowClosed.length ? 'partial' : 'pending',
+        error: liveOk ? null : live?.error ?? 'MC was not read',
+        closedMonths: liveOk ? live.months : [],
+        pendingMonths: windowMonths.filter((m) => !liveMonthSet.has(m)),
+        /*
+         * The month in progress (25 Nov 2026): month-to-date from MC's daily
+         * totals, read in the background. `status` 'loading' while that read
+         * runs, 'ready' with `through` the last day MC has booked.
+         */
+        openMonth: liveOk && live.open && live.open.status !== 'closed' ? live.open : null,
+        /*
+         * For the MC Reconciliation tab (25 Nov 2026): the window's months MC
+         * has not counted yet, whose CONSUMPTION is therefore unknown, and
+         * where its figures came from.
+         */
+        consumptionUncounted: held?.uncountedMonths ?? [],
+        mcSource: held?.source === 'mc' ? 'mc' : 'powerbi',
+      }
 
   /*
    * The branch breakdown, indexed once - 10 Nov 2026, on request.
@@ -372,7 +498,7 @@ async function withOracleConsumption(
       branchIndex.set(owner, list)
     }
     // Biggest first, so a reader opening one article sees where the quantity is.
-    for (const [, list] of branchIndex) list.sort((a, b) => b.consumption - a.consumption)
+    for (const [, list] of branchIndex) list.sort((a, b) => (b.consumption ?? 0) - (a.consumption ?? 0))
   }
 
   /*
@@ -406,7 +532,18 @@ async function withOracleConsumption(
   const pmMonthly = new Map()
   /** Brands whose Level 1 read failed, so the page can say so rather than lie. */
   const levelUnavailable = new Set()
-  if (fullTable && trend?.months?.length && brands?.length) {
+  /*
+   * The months the PM tab pairs - 25 Nov 2026. The Power BI table's months,
+   * plus any month MC has closed since, so a newly closed month appears as
+   * soon as MC has it rather than when the extract is next refreshed.
+   */
+  const engineMonths = (() => {
+    const base = trend?.months ?? []
+    if (!liveOk) return base
+    const floor = base[0] ?? live.months[Math.max(0, live.months.length - 7)] ?? ''
+    return [...new Set([...base, ...live.months.filter((m) => m >= floor)])].sort()
+  })()
+  if (fullTable && engineMonths.length && brands?.length) {
     await Promise.all(
       brands.map(async (code) => {
         const key = String(code).trim().toUpperCase()
@@ -417,7 +554,7 @@ async function withOracleConsumption(
            * Falling back to the unfiltered figure would quietly restore the
            * behaviour this change removed, and nobody would see it happen.
            */
-          const held = await level1ByArticleMonth(code, trend.months)
+          const held = await level1ByArticleMonth(code, engineMonths)
           if (held) pmMonthly.set(key, held)
           else levelUnavailable.add(key)
         } catch (err) {
@@ -443,14 +580,24 @@ async function withOracleConsumption(
     if (!article || !brand) return null
     const byArticle = pmMonthly.get(String(brand).trim().toUpperCase())
     const mine = byArticle?.get(canonArticle(article))
-    const theirs = trend?.series?.get(`${canonArticle(article)}|${String(brand).trim().toUpperCase()}`)
+    /*
+     * MC's side is MC LIVE, never the Power BI table - 25 Nov 2026, on request.
+     *
+     * In a month MC has closed, an article MC booked nothing for IS a zero:
+     * MC's count is complete and says so. In a month MC has not closed there
+     * is no MC figure at all, and the point carries null.
+     */
+    const theirs = liveOk
+      ? live.series.get(`${canonArticle(article)}|${String(brand).trim().toUpperCase()}`)
+      : null
     if (!mine && !theirs) return null
 
     const points = []
-    for (const month of trend.months) {
+    for (const month of engineMonths) {
       const pm = mine?.get(month)
-      const mc = theirs?.get(month)?.potential
       const hasPm = Number.isFinite(Number(pm))
+      const booked = theirs?.get(month)
+      const mc = liveMonthSet.has(month) && (booked !== undefined || hasPm) ? booked ?? 0 : undefined
       const hasMc = Number.isFinite(Number(mc))
       if (!hasPm && !hasMc) continue
       const a = hasPm ? Number(pm) : null
@@ -595,10 +742,11 @@ async function withOracleConsumption(
    * join to. It is not lost quantity, it is quantity that was never per
    * article; the page has always worked this way.
    */
+  /** The window's PM per article, per brand - kept for the Snowflake brands' extra rows below. */
+  const byBrand = new Map()
   if (fullTable && brands?.length) {
     const windowFrom = filters?.dateFrom ?? null
     const windowTo = filters?.dateTo ?? null
-    const byBrand = new Map()
     await Promise.all(
       brands.map(async (code) => {
         const key = String(code).trim().toUpperCase()
@@ -624,6 +772,17 @@ async function withOracleConsumption(
         if (qty === undefined || !(qty > 0)) mine.delete(k)
         else mine.set(k, qty)
       }
+    }
+
+    /*
+     * BBT AND YELO NEVER FALL BACK TO POWER BI - 25 Nov 2026. Their PM comes
+     * from Snowflake sales; when that read fails, the figures the rows arrived
+     * with are Power BI's, so they are removed rather than shown as if nothing
+     * had changed. The brand's PM column is blank and the server log says why.
+     */
+    for (const k of [...mine.keys()]) {
+      const brand = k.slice(k.lastIndexOf('|') + 1)
+      if (salesFromSnowflake(brand) && !byBrand.has(brand)) mine.delete(k)
     }
   }
 
@@ -691,7 +850,7 @@ async function withOracleConsumption(
        * brief sets.
        */
       MC_Adjust_Factor:
-        Number(theoretical) > 0 ? Number(consumption) / Number(theoretical) : null,
+        Number(theoretical) > 0 && consumption !== null && consumption !== undefined ? Number(consumption) / Number(theoretical) : null,
     }
   }
 
@@ -701,7 +860,26 @@ async function withOracleConsumption(
     // A prep step has no article number, so Oracle has nothing to say about it.
     if (!k || stamped.has(k)) return r
     const found = k.includes('|') ? held.byKey.get(k) : held.byArticle.get(k)
-    if (!found) return r
+    if (!found) {
+      /*
+       * An article PM costs that the Power BI table has no row for - 25 Nov
+       * 2026. It used to be left off the PM tab entirely, because its MC
+       * figure came from that table. MC live answers for it now, so it is
+       * stamped with the PM-tab fields only; the MC Reconciliation fields stay
+       * absent, as before.
+       */
+      if (!fullTable || !mine.has(k)) return r
+      stamped.add(k)
+      return {
+        ...r,
+        // For the PM tab only: the client keeps these off the MC views.
+        Pm_Only: true,
+        Our_Theoretical: mine.get(k),
+        MC_Live_Theoretical: liveWindow(k),
+        MC_Live_Info: liveInfo,
+        Engine_Trend: engineTrendFor(r['Item No.'], r.CHAINID),
+      }
+    }
     stamped.add(k)
 
     const ours = mine.has(k) ? mine.get(k) : null
@@ -722,7 +900,8 @@ async function withOracleConsumption(
      * read 412,765 against 195,488 for PAT while the copy still held doubled
      * quantities; this variance was correct throughout.
      */
-    const variance = actual - theirs
+    // Null while MC has not counted the month (25 Nov 2026): never a zero.
+    const variance = actual === null || actual === undefined ? null : actual - theirs
     const points = trendFor(k)
     /*
      * Our own theoretical is KEPT as a column, without its variance.
@@ -735,6 +914,9 @@ async function withOracleConsumption(
       ...r,
       Our_Theoretical: ours,
       Sys_Potential_COS: theirs,
+      // The PM tab's MC figure, from MC itself. Null off the Consumption page.
+      MC_Live_Theoretical: fullTable ? liveWindow(k) : undefined,
+      MC_Live_Info: liveInfo ?? undefined,
       Sys_Consumption: actual,
       Consumption_Variance: variance,
       // Divided by the theoretical, which is the side being checked against.
@@ -814,6 +996,128 @@ async function withOracleConsumption(
    */
   const complete = fullTable ? labelled.concat(missingRows(labelled)) : labelled
 
+  /*
+   * BBT AND YELO ARTICLES ONLY THE SNOWFLAKE SALES REACH - 25 Nov 2026.
+   *
+   * The rows arrive from the Power BI recipe explosion, so an article whose
+   * only sales are lines Power BI never held - BBT's PRODUCT lines, Yelo's
+   * combo pizzas - has no row to carry its PM figure. It gets a PM-tab row of
+   * its own here, named and unit-stamped from its recipe lines. Same guards
+   * as `missingRows`: a recipe-side slicer suppresses them, `articles` narrows.
+   */
+  if (fullTable && byBrand.size) {
+    const recipeSide =
+      filters?.items?.length ||
+      filters?.categories?.length ||
+      filters?.recipeGroups?.length ||
+      filters?.nodeTypes?.length
+    const only = filters?.articles?.length ? new Set(filters.articles.map((a) => canonArticle(a))) : null
+    const present = new Set()
+    for (const r of complete) {
+      if (r.Our_Theoretical === null || r.Our_Theoretical === undefined) continue
+      present.add(`${canonArticle(r['Item No.'])}|${String(r.CHAINID ?? '').trim().toUpperCase()}`)
+    }
+    for (const [brand, held] of byBrand) {
+      if (!salesFromSnowflake(brand) || recipeSide) continue
+      for (const [article, qty] of held) {
+        const k = `${article}|${brand}`
+        if (present.has(k) || !(qty > 0) || (only && !only.has(article))) continue
+        const meta = held.info?.get(article)
+        // A shown row for the same pair (MC-only, or a recipe row Power BI had no
+        // sales for) takes the figure instead of a second row being added.
+        const twin = complete.findIndex(
+          (r) =>
+            (r.Pm_Only || (r.Sys_Potential_COS !== null && r.Sys_Potential_COS !== undefined)) &&
+            canonArticle(r['Item No.']) === article &&
+            String(r.CHAINID ?? '').trim().toUpperCase() === brand
+        )
+        const row = {
+          CHAINID: brand,
+          'Item No.': article,
+          Item: meta?.item || live?.names?.get?.(article) || `Article ${article}`,
+          Unit: meta?.bu || 'Unknown',
+          Pm_Only: true,
+          Our_Theoretical: qty,
+          MC_Live_Theoretical: liveWindow(k),
+          MC_Live_Info: liveInfo ?? undefined,
+          Engine_Trend: engineTrendFor(article, brand),
+        }
+        if (twin < 0) complete.push(row)
+        else if (complete[twin].Pm_Only) complete[twin] = { ...complete[twin], ...row, Oracle_Only: undefined }
+        else {
+          // A row the MC tabs also show: only its PM-tab fields change.
+          const t = complete[twin]
+          complete[twin] = {
+            ...t,
+            Our_Theoretical: qty,
+            Unit: t.Unit || row.Unit,
+            Engine_Trend: row.Engine_Trend,
+            MC_Live_Theoretical: row.MC_Live_Theoretical,
+            MC_Live_Info: row.MC_Live_Info,
+          }
+        }
+      }
+    }
+  }
+
+  /*
+   * WHAT MC LIVE BOOKS THAT NO ROW CARRIES - 25 Nov 2026.
+   *
+   * An article MC costs in the window that neither PM nor the Power BI table
+   * has a row for. For a month the Power BI table holds, that is rare; for the
+   * month in progress, which it does not hold at all, it is every article MC
+   * costs and PM does not - and leaving them out would score November's
+   * accuracy without its MC-only gaps. So they are added as PM-tab rows
+   * (`Pm_Only`), built from MC live alone, under the same rules as
+   * `missingRows`: suppressed by a recipe-side slicer, narrowed by `articles`.
+   */
+  if (liveInfo && liveOk && windowClosed.length) {
+    const recipeSideFilter =
+      filters?.items?.length ||
+      filters?.categories?.length ||
+      filters?.recipeGroups?.length ||
+      filters?.nodeTypes?.length
+    const onlyArticles = filters?.articles?.length
+      ? new Set(filters.articles.map((a) => canonArticle(a)))
+      : null
+    const onPage = new Set()
+    for (const r of complete) {
+      const a = canonArticle(r['Item No.'])
+      const b = String(r.CHAINID ?? '').trim().toUpperCase()
+      if (a && b) onPage.add(`${a}|${b}`)
+    }
+    let articles = 0
+    let qty = 0
+    for (const [k, inner] of live.series) {
+      const cut = k.lastIndexOf('|')
+      const article = k.slice(0, cut)
+      const brand = k.slice(cut + 1)
+      if (wantedBrands.size && !wantedBrands.has(brand)) continue
+      if (onPage.has(k)) continue
+      let q = 0
+      for (const m of windowClosed) q += inner.get(m) ?? 0
+      if (!q) continue
+      if (recipeSideFilter || (onlyArticles && !onlyArticles.has(article))) {
+        articles += 1
+        qty += q
+        continue
+      }
+      complete.push({
+        CHAINID: brand,
+        'Item No.': article,
+        Item: live.names.get(article) ?? `Article ${article}`,
+        Oracle_Only: true,
+        Pm_Only: true,
+        Our_Theoretical: null,
+        MC_Live_Theoretical: q,
+        MC_Live_Info: liveInfo,
+        Engine_Trend: engineTrendFor(article, brand),
+      })
+    }
+    // What a recipe-side slicer kept off the page, so it can be said.
+    liveInfo.notOnPage = { articles, qty }
+  }
+
   const wanted = filters?.varianceFlags
   if (!wanted?.length) return complete
   const want = new Set(wanted.map((v) => String(v).trim()))
@@ -873,7 +1177,7 @@ async function withOracleConsumption(
       const [article, brand] = k.split('|')
       if (onlyArticles && !onlyArticles.has(article)) continue
       const theirs = found.potential
-      const variance = found.consumption - theirs
+      const variance = found.consumption === null || found.consumption === undefined ? null : found.consumption - theirs
       out.push({
         /*
          * An unmapped outlet gets a BLANK brand, not the sentinel.
@@ -894,6 +1198,8 @@ async function withOracleConsumption(
         Oracle_Only: true,
         Our_Theoretical: null,
         Sys_Potential_COS: theirs,
+        MC_Live_Theoretical: liveWindow(k),
+        MC_Live_Info: liveInfo ?? undefined,
         Sys_Consumption: found.consumption,
         Consumption_Variance: variance,
         Consumption_Variance_Pct: variancePct(found.consumption, theirs),
@@ -2528,7 +2834,15 @@ const STORE_SOH_ON = process.env.WH_STORE_SOH !== '0'
 // showing neither.
 const STORE_SOH_FIELDS = ['Store_SOH', 'Store_DTL']
 const STORE_DERIVED_FIELDS = ['Stock_Cover', 'SOH_Status']
-const WAREHOUSE_ONLY_FIELDS = ['WH_Opening_SOH', 'WH_Closing_SOH']
+// The two reading dates go with the figures they caption. Left behind when the
+// columns are withheld they would describe a column that is not there, and say
+// which day an article last held stock to a caller not allowed to see how much.
+const WAREHOUSE_ONLY_FIELDS = [
+  'WH_Opening_SOH',
+  'WH_Closing_SOH',
+  'WH_Opening_Read_On',
+  'WH_Closing_Read_On',
+]
 
 /*
  * Replenishment is off, asked for on 14 Sep 2026.
@@ -2916,6 +3230,156 @@ async function withSiteOutbound(rows, brand, filters, grain = {}, allDestination
      * brand.
      */
     return { ...r, Site_Outbound_Qty: held === undefined ? null : held }
+  })
+}
+
+/**
+ * PM FORECAST ON THE STOP-AT-PA BASIS, for the shop-consumption comparison.
+ *
+ * ADDED 29 NOV 2026, after measuring October across all nine brands.
+ *
+ * WHAT WAS WRONG. `Component_Forecast_Qty` is the FULL recipe explosion - every
+ * line at every level, `QTY BU x forecast sales`. Scored against what the shops
+ * actually consumed, that is not a like-for-like comparison, and the measurement
+ * is unambiguous (October 2026, PA articles, volume-weighted, the page's own
+ * formula):
+ *
+ *                      full explosion     stop at PA
+ *   BBT                      22.2%           93.6%
+ *   YELO                     56.2%           90.8%
+ *   all nine brands          52.8%           89.3%
+ *
+ * WHY. A shop consumes the PREPARED ARTICLE - it receives `Marinated BBT
+ * Chicken tender (PA)` and books that against its stock count. The full
+ * explosion keeps walking INTO that article's own recipe and asks for its raw
+ * ingredients as well, which the shop never sees: those are consumed at the
+ * kitchen. So the same food is counted at two levels on the forecast side and
+ * at one on the consumption side, and the PA article's own requirement is left
+ * looking far too small beside its real usage - BBT's marinated tender forecast
+ * 16,583 against 210,023 consumed.
+ *
+ * This is the rule the business already approved on 22 Nov 2026 for Variance
+ * Analysis ("include sub-recipe ingredients, but stop at prepared (PA)
+ * articles"), and it was independently validated there against MC's own
+ * Potential COS at 88.4%. The same rule, the same function - `level1ByArticle`
+ * - now answers the same question on this page.
+ *
+ * NOTHING IS REPLACED. `Component_Forecast_Qty` keeps its column, its figure
+ * and every page that reads it - Stock Article, Procurement and the supplier
+ * integration are untouched. This is a SECOND forecast stamped beside it, so
+ * the two bases can be compared row by row, which is what the brief asked for.
+ *
+ * WHOLE MONTHS ONLY. `level1ByArticle` falls back to a dated read otherwise,
+ * and consumption is a whole-month figure in any case - there is nothing to
+ * compare a part-month against.
+ *
+ * ONE ROW PER ARTICLE, like `Site_Forecast_Qty` beside it: a per-article
+ * quantity repeated down recipe lines is a trap for every total that meets it.
+ */
+async function withPaScopeForecast(rows, brand, filters, grain = {}) {
+  // Per brand, never per branch or per day: both are finer than this figure
+  // is known, exactly as the consumption it is scored against.
+  if (grain.location || grain.date) return rows.map((r) => ({ ...r, PM_Forecast_PA: null }))
+
+  /*
+   * FORECAST SALES ONLY. NEVER ACTUAL SALES - 29 Nov 2026, on instruction.
+   *
+   * This column is the forecast side of a forecast-vs-consumption comparison,
+   * so the only quantity allowed into it is
+   *
+   *     forecast menu-item quantity x recipe QTY BU
+   *
+   * It previously fell back to `level1ByArticle` when no forecast could be
+   * built. That function costs ACTUAL menu-item sales, so for the five brands
+   * whose sales this app cannot read from Snowflake the column was showing a
+   * reconciliation of what was sold under a heading that says "PM Forecast" -
+   * 403,846 units, 26.8% of the scored weight for October 2026. It flattered
+   * every accuracy figure that used it, and it is exactly the substitution the
+   * business asked never to happen.
+   *
+   * There is no fallback now. A brand this app cannot forecast reports MISSING
+   * COVERAGE, which is a true statement, rather than a number of the wrong
+   * kind. `PM_Forecast_Basis` carries which it is so the page and any
+   * downstream total can tell a forecast from an absence:
+   *
+   *     'forecast'  a genuine forecast - the only case carrying a quantity
+   *     'none'      no forecast could be built; the quantity is null
+   *
+   * `countsTowardPm`/`level1ByArticle` remain in use elsewhere for the ACTUAL
+   * theoretical figure, which is a legitimate and differently-labelled number.
+   */
+  /*
+   * FIRST CHOICE: Power BI's own methodology, reproduced - 30 Nov 2026.
+   *
+   * `insights/powerbiMethod.js` is a transcription of
+   * `Incidence_Table[Incidence Rate % Final]`, `AOV_Table` and
+   * `Forecast_Product_Table`, run over every PLU the tills recorded rather
+   * than the subset the semantic model carries. It replaces the
+   * moving-average module that used to sit here, which was a different method
+   * and had no business producing a figure labelled PM Forecast.
+   *
+   * It needs `ALL_ORDERS_FINAL_V2`, which the application's Snowflake read
+   * role cannot reach yet. Until that grant exists this throws and the Power
+   * BI forecast below is used - still a forecast, never actual sales.
+   */
+  /*
+   * `Promise.resolve().then(...)`, not a bare call: `snowflakeSalesDaily` is
+   * NOT async and THROWS SYNCHRONOUSLY for a brand that is not in
+   * `SNOWFLAKE_SALES` - the five that do not read their sales from Snowflake.
+   * A `.catch()` on the result never sees that, because the throw happens
+   * before a promise exists, so it escaped the whole per-brand fan-out and
+   * failed the Production page outright with
+   * "CHP does not read its sales from Snowflake". Reported 30 Nov 2026.
+   */
+  const daily = await Promise.resolve()
+    .then(() => snowflakeSalesDaily(brand.code, forecastHistoryFrom(filters), filters?.dateTo ?? null))
+    .catch(() => null)
+  const forecast = daily
+    ? await pmByArticle(brand.code, {
+        from: filters?.dateFrom ?? null,
+        to: filters?.dateTo ?? null,
+        daily,
+      }).catch((err) => {
+        console.warn(`  [pm-pa-method] ${brand.code}: ${String(err.message).slice(0, 110)}`)
+        return null
+      })
+    : null
+
+  /*
+   * Second choice, and still a FORECAST: Power BI's own
+   * [Component_Forecast_Qty] under the same stop-at-PA rule. It serves the
+   * five brands whose sales this app cannot read from Snowflake, so every
+   * brand now reports a quantity of the right kind instead of five reporting
+   * actual sales or nothing at all.
+   */
+  const viaPowerBi = forecast?.size
+    ? null
+    : await level1ForecastByArticle(brand.code, {
+        from: filters?.dateFrom ?? null,
+        to: filters?.dateTo ?? null,
+      })
+
+  const byArticle = forecast?.size ? forecast : viaPowerBi
+  const basis = forecast?.size ? 'forecast' : viaPowerBi?.size ? 'forecast-powerbi' : 'none'
+
+  if (!byArticle?.size) {
+    console.warn(
+      `  [pm-pa-fcst] ${brand.code}: no forecast coverage for ${filters?.dateFrom}..${filters?.dateTo}` +
+        ` - the column is left blank rather than filled with actual sales`
+    )
+    return rows.map((r) => ({ ...r, PM_Forecast_PA: null, PM_Forecast_Basis: 'none' }))
+  }
+
+  const claimed = new Set()
+  return rows.map((r) => {
+    const article = canonArticle(r['Item No.'])
+    if (!article || claimed.has(article)) return { ...r, PM_Forecast_PA: null }
+    const held = byArticle.get(article)
+    // Absent means no counting line reaches this article - not a forecast of
+    // zero, which would score it as a total miss against real consumption.
+    if (held === undefined) return { ...r, PM_Forecast_PA: null }
+    claimed.add(article)
+    return { ...r, PM_Forecast_PA: held, PM_Forecast_Basis: basis }
   })
 }
 
@@ -3692,6 +4156,18 @@ api.all('/consumption/branch-monthly', handle(async (req, res) => {
   if (!g) return
   const months = Array.isArray(req.body?.months) ? req.body.months : []
   res.json(await branchMonthlyVariance(g.parts, months))
+}))
+
+/*
+ * Why PM and MC theoretical differ, read live from MC's Oracle - 24 Nov 2026.
+ * See insights/theoreticalDrivers.js. Same page grant as the table it sits in.
+ */
+api.all('/consumption/theoretical-drivers', handle(async (req, res) => {
+  if (pageDenied(req, res, 'consumption')) return
+  const g = guardMany(req, res)
+  if (!g) return
+  const months = Array.isArray(req.body?.months) ? req.body.months : []
+  res.json(await theoreticalDrivers(g.parts, months))
 }))
 
 api.all('/warehouse-diagnostics', handle(async (req, res) => {
@@ -4800,6 +5276,18 @@ export async function componentLevel(req, res) {
       : consumed
 
     /*
+     * The stop-at-PA forecast, on the production pages only - 29 Nov 2026.
+     *
+     * Gated on `sourcesAsked`, which is null for Stock Article and empty for
+     * Procurement: those pages neither show the column nor should pay for the
+     * Power BI read behind it. The read is cached per brand per month and is
+     * shared with Variance Analysis, which already asks the same question.
+     */
+    const withPaScope = sourcesAsked?.length
+      ? await withPaScopeForecast(withOutbound, brand, f, grain)
+      : withOutbound
+
+    /*
      * Only stamped when the table is actually split by brand: carrying it
      * otherwise would make every row look brand-specific after the merge.
      *
@@ -4813,10 +5301,10 @@ export async function componentLevel(req, res) {
      * the brand column has nothing true to say and now says nothing.
      */
     return grain.brand
-      ? withOutbound.map((r) =>
+      ? withPaScope.map((r) =>
           r.__unattributed ? r : { ...r, CHAINID: brand.code }
         )
-      : withOutbound
+      : withPaScope
   })
   const window = g.parts[0].f
   /*

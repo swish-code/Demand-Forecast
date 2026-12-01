@@ -430,3 +430,71 @@ export async function level1ByArticleMonth(brandCode, months) {
   console.log(`  [level1m] ${brand.code}: ${out.size} articles over ${months.length} months`)
   return out
 }
+
+/**
+ * PM theoretical from POWER BI'S OWN FORECAST, stopped at PA.
+ *
+ * The forecast twin of `level1ByArticle`. Everything about it is the same -
+ * the same grouping by article and recipe path, the same `paScope` placement,
+ * the same chain and catering filters, the same cache shape - except the one
+ * thing that matters:
+ *
+ *     level1ByArticle          [Component_Actual_Qty]     actual menu sales
+ *     level1ForecastByArticle  [Component_Forecast_Qty]   FORECAST menu sales
+ *
+ * WHY IT EXISTS - 29 Nov 2026, on instruction.
+ *
+ * PM Forecast must be `forecast menu-item quantity x recipe QTY BU` for every
+ * brand, with actual sales never substituted. `insights/snowflakeForecast.js`
+ * answers that for the four brands whose sales this app can read from
+ * Snowflake. For the other five there was no forecast path at all, so the
+ * column fell back to `level1ByArticle` - actual sales under a heading that
+ * says "PM Forecast". This closes that hole with a figure of the right kind
+ * rather than by blanking five brands.
+ *
+ * It is Power BI's forecast, so it inherits Power BI's PLU coverage: for BBT
+ * that was 445 of 1,341 selling PLUs. The fix for THAT is in the semantic
+ * model (`ITEM TABLE` de-duplication and the `CleanNewItemID` fallback), not
+ * here. The five brands this serves have near-complete coverage already -
+ * measured October 2026: CHP 96.8%, PAT 89.5%, SLC 88.6%, SS 76.6%.
+ */
+export function level1ForecastByArticle(brandCode, { from, to } = {}) {
+  const brand = brandOf(brandCode)
+  const f = String(from ?? '').slice(0, 10)
+  const t = String(to ?? '').slice(0, 10)
+  if (!brand?.datasetId || !f || !t) return Promise.resolve(null)
+  return cached(
+    `stoppa-fcst:${brand.code}:${f}:${t}`,
+    async () => {
+      const place = await placerFor(brand)
+      const rows = await executeQuery(
+        `EVALUATE
+SUMMARIZECOLUMNS(
+  'RECIPE TABLE'[Item No.],
+  'RECIPE TABLE'[Recipe Path],${chainFilter(brand)}${cateringFilter()}
+  TREATAS(CALENDAR(${daxDate(f)}, ${daxDate(t)}), DateTable[Date]),
+  "qty", [Component_Forecast_Qty]
+)`,
+        brand.datasetId,
+        { bulk: true, workspace: brand.workspaceId || undefined }
+      )
+      /*
+       * Power BI drops rows past 100,000 silently, so an answer near the cap
+       * is refused rather than served short - the same rule every other read
+       * here follows.
+       */
+      if (rows.length >= NEAR_CAP) {
+        throw new Error(
+          `${brand.code} forecast ${f}..${t} returned ${rows.length} rows - at Power BI's row limit`
+        )
+      }
+      const out = fold(rows, place)
+      console.log(`  [level1-fcst] ${brand.code} ${f}..${t}: ${out.size} articles from ${rows.length} rows`)
+      return out
+    },
+    { seconds: TTL }
+  ).catch((err) => {
+    console.warn(`  [level1-fcst] ${brand.code}: ${String(err.message).slice(0, 100)}`)
+    return null
+  })
+}
