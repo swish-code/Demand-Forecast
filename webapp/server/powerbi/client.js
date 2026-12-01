@@ -58,9 +58,19 @@ const NETWORK_CODES = new Set([
  * legitimately takes half a minute to return forty thousand rows — so callers
  * doing that pass their own.
  */
-const REQUEST_TIMEOUT_MS = Number(process.env.PBI_TIMEOUT_MS) || 8_000
+/*
+ * 25 seconds per attempt and 60 in all, from 1 Dec 2026 (were 8 and 20).
+ *
+ * On 1 Dec Power BI was slow rather than stalled: perf.log shows ten queries
+ * averaging 8.3 seconds and one slicer query taking 20.4, and Production and
+ * Overview failed with "Could not reach Power BI - it did not answer within
+ * 8s. Tried 2 times." for answers that were on their way. 25 seconds covers
+ * the slowest single answer measured; 60 still bounds a genuinely hung
+ * connection, so a page cannot sit frozen indefinitely.
+ */
+const REQUEST_TIMEOUT_MS = Number(process.env.PBI_TIMEOUT_MS) || 25_000
 const BULK_TIMEOUT_MS = Number(process.env.PBI_BULK_TIMEOUT_MS) || 90_000
-const REQUEST_DEADLINE_MS = Number(process.env.PBI_DEADLINE_MS) || 20_000
+const REQUEST_DEADLINE_MS = Number(process.env.PBI_DEADLINE_MS) || 60_000
 
 /**
  * Throttling gets its own, larger budget.
