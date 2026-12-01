@@ -22,7 +22,7 @@
  *   on a sign-in     so an account whose change was missed self-heals
  */
 import { pg } from '../db/accounts.js'
-import { query, snowflakeConfigured } from '../costing/snowflake.js'
+import { query, transaction, snowflakeConfigured } from '../costing/snowflake.js'
 import { EVENT, record } from './log.js'
 import { T, ensureSchema } from './schema.js'
 
@@ -98,10 +98,24 @@ const SOURCE_ROW = `(${COLUMNS.map((c) => (TS.has(c) ? 'TO_TIMESTAMP_TZ(?)' : '?
  * Write every account's access, and remove rows for accounts that are gone.
  *
  * One MERGE for the whole set rather than one statement per user: there are
- * tens of accounts, not thousands, and a single round trip means the table is
- * never half-updated. `WHEN NOT MATCHED BY SOURCE THEN DELETE` is what clears
- * a deleted account - a stale row saying somebody may still open a page is
- * the one wrong answer this table must not give.
+ * tens of accounts, not thousands.
+ *
+ * SNOWFLAKE HAS NO `WHEN NOT MATCHED BY SOURCE` - 1 Dec 2026. This was written
+ * with that clause, which is SQL Server and Databricks syntax, and Snowflake
+ * refused the whole statement every time it ran:
+ *
+ *   SQL compilation error: syntax error line 10 at position 24 unexpected 'BY'
+ *
+ * The failure is caught and logged, so nothing broke loudly - the mirror
+ * simply never wrote anything, while the log filled with that line on every
+ * sync. Snowflake's MERGE matches only against the source, so clearing a
+ * deleted account needs its own DELETE.
+ *
+ * BOTH IN ONE TRANSACTION, because the reason for one statement was that the
+ * table is never half-updated: a DELETE that landed without its MERGE would
+ * empty the mirror, and a MERGE without its DELETE would leave a stale row
+ * saying somebody may still open a page - the one wrong answer this table
+ * must not give.
  */
 export async function syncAccess({ reason = null } = {}) {
   if (!snowflakeConfigured()) return 0
@@ -123,19 +137,31 @@ export async function syncAccess({ reason = null } = {}) {
     const rows = users.map((u) => accessRowFor(u, byUser.get(u.id) ?? []))
     const binds = rows.flatMap((r) => COLUMNS.map((c) => r[c] ?? null))
 
-    await query(
-      `MERGE INTO ${T.access()} AS t
-         USING (SELECT * FROM VALUES ${rows.map(() => SOURCE_ROW).join(',')}
-                AS v(${COLUMNS.join(',')})) AS s
-            ON t.USER_ID = s.USER_ID
-       WHEN MATCHED THEN UPDATE SET
-         ${COLUMNS.filter((c) => c !== 'USER_ID').map((c) => `t.${c} = s.${c}`).join(', ')},
-         t.SYNCED_AT = CURRENT_TIMESTAMP()
-       WHEN NOT MATCHED THEN INSERT (${COLUMNS.join(',')}, SYNCED_AT)
-         VALUES (${COLUMNS.map((c) => `s.${c}`).join(',')}, CURRENT_TIMESTAMP())
-       WHEN NOT MATCHED BY SOURCE THEN DELETE`,
-      binds
-    )
+    const ids = rows.map((r) => r.USER_ID)
+    await transaction(async (run) => {
+      await run(
+        `MERGE INTO ${T.access()} AS t
+           USING (SELECT * FROM VALUES ${rows.map(() => SOURCE_ROW).join(',')}
+                  AS v(${COLUMNS.join(',')})) AS s
+              ON t.USER_ID = s.USER_ID
+         WHEN MATCHED THEN UPDATE SET
+           ${COLUMNS.filter((c) => c !== 'USER_ID').map((c) => `t.${c} = s.${c}`).join(', ')},
+           t.SYNCED_AT = CURRENT_TIMESTAMP()
+         WHEN NOT MATCHED THEN INSERT (${COLUMNS.join(',')}, SYNCED_AT)
+           VALUES (${COLUMNS.map((c) => `s.${c}`).join(',')}, CURRENT_TIMESTAMP())`,
+        binds
+      )
+      /*
+       * The accounts that are gone. Never an unconditional DELETE: `users` was
+       * checked non-empty above, so this always carries at least one id and
+       * can never empty the mirror.
+       */
+      await run(
+        `DELETE FROM ${T.access()}
+          WHERE USER_ID NOT IN (${ids.map(() => '?').join(',')})`,
+        ids
+      )
+    })
     if (reason) console.log(`  [usage] access mirrored for ${rows.length} account(s) (${reason})`)
     return rows.length
   } catch (err) {
