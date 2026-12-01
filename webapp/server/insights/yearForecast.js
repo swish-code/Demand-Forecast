@@ -36,6 +36,7 @@
 import { pg } from '../db/accounts.js'
 import { config } from '../config.js'
 import { executeQuery } from '../powerbi/client.js'
+import { cached } from '../cache.js'
 import { weekday, aovFrom, ordersFrom } from './localForecast.js'
 
 const DAY = 86_400_000
@@ -447,6 +448,137 @@ export async function yearForecastProductRows(code, f, grain = {}) {
     })
   }
   return out
+}
+
+/* ------------------------------------------------------- product mix (articles) */
+
+/**
+ * The recipe master's lines for these PLUs: article per product unit.
+ *
+ * The same join the model's [Component_Forecast_Qty] measure makes - 'RECIPE
+ * TABLE'[Product PLU] = Clean_ItemID over the whole recipe table, both sides as
+ * numbers (Product PLU is an Integer in BBT's model, Text elsewhere; see
+ * `componentLevelFallbackQuery` in powerbi/dax.js). QTY BU is summed per line
+ * key, as SUMX over the recipe rows sums it.
+ */
+export async function recipeLines(brand, plus) {
+  const numeric = [...new Set(plus.map(Number).filter(Number.isFinite))].sort((a, b) => a - b)
+  if (!numeric.length) return []
+  const dax = `EVALUATE
+SUMMARIZECOLUMNS(
+  'RECIPE TABLE'[Product PLU],
+  'RECIPE TABLE'[Recipe Group],
+  'RECIPE TABLE'[Item],
+  'RECIPE TABLE'[Item No.],
+  'RECIPE TABLE'[BU],
+  'RECIPE TABLE'[Node Type],
+  FILTER(
+    ALL('RECIPE TABLE'[Product PLU]),
+    NOT ISERROR(VALUE('RECIPE TABLE'[Product PLU]))
+      && VALUE('RECIPE TABLE'[Product PLU]) IN {${numeric.join(', ')}}
+  ),
+  "rate", SUM('RECIPE TABLE'[QTY BU])
+)`
+  return cached(
+    `${brand.datasetId}:year-recipe-lines:${numeric.join(',')}`,
+    async () =>
+      (await query(brand, 'recipe lines', dax))
+        .map((r) => ({
+          plu: String(Number(val(r, 'Product PLU'))),
+          recipe: String(val(r, 'Recipe Group') ?? '').trim(),
+          item: String(val(r, 'Item') ?? '').trim(),
+          article: String(val(r, 'Item No.') ?? '').trim(),
+          unit: String(val(r, 'BU') ?? '').trim(),
+          nodeType: String(val(r, 'Node Type') ?? '').trim(),
+          rate: Number(val(r, 'rate')) || 0,
+        }))
+        .filter((l) => l.plu !== 'NaN' && l.rate !== 0 && (l.article || l.item)),
+    { seconds: 6 * 3600 }
+  )
+}
+
+/**
+ * The arithmetic on its own, so it can be tested without Power BI:
+ *
+ *   article qty = SUM over products of ( product units x recipe QTY BU )
+ *
+ * `units` are { plu, location?, date?, qty } rows; the row's location and date
+ * are carried through when the grain asks for them.
+ */
+export function explodeYearComponents(units, lines, grain = {}) {
+  const byPlu = new Map()
+  for (const l of lines) {
+    if (!byPlu.has(l.plu)) byPlu.set(l.plu, [])
+    byPlu.get(l.plu).push(l)
+  }
+  const out = new Map()
+  for (const u of units) {
+    const qty = Number(u.qty) || 0
+    if (!qty) continue
+    for (const l of byPlu.get(String(Number(u.plu))) ?? []) {
+      const k = [
+        grain.date ? u.date : '',
+        grain.location ? u.location : '',
+        l.recipe, l.item, l.article, l.unit, l.nodeType,
+      ].join('|')
+      const row = out.get(k)
+      if (row) { row.Component_Forecast_Qty += qty * l.rate; continue }
+      out.set(k, {
+        ...(grain.date ? { Date: u.date } : {}),
+        ...(grain.location ? { LocationID: u.location } : {}),
+        'Recipe Group': l.recipe,
+        Item: l.item,
+        'Item No.': l.article,
+        BU: l.unit,
+        'Node Type': l.nodeType,
+        Component_Forecast_Qty: qty * l.rate,
+        Component_Actual_Qty: 0,
+      })
+    }
+  }
+  return [...out.values()]
+    .filter((r) => r.Component_Forecast_Qty !== 0)
+    .sort((a, b) => b.Component_Forecast_Qty - a.Component_Forecast_Qty)
+}
+
+/**
+ * Stock Article's recipe rows ("Product mix" forecast) for a covered window:
+ * the next-year product forecast above, exploded through the recipe master -
+ * so the articles are exactly the Products page's 2027 units, as the model's
+ * own measure makes them for 2026. Actual is zero; nothing has been used yet.
+ *
+ * Like the model's component query, the product filter does not narrow it
+ * (recipe-side slicers do: article, recipe group, node type).
+ */
+export async function yearForecastComponentRows(code, f, grain = {}) {
+  const brand = brandOf(code)
+  if (!brand) return []
+  const where = ['o.brand = ?', 'o.date >= ?', 'o.date <= ?', 'o.orders IS NOT NULL']
+  const params = [String(code), String(f.dateFrom).slice(0, 10), String(f.dateTo).slice(0, 10)]
+  if (f.locations?.length) {
+    where.push(`o.location IN (${f.locations.map(() => '?').join(', ')})`)
+    params.push(...f.locations.map(String))
+  }
+  const by = ['r.plu', ...(grain.location ? ['o.location'] : []), ...(grain.date ? ['o.date'] : [])]
+  const units = await pg.all(
+    `SELECT ${by.join(', ')}, SUM(ROUND((r.rate * o.orders)::numeric, 0)) AS qty
+       FROM year_forecast_orders o
+       JOIN year_forecast_rate r
+         ON r.brand = o.brand AND r.location = o.location
+        AND r.dow = EXTRACT(ISODOW FROM o.date::date)
+      WHERE ${where.join(' AND ')}
+      GROUP BY ${by.join(', ')}`,
+    params
+  )
+  if (!units.length) return []
+  const pick = (vals) => (vals?.length ? new Set(vals.map(String)) : null)
+  const items = pick(f.items)
+  const groups = pick(f.recipeGroups)
+  const types = pick(f.nodeTypes)
+  const lines = (await recipeLines(brand, units.map((u) => u.plu))).filter(
+    (l) => (!items || items.has(l.item)) && (!groups || groups.has(l.recipe)) && (!types || types.has(l.nodeType))
+  )
+  return explodeYearComponents(units, lines, grain)
 }
 
 /** What has been built, for the admin page and for checks. */

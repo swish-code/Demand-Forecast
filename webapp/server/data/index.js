@@ -4,7 +4,7 @@ import * as cube from '../cube/query.js'
 import { deriveKpis } from './merge.js'
 import { raise } from '../insights/alerts.js'
 import { isPlannedYearWindow } from '../insights/salesPlan.js'
-import { yearForecastCovers, yearForecastProductRows } from '../insights/yearForecast.js'
+import { yearForecastCovers, yearForecastProductRows, yearForecastComponentRows } from '../insights/yearForecast.js'
 import { demoProvider } from './demo.js'
 import { liveProvider } from './live.js'
 
@@ -294,7 +294,7 @@ export const data = {
         /*
          * 1 Dec 2026: a planned-year window (2027) is answered from the
          * next-year product forecast - Power BI's method carried to the end of
-         * the year, 30-day rule, see insights/yearForecast.js. The model's own
+         * the year, 3-day rule, see insights/yearForecast.js. The model's own
          * product table holds nothing past 2026, which is why these windows
          * came back blank.
          */
@@ -316,7 +316,17 @@ export const data = {
       'componentLevel',
       f,
       ds,
-      () =>
+      async () =>
+        /*
+         * 1 Dec 2026: a window the next-year product forecast covers (2027) is
+         * that forecast exploded through the recipe master - the model's own
+         * [Component_Forecast_Qty] arithmetic, so the articles are the Products
+         * page's 2027 units. Checked the same day on 2-31 Dec 2026: identical to
+         * the model's measure on every article row of all nine brands.
+         */
+        (await yearForecastCovers(f.brand, f).catch(() => false))
+          ? yearForecastComponentRows(f.brand, f, grain)
+          :
         /*
          * Splitting by branch is the one thing the recipe copy cannot do — it
          * has no branch column — so that still goes live.
