@@ -109,10 +109,8 @@ import {
   DIRECTIONS,
   counterpartiesFor,
   departmentsForRow,
-  legFor,
   pathsForDepartment,
   purchasesByArticle,
-  receiptsByArticle,
   rowBelongs,
   transferTypeFor,
   transfersByArticle,
@@ -3663,11 +3661,19 @@ async function withResponsibility(rows, filters, user) {
   const wanted = effective?.length ? new Set(effective) : permitted ? new Set() : null
   if (!wanted) return rows
 
-  const [whSupplied, prodSource, purchases, transfers] = await Promise.all([
+  const [whSupplied, prodSource, purchases, transfers, receipts] = await Promise.all([
     warehouseSuppliedArticles().catch(() => null),
     productionSourceByArticle().catch(() => null),
     purchasesByArticle().catch(() => null),
     transfersByArticle().catch(() => null),
+    /*
+     * Deliberately absent from `missing` below. The other four decide which
+     * rows a page holds, so losing one is a degraded classification worth
+     * warning about; this one only decides whether a direction cell says
+     * Inbound. Failing it leaves the column reading as it did before 28 Nov,
+     * which is a smaller wrong answer than an unfiltered or empty page.
+     */
+    receiptsByArticle().catch(() => null),
   ])
   /*
    * ANY missing lookup is a degraded classification, not just all three.
@@ -3731,6 +3737,41 @@ async function withResponsibility(rows, filters, user) {
     ? new Set(filters.transferTypes.map((v) => String(v)))
     : null
 
+  /*
+   * ONE DIRECTION SELECTED IS A DIFFERENT REQUEST - 28 Nov 2026, on request.
+   *
+   * "when inbound filtered, show all articles transferred inbound... show only
+   * inbound path and inbound transaction type."
+   *
+   * Asking for Inbound ALONE is not a narrowing of the row set, it is a choice
+   * of which half of the row to look at. So the row is rebuilt from the latest
+   * movement on that side: the direction reads `Inbound` rather than `Inbound +
+   * Outbound`, the Path is that movement's path, the Transaction Type is that
+   * movement's channel, and the opposite counterparty column is left empty
+   * because it describes the half the reader just filtered away.
+   *
+   * Both directions selected is the whole picture again, and goes down the
+   * unchanged path below.
+   */
+  const oneSide =
+    only && askedDirections?.size === 1 && DIRECTIONS.includes([...askedDirections][0])
+      ? [...askedDirections][0]
+      : null
+
+  /*
+   * The movements behind that choice, over the READER'S window.
+   *
+   * Already in flight - `withOrderingChannel` awaited the same cached promise
+   * a few steps earlier in this pipeline - so this joins it rather than asking
+   * Power BI a second time.
+   */
+  const legs = oneSide
+    ? await channelsForWindow(filters?.dateFrom ?? null, filters?.dateTo ?? null).catch((err) => {
+        console.warn(`  [direction] legs unavailable: ${String(err.message).slice(0, 90)}`)
+        return null
+      })
+    : null
+
   const out = []
   for (const r of rows) {
     const departments = departmentsForRow({
@@ -3748,16 +3789,41 @@ async function withResponsibility(rows, filters, user) {
      * meaningful where exactly one department is pinned. On an unpinned view
      * - Procurement, the merged report - "Inbound" would have no subject.
      */
-    const direction = only ? transferTypeFor(r['Item No.'], only, transfers) : null
-    if (askedDirections && direction) {
+    let direction = only ? transferTypeFor(r['Item No.'], only, transfers, receipts) : null
+
+    /*
+     * The side the reader asked for, if they asked for exactly one.
+     *
+     * No leg on that side means this article did not move that way in the
+     * window, so the row GOES - unlike the two-direction case below, where a
+     * row with no direction at all is deliberately kept. "Show all articles
+     * transferred inbound" is a request for a list of articles that moved
+     * inbound, and a row that moved neither way does not belong on it.
+     *
+     * A failed legs read is treated as "we could not tell", not as "nothing
+     * moved", so the rows go through on the unfiltered path rather than the
+     * page emptying over an outage.
+     */
+    let leg = null
+    if (oneSide && legs) {
+      leg = legFor(legs.get(String(r['Item No.'] ?? '').trim())?.legs, only, oneSide)
+      if (!leg) continue
+      direction = oneSide
+    } else if (askedDirections && direction) {
       // "Inbound + Outbound" satisfies either filter: it is one article that
       // did both, not a third kind of movement.
       const parts = direction.split(' + ')
       if (!parts.some((p) => askedDirections.has(p))) continue
     }
 
-    const Path =
-      only && typeof r.Path === 'string' && r.Path
+    /*
+     * The chosen leg IS this department's own leg, by construction, so it
+     * needs no narrowing - `pathsForDepartment` exists for the unfiltered
+     * case, where the path is whatever moved last and may belong to anyone.
+     */
+    const Path = leg
+      ? leg.path
+      : only && typeof r.Path === 'string' && r.Path
         ? formatPaths(pathsForDepartment(r.Path.split(' ; '), only))
         : r.Path
     /*
@@ -3780,12 +3846,27 @@ async function withResponsibility(rows, filters, user) {
     const list = (vals) =>
       !vals.length ? null : vals.length <= 3 ? vals.join(', ') : `${vals.slice(0, 3).join(', ')} +${vals.length - 3} more`
 
+    /*
+     * With one side chosen, the opposite counterparty column describes the
+     * half the reader filtered away, so it is emptied rather than left to
+     * contradict the three cells beside it.
+     */
+    const wantIn = !oneSide || oneSide === DIRECTION.IN
+    const wantOut = !oneSide || oneSide === DIRECTION.OUT
+
     out.push({
       ...r,
       Path,
+      // The chosen leg's own channel, which for a supplier delivery into the
+      // warehouse is blank - the 31 Oct 2026 choice, unchanged.
+      ...(leg ? { 'Transaction Type': leg.channel } : null),
       'Transfer Type': direction,
-      'Inbound From': only ? list(counterpartiesFor(r['Item No.'], only, transfers, 'in')) : null,
-      'Outbound To': only ? list(counterpartiesFor(r['Item No.'], only, transfers, 'out')) : null,
+      'Inbound From':
+        only && wantIn
+          ? list(counterpartiesFor(r['Item No.'], only, transfers, 'in', receipts))
+          : null,
+      'Outbound To':
+        only && wantOut ? list(counterpartiesFor(r['Item No.'], only, transfers, 'out')) : null,
     })
   }
   return out
