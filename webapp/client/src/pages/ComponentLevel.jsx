@@ -10,6 +10,15 @@ import { DataTable } from '../components/DataTable.jsx'
 import { WH_ONCE_KEYS, rememberOnce, sumOncePerArticle, totalOnce } from '../whOnce.js'
 import { whAccuracy, coveredByStock, whRatioAccuracy } from '../whAccuracy.js'
 import { mixAccuracy } from '../mixAccuracy.js'
+
+/** ACC% as Forecast ÷ Actual (2 Dec 2026): null with no actual, as mixAccuracy is. */
+const mixRatio = (forecast, actual) => {
+  if (actual === null || actual === undefined || forecast === null || forecast === undefined) return null
+  const a = Number(actual)
+  const f = Number(forecast)
+  if (!Number.isFinite(a) || !Number.isFinite(f) || a <= 0) return null
+  return f / a
+}
 import { exportFileName } from '../exportName.js'
 import { ArticleUsage } from '../components/ArticleUsage.jsx'
 import { ArticleFinder } from '../components/ArticleFinder.jsx'
@@ -822,7 +831,7 @@ const COLUMNS = [
     autoWidth: true,
     num: true,
     hint:
-      'How close Product mix Forecast qty (every recipe level) came to what the shops actually used: 1 − |Forecast qty − Consumption| ÷ Consumption, per article. The total is 1 − Σ|Forecast qty − Consumption| ÷ Σ Consumption over the articles on the page — the same formula as Consumption Acc%, so the two forecasts can be compared. Forecast qty includes the raw ingredients of prepared articles, which the kitchen uses, not the shops, so it reads lower for those. Blank with no consumption on record or on a branch or day split.',
+      'Forecast qty ÷ Consumption, per article (2 Dec 2026: it was 1 − |Forecast − Consumption| ÷ Consumption, which read an over-forecast below 100%). 100% is a perfect forecast; below it the forecast was short (90% = 10% under), above it over (110% = 10% over). The total is the simple average of the articles’ figures (each article counts once, whatever its volume), so over- and under-forecasts offset in it - the band chart above the table and Adjusted acc% still measure closeness (1 − |Forecast − Consumption| ÷ Consumption). Blank with no consumption counted, or consumption zero or negative.',
     render: (v, r) =>
       negBadge(r) ??
       (v === null || v === undefined ? (
@@ -839,7 +848,8 @@ const COLUMNS = [
           ) : null}
         </>
       )),
-    total: (list) => saConsAccTotal(list, 'mix'),
+    // The simple average of the articles' Forecast ÷ Consumption (2 Dec 2026, on request).
+    total: (list) => averageOfShown(list, 'SA_Mix_Cons_Acc'),
     renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
   },
   /*
@@ -896,7 +906,7 @@ const COLUMNS = [
     autoWidth: true,
     num: true,
     hint:
-      'How close MC’s theoretical came to what the shops actually used: 1 − |MC Theoretical − Consumption| ÷ Consumption, per article. The total is 1 − Σ|MC Theoretical − Consumption| ÷ Σ Consumption over the articles on the page — the same formula as Consumption Acc%, so the forecast can be read against MC’s own recipe. The gap is the shops’ own variance: waste, yield, over-portioning and count differences. Scored only where MC holds a theoretical above 0 — an article MC has none for (stickers, gloves, sachets: no recipe uses them) is left unscored, as an article with no forecast is in Consumption Acc%. Blank with no MC theoretical or no consumption on record, or on a branch or day split.',
+      'MC Theoretical ÷ Consumption, per article (2 Dec 2026: it was 1 − |MC Theoretical − Consumption| ÷ Consumption, which read an over-estimate below 100%). 100% means the shops used exactly what MC’s recipes say; below it they used more than the recipes (90% = 10% over-used), above it less (110%). The total is the simple average of the articles’ figures (each counts once, whatever its volume), so over and under offset in it; Adjusted acc% still uses closeness (1 − |MC Theoretical − Consumption| ÷ Consumption). The gap is the shops’ own variance: waste, yield, over-portioning and count differences. Scored only where MC holds a theoretical above 0 — an article MC has none for (stickers, gloves, sachets: no recipe uses them) is left unscored, as an article with no forecast is in Consumption Acc%. Blank with no MC theoretical or no consumption on record, or on a branch or day split.',
     render: (v) =>
       v === null || v === undefined ? (
         <span className="muted" title="Nothing to score: no MC theoretical or no consumption on record, or the view is split by day or by branch.">
@@ -905,7 +915,8 @@ const COLUMNS = [
       ) : (
         fmtPct(v, 1)
       ),
-    total: (list) => saConsAccTotal(list, 'mc'),
+    // The simple average of the articles' MC Theoretical ÷ Consumption (2 Dec 2026, on request).
+    total: (list) => averageOfShown(list, 'SA_MC_Cons_Acc'),
     renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
   },
   {
@@ -1281,6 +1292,14 @@ const COLUMNS = [
     autoWidth: true,
     num: true,
     group: 'fcst',
+    /*
+     * FORECAST ÷ ACTUAL - 2 Dec 2026, on request ("it needs to show
+     * overforecast like 110"). Was 1 - |Actual - Forecast| / Actual, whose
+     * absolute value folded an over-forecast back below 100% (110 read as 90).
+     * Without it the formula is Forecast / Actual: under-forecasts read exactly
+     * as before, over-forecasts read above 100%. 100% is the target.
+     */
+    hint: 'Forecast qty ÷ Actual qty. 100% is a perfect forecast; below 100% the forecast was short (90% = 10% under), above 100% it was over (110% = 10% over). The total is the simple average of the articles’ figures (each article counts once, whatever its volume), so over- and under-forecasts offset in it - the ACC% band chart and the accuracy cards still measure closeness (1 − |Actual − Forecast| ÷ Actual), where they cannot.',
     render: (v) =>
       v === null || v === undefined ? (
         <span className="muted" title="Nothing has sold in this window yet, so there is nothing to compare the forecast against.">
@@ -1300,8 +1319,8 @@ const COLUMNS = [
      * Computed from the same two totals the row shows, so it is arithmetic
      * anybody can repeat, and identical to the card above by construction.
      */
-    // The average article, computed exactly as the card above it is.
-    total: (list) => averageScore(list, 'Sales_Accuracy')?.value ?? null,
+    // The simple average of the articles' Forecast ÷ Actual (2 Dec 2026, on request).
+    total: (list) => averageOfShown(list, 'Sales_Accuracy'),
     renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
   },
   {
@@ -2277,6 +2296,7 @@ function BandChart({ label, bands, counts, active, total, onPick }) {
   const peak = Math.max(1, ...bands.map((b) => counts.get(b.key) ?? 0))
 
   const tone = (b) => {
+    if (b.tone) return b.tone
     if (b.lo === null) return 'none'
     if (b.hi <= 0.4) return 'poor'
     if (b.hi <= 0.6) return 'fair'
@@ -2517,14 +2537,14 @@ const HELP = {
     },
     {
       term: 'Forecast / Cons acc%',
-      text: 'How close Forecast qty came to what the shops actually used.',
-      formula: '1 − |Forecast qty − Consumption| ÷ Consumption, per article. The total is 1 − Σ|Forecast qty − Consumption| ÷ Σ Consumption over the articles on the page — quantities, not an average of percentages.',
+      text: 'Forecast qty against what the shops actually used, as a ratio: 100% is perfect, 90% is 10% under, 110% is 10% over.',
+      formula: 'Forecast qty ÷ Consumption, per article. The total is the simple average of the articles’ figures — each article counts once, whatever its volume — so over- and under-forecasts offset in it. The band chart above the table and Adjusted acc% still score closeness: 1 − |Forecast qty − Consumption| ÷ Consumption.',
       example: 'Blank where nothing has been counted, and on a day split. The negative-consumption filter above the table can set aside months a count error made negative.',
     },
     {
       term: 'Adjusted acc%',
-      text: 'Forecast / Cons acc% with the shops’ own variance given back: the part of the miss that MC’s theoretical misses too is not the forecast’s fault.',
-      formula: 'Forecast / Cons acc% + (100% − MC Acc%), capped at 100%.',
+      text: 'How close the forecast came to consumption, with the shops’ own variance given back: the part of the miss that MC’s theoretical misses too is not the forecast’s fault.',
+      formula: '(1 − |Forecast qty − Consumption| ÷ Consumption) + (100% − MC Acc%), capped at 100%. Closeness, not the Forecast / Cons acc% ratio, so an over-forecast is never counted as better than perfect.',
       example: 'Blank where either score is blank.',
     },
   ],
@@ -2542,9 +2562,10 @@ const HELP = {
     },
     {
       term: 'MC Acc%',
-      text: 'How close MC’s own theoretical came to what the shops actually used. Same formula as the forecast’s consumption score beside it, so the two can be read together: the forecast cannot be expected to beat this, because the gap here is the shops’ own variance, not a forecasting miss.',
-      formula: '1 − |MC Theoretical − Consumption| ÷ Consumption, on every page (the production pages used the larger of the two until 2 Dec 2026). MC Theoretical is at every recipe level, like Consumption: what MC posted at the shops plus each PA’s theoretical carried down through MC’s production recipe.',
-      example: 'Blank where MC holds no theoretical or nothing has been counted, and on a branch or day split, which is finer than either is known.',
+      // Shown as MC Theoretical ÷ Consumption since 2 Dec 2026 - see the formula.
+      text: 'MC’s own theoretical against what the shops actually used, as a ratio: 100% means the shops used exactly what MC’s recipes say; below 100% they used more than the recipes (waste, over-portioning), above 100% less.',
+      formula: 'MC Theoretical ÷ Consumption, per article; the total is the simple average of the articles’ figures, over the articles MC has a theoretical for (over and under offset in it). Until 2 Dec 2026 it was 1 − |MC Theoretical − Consumption| ÷ Consumption, which Adjusted acc% still uses. MC Theoretical is at every recipe level, like Consumption: what MC posted at the shops plus each PA’s theoretical carried down through MC’s production recipe.',
+      example: 'MC Theoretical 1,000 buns against 1,080 used reads 92.6%: the shops used 8% more than the recipes say. Blank where MC holds no theoretical or nothing has been counted, and on a day split.',
     },
   ],
   wh: [
@@ -2845,6 +2866,57 @@ const consAccTotal = (list, basis = 'pa') => {
  */
 // `basis`: 'l1' scores PM Forecast (store); 'mix' (2 Dec 2026) Product mix
 // Forecast qty, which the page stamps per article as `SA_Mix_Forecast`.
+/**
+ * Forecast / Cons acc%'s total since 2 Dec 2026: Σ Forecast ÷ Σ Consumption over
+ * the anchored rows - the basis the rows use, after the negative-consumption
+ * filter - once some consumption has been counted for the window.
+ */
+/**
+ * THE SIMPLE AVERAGE - 2 Dec 2026, on request: ACC%, Forecast / Cons acc% and
+ * MC Acc% total as the plain average of the figures the column shows, one per
+ * article (per brand, branch and day where the table is split), not Σ ÷ Σ.
+ * Every article counts the same whatever its volume; over- and under-forecasts
+ * still offset, since the figures are ratios around 100%.
+ */
+const averageOfShown = (list, key) => {
+  const seen = new Map()
+  for (const r of list) {
+    const v = r[key]
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) continue
+    const k = [String(r['Item No.'] ?? '').trim() || String(r.Item ?? '').trim(), r.CHAINID ?? '', r.LocationID ?? '', r.Date ?? ''].join('|')
+    if (!seen.has(k)) seen.set(k, Number(v))
+  }
+  if (!seen.size) return null
+  let sum = 0
+  for (const v of seen.values()) sum += v
+  return sum / seen.size
+}
+
+/** MC Acc%'s total since 2 Dec 2026: Σ MC Theoretical ÷ Σ Consumption where MC has a theoretical (> 0). */
+const mcRatioTotal = (list) => {
+  const counted = list.some((r) => r.Shop_Consumption !== null && r.Shop_Consumption !== undefined)
+  if (!counted) return null
+  let M = 0
+  let C = 0
+  for (const r of list) {
+    if (!(Number(r.MC_Theoretical) > 0)) continue
+    M += Number(r.MC_Theoretical)
+    C += Number(r.Shop_Consumption) || 0
+  }
+  return C > 0 ? M / C : null
+}
+const saRatioTotal = (list) => {
+  const counted = list.some((r) => r.Shop_Consumption !== null && r.Shop_Consumption !== undefined)
+  if (!counted) return null
+  let F = 0
+  let C = 0
+  for (const r of list) {
+    if (r.Mix_F_Basis === null || r.Mix_F_Basis === undefined) continue
+    F += Number(r.Mix_F_Basis) || 0
+    C += Number(r.Mix_C_Basis) || 0
+  }
+  return C > 0 ? F / C : null
+}
 const saConsAccTotal = (list, basis = 'l1') => {
   // 'mix' scores `Mix_F_Basis` against `Mix_C_Basis`: Product mix Forecast
   // qty and Consumption, after the negative-consumption filter (2 Dec 2026) -
@@ -3259,10 +3331,13 @@ export function ComponentLevel({
        * against sales that never happened, which is the one reading that is
        * certainly wrong.
        */
-      const salesAccuracy =
+      // ACC% shown as Forecast ÷ Actual (2 Dec 2026); the closeness score kept
+      // apart for the band chart and the accuracy cards.
+      const salesClose =
         implied !== null && implied > 0 && forecast !== null
           ? 1 - Math.abs(implied - forecast) / implied
           : null
+      const salesAccuracy = implied !== null && implied > 0 && forecast !== null ? forecast / implied : null
 
       /*
        * Does this row hold the article's warehouse figures, or point at another?
@@ -3294,6 +3369,7 @@ export function ComponentLevel({
         Site_Acc: siteAcc(r.Component_Forecast_Qty, r.Site_Outbound_Qty, noWarehouse),
         Article_Forecast_Qty: forecast,
         Sales_Accuracy: salesAccuracy,
+        Sales_Closeness: salesClose,
         Accuracy: score(forecast),
         /*
          * The same measurement against the other forecast, so the two methods
@@ -3511,12 +3587,14 @@ export function ComponentLevel({
           PM_Theoretical: null,
           SA_Mix_Forecast: null,
           SA_Mix_Cons_Acc: null,
+          SA_Mix_Close: null,
           Mix_F_Basis: null,
           Mix_C_Basis: null,
           Neg_Excluded: null,
           Neg_Info: null,
           MC_Theoretical: null,
           SA_MC_Cons_Acc: null,
+          SA_MC_Close: null,
           SA_Mix_Adj: null,
           Shop_Consumption_Direct: null,
           Shop_Consumption_Derived: null,
@@ -3626,11 +3704,16 @@ export function ComponentLevel({
           const mBasis = m === undefined ? undefined : excl ? m - (mixEx.get(key) ?? 0) : m
           const cBasis = total === undefined ? undefined : excl ? total - (consEx.get(key) ?? 0) : total
           const gone = Boolean(excl) && Math.abs(mBasis ?? 0) < 1e-6 && Math.abs(cBasis ?? 0) < 1e-6
+          // Closeness - the band chart and Adjusted acc% - and the ratio the
+          // Forecast / Cons acc% column shows (2 Dec 2026, on request).
           const mixScore = gone || mBasis === undefined || cBasis === undefined || !(cBasis > 0) ? null : 1 - Math.abs(mBasis - cBasis) / cBasis
+          const mixRatioV = gone || mBasis === undefined || cBasis === undefined || !(cBasis > 0) ? null : mBasis / cBasis
           // Scored only where MC HAS a theoretical (> 0): a 0 is an article no
           // recipe covers (stickers, gloves, sachets) - the same rule as the
           // forecast columns, which leave an article with no forecast unscored.
           const mcScore = !(mt > 0) || total === undefined || !(total > 0) ? null : 1 - Math.abs(mt - total) / total
+          // The MC Acc% column shows the ratio (2 Dec 2026); Adjusted acc% keeps closeness.
+          const mcRatioV = !(mt > 0) || total === undefined || !(total > 0) ? null : mt / total
           return {
             ...r,
             Shop_Consumption: total ?? null,
@@ -3642,14 +3725,16 @@ export function ComponentLevel({
             SA_Cons_Acc: score,
             PM_Theoretical: t ?? null,
             SA_Mix_Forecast: m ?? null,
-            SA_Mix_Cons_Acc: mixScore,
+            SA_Mix_Cons_Acc: mixRatioV,
+            SA_Mix_Close: mixScore,
             // What the Product mix Cons. Acc% footer scores, after the filter.
             Mix_F_Basis: gone ? null : mBasis ?? null,
             Mix_C_Basis: gone ? null : cBasis ?? null,
             Neg_Excluded: excl ? (gone ? 'full' : 'partial') : null,
             Neg_Info: neg,
             MC_Theoretical: mt ?? null,
-            SA_MC_Cons_Acc: mcScore,
+            SA_MC_Cons_Acc: mcRatioV,
+            SA_MC_Close: mcScore,
             // PRODUCT MIX ACC. ADJ. (2 Dec 2026): mix score + (100% - MC score).
             // Capped at 100% (2 Dec 2026, on request).
             SA_Mix_Adj: mixScore === null || mcScore === null ? null : Math.min(1, mixScore + (1 - mcScore)),
@@ -4210,7 +4295,8 @@ export function ComponentLevel({
          * two copies of one rule is two things to fix. Same three null cases,
          * same arithmetic, same signed result.
          */
-        Sales_Accuracy: mixAccuracy(r.Component_Forecast_Qty, r.Component_Actual_Qty),
+        Sales_Accuracy: mixRatio(r.Component_Forecast_Qty, r.Component_Actual_Qty),
+        Sales_Closeness: mixAccuracy(r.Component_Forecast_Qty, r.Component_Actual_Qty),
         /*
          * The two variances, on the folded row's own totals.
          *
@@ -4280,6 +4366,23 @@ export function ComponentLevel({
     { key: '85-100', label: '85–100%', lo: 0.85, hi: 1.0001 },
     { key: 'none', label: 'Not scored', lo: null, hi: null },
   ]
+  /*
+   * RATIO BANDS - 2 Dec 2026, on request: ACC% and Forecast / Cons acc% are
+   * Forecast ÷ Actual and Forecast ÷ Consumption now, so their charts gain the
+   * over-forecast side. Up to 100% exactly as before; above it, three bands
+   * coloured by how far over (100-115% green, 115-150% amber, over 150% red).
+   */
+  const RATIO_BANDS = [
+    { key: '0-20', label: 'Under 20%', lo: -Infinity, hi: 0.2 },
+    { key: '20-40', label: '20–40%', lo: 0.2, hi: 0.4 },
+    { key: '40-60', label: '40–60%', lo: 0.4, hi: 0.6 },
+    { key: '60-85', label: '60–85%', lo: 0.6, hi: 0.85 },
+    { key: '85-100', label: '85–100%', lo: 0.85, hi: 1.0001 },
+    { key: '100-115', label: '100–115% (over)', lo: 1.0001, hi: 1.15, tone: 'good' },
+    { key: '115-150', label: '115–150% (over)', lo: 1.15, hi: 1.5, tone: 'fair' },
+    { key: '150+', label: 'Over 150%', lo: 1.5, hi: Infinity, tone: 'poor' },
+    { key: 'none', label: 'Not scored', lo: null, hi: null },
+  ]
 
   /*
    * Two measures worth banding, so two rows of bands.
@@ -4311,11 +4414,11 @@ export function ComponentLevel({
     return scored && v >= b.lo && v < b.hi
   }
 
-  const countBands = (rows, key) => {
+  const countBands = (rows, key, bands = BANDS) => {
     const counts = new Map()
-    for (const b of BANDS) counts.set(b.key, 0)
+    for (const b of bands) counts.set(b.key, 0)
     for (const r of rows) {
-      for (const b of BANDS) {
+      for (const b of bands) {
         if (inBand(r, b, key)) {
           counts.set(b.key, counts.get(b.key) + 1)
           break
@@ -4333,19 +4436,20 @@ export function ComponentLevel({
    * Not scored, exactly as the column beside it shows them blank.
    */
   // Stock Article: Product mix Cons. Acc% since PM Forecast (store) was removed (2 Dec 2026).
+  // The Forecast ÷ Consumption ratio the column shows, on RATIO_BANDS (2 Dec 2026).
   const consKey = 'SA_Mix_Cons_Acc'
   const [consBand, setConsBand] = useState(null)
 
   /** The rows every chosen band admits, leaving out the one being counted. */
   const narrowBy = (rows, skip) => {
     let out = rows
-    for (const [picked, key] of [
-      [band, 'WH_Accuracy'],
-      [fcstBand, 'Sales_Accuracy'],
-      [consBand, consKey],
+    for (const [picked, key, bands] of [
+      [band, 'WH_Accuracy', BANDS],
+      [fcstBand, 'Sales_Accuracy', RATIO_BANDS],
+      [consBand, consKey, RATIO_BANDS],
     ]) {
       if (!picked || key === skip) continue
-      const b = BANDS.find((x) => x.key === picked)
+      const b = bands.find((x) => x.key === picked)
       if (b) out = out.filter((r) => inBand(r, b, key))
     }
     return out
@@ -4360,13 +4464,13 @@ export function ComponentLevel({
   )
 
   const fcstBandCounts = useMemo(
-    () => countBands(narrowBy(grouped, 'Sales_Accuracy'), 'Sales_Accuracy'),
+    () => countBands(narrowBy(grouped, 'Sales_Accuracy'), 'Sales_Accuracy', RATIO_BANDS),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- BANDS is constant
     [grouped, band, consBand, consKey]
   )
 
   const consBandCounts = useMemo(
-    () => countBands(narrowBy(grouped, consKey), consKey),
+    () => countBands(narrowBy(grouped, consKey), consKey, RATIO_BANDS),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- BANDS is constant
     [grouped, band, fcstBand, consKey]
   )
@@ -4657,7 +4761,8 @@ export function ComponentLevel({
      * Computed by the same helper the column footer calls, over the same rows,
      * so the card and the footer are one figure in two places.
      */
-    const mix = averageScore(focused.filter(fromRecipe), 'Sales_Accuracy')
+    // Closeness, not the ACC% ratio (2 Dec 2026): a 150% article must not lift a card.
+    const mix = averageScore(focused.filter(fromRecipe), 'Sales_Closeness')
     const overall = mix?.value ?? null
 
     // The same treatment on the warehouse side, over every article rather than
@@ -4675,10 +4780,34 @@ export function ComponentLevel({
      */
     const mixByVolume = weightedScore(
       focused.filter(fromRecipe),
-      'Sales_Accuracy',
+      'Sales_Closeness',
       'Component_Actual_Qty'
     )
     const whByVolume = weightedScore(focused, 'WH_Accuracy', 'Consumed_Qty')
+
+    /*
+     * ACC% for the card - 2 Dec 2026, on request: Σ Forecast ÷ Σ Actual over the
+     * scored recipe rows (the ACC% column's total), and how many articles were
+     * over and under. Closeness stays on the card as its second line.
+     */
+    let mixF = 0
+    let mixA = 0
+    const ratioOf = new Map()
+    for (const r of focused) {
+      if (!fromRecipe(r) || r.Sales_Accuracy === null || r.Sales_Accuracy === undefined) continue
+      mixF += Number(r.Component_Forecast_Qty) || 0
+      mixA += Number(r.Component_Actual_Qty) || 0
+      const a = String(r['Item No.'] ?? '').trim() || String(r.Item ?? '').trim()
+      if (a && !ratioOf.has(a)) ratioOf.set(a, Number(r.Sales_Accuracy))
+    }
+    let mixOver = 0
+    let mixUnder = 0
+    for (const v of ratioOf.values()) {
+      if (v > 1.0001) mixOver++
+      else if (v < 0.9999) mixUnder++
+    }
+    // The card reads as the ACC% footer: the simple average of the articles' ratios (2 Dec 2026).
+    const mixRatio = ratioOf.size ? [...ratioOf.values()].reduce((x, y) => x + y, 0) / ratioOf.size : null
 
     /*
      * The `New` column's figure for the whole set: outbound over forecast.
@@ -4746,6 +4875,9 @@ export function ComponentLevel({
       unmatched: unmatched.size,
       overall,
       overallByVolume: mixByVolume?.value ?? null,
+      mixRatio,
+      mixOver,
+      mixUnder,
       whMeasured: wh?.count ?? 0,
       whOverall,
       whOverallByVolume: whByVolume?.value ?? null,
@@ -5239,11 +5371,17 @@ export function ComponentLevel({
           <MetricCard
             label="Product mix accuracy"
             calc="card-product-mix,component-forecast,outbound"
-            hint="How close the recipe side was, averaged across articles: 1 − |Forecast − Actual| ÷ the larger of the two."
-            accent={summary.overall === null ? 'slate' : summary.overall >= 0.9 ? 'green' : 'amber'}
-            progress={summary.overall ?? 0}
+            hint="ACC%: the average article’s Forecast qty ÷ Actual qty (100% is perfect; above 100% the forecast was over, below it under), with how many articles were over and under. Underneath, how close the articles were, as a simple average: 1 − |Forecast − Actual| ÷ Actual."
+            accent={
+              summary.mixRatio === null
+                ? 'slate'
+                : summary.mixRatio >= 0.9 && summary.mixRatio <= 1.1
+                  ? 'green'
+                  : 'amber'
+            }
+            progress={summary.mixRatio === null ? 0 : Math.min(1, summary.mixRatio)}
             loading={busy}
-            value={summary.overall === null ? '–' : fmtPct(summary.overall, 1)}
+            value={summary.mixRatio === null ? '–' : fmtPct(summary.mixRatio, 1)}
             foot={
               summary.overall === null ? (
                 /*
@@ -5262,13 +5400,10 @@ export function ComponentLevel({
                 )
               ) : (
                 <>
-                  Average article · {fmtInt(summary.mixArticles)} scored
-                  {summary.overallByVolume !== null && (
-                    <>
-                      <br />
-                      Volume accuracy · {fmtPct(summary.overallByVolume, 1)}
-                    </>
-                  )}
+                  Forecast ÷ Actual · {fmtInt(summary.mixOver)} over · {fmtInt(summary.mixUnder)} under
+                  <br />
+                  {/* Average only - the volume-weighted figure removed 2 Dec 2026, on request. */}
+                  Closeness · {fmtPct(summary.overall, 1)} average · {fmtInt(summary.mixArticles)} scored
                 </>
               )
             }
@@ -5782,7 +5917,7 @@ export function ComponentLevel({
           )}
           <BandChart
             label="ACC%"
-            bands={BANDS}
+            bands={RATIO_BANDS}
             counts={fcstBandCounts}
             active={fcstBand}
             total={grouped.length}
@@ -5790,7 +5925,7 @@ export function ComponentLevel({
           />
           <BandChart
             label="FORECAST / CONS ACC%"
-            bands={BANDS}
+            bands={RATIO_BANDS}
             counts={consBandCounts}
             active={consBand}
             total={grouped.length}
