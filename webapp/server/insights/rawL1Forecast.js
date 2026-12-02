@@ -5,7 +5,10 @@
  * stores receive, scored against MC's store consumption.
  *
  *   forecast(article) = SUM over PLUs of forecast units(PLU) x store recipe qty(PLU, article)
- *                       x usage factor(article)      - see `applyUsageFactor`
+ *
+ * with the forecast units sized from Power BI's FORECAST sales (2 Dec 2026 -
+ * see `storeBase`). A usage adjustment is reported beside it, never folded in
+ * - see `usageFactors`.
  *
  * Neither level is exploded further: a store books the RAW Level-1 article and
  * the PA article it receives, never the PA's own ingredients (those are the
@@ -39,15 +42,14 @@
  *      articles are kept - prepared (PA) articles are not RAW.
  *      A PLU MC has no product for keeps the recipe file's Level 1 RAW lines.
  *
- *   3. A USAGE FACTOR from the last counted month only - see `applyUsageFactor`.
- *      Fixed yield factors and multi-month ratios were tried and rejected: they
- *      did not hold out of sample (Aug -> Sep fell from 72.1% to 49.0%), and
- *      weighed food sits near 1.0 (23 of 146 kg/litre articles show a steady
- *      loss over 5%). MC counts close at month end, so no period alignment.
+ *   3. A USAGE ADJUSTMENT, reported separately since 2 Dec 2026 (it was a
+ *      multiplier from the last counted month only - `applyUsageFactor`, kept
+ *      for reference) - see `usageFactors`.
  *
- * For a PAST month the method, like Power BI's, takes each day's actual sales
- * total as its level (the product mix is still forecast from prior days). For
- * a future month the level is the forecast total, so expect it lower there.
+ * Every day - past, current and future - is sized from FORECAST sales, never
+ * actual sales (2 Dec 2026, on request: until then a past day took its own
+ * actual sales total, so a finished month's volume was known, not forecast,
+ * and a future day was skipped).
  *
  * Brand level only, like the consumption it is scored against. Returns null
  * (never an empty map) when it cannot be built, so the page shows a dash.
@@ -390,48 +392,119 @@ export function applyUsageFactor(forecast, last) {
   return out
 }
 
-/** The base forecast - no usage factor - for one brand and window. */
+/**
+ * The base forecast - no usage factor - for one brand and window.
+ *
+ * FROM FORECAST SALES - 2 Dec 2026, on request. Each day is sized from Power
+ * BI's forecast sales ('FORECAST (2)'), not from that day's actual sales,
+ * for past, current and future days alike (see `forecastMenuQtyKeyed`,
+ * `salesLevel: 'forecast'`). Until then a finished month was rebuilt from its
+ * actual volume - only the product mix was forecast - and a future day had
+ * no actual sales and was skipped: December held one day of forecast.
+ *
+ * The till history read is what was known up to yesterday; a window in the
+ * future reads it up to yesterday too, since that is all there is.
+ */
 function storeBase(brand, f, t) {
   return cached(
-    `rawl1:base:${brand.code}:${f}:${t}`,
+    `rawl1:base:fs:${brand.code}:${f}:${t}`,
     async () => {
-      const daily = await snowflakeSalesDaily(brand.code, addDays(f, -45), t)
-      const units = await forecastMenuQty(brand.code, { from: f, to: t, daily })
+      const today = iso(Date.now())
+      const histTo = t < today ? t : today
+      const histFrom = addDays(f < today ? f : today, -45)
+      const daily = await snowflakeSalesDaily(brand.code, histFrom, histTo)
+      const units = await forecastMenuQty(brand.code, { from: f, to: t, daily, salesLevel: 'forecast' })
       if (!units?.size) return null
       // MC's recipes as of the window's end, or yesterday for a current or
       // future window - one date per window, so brands share the MC read.
-      const until = t < iso(Date.now()) ? t : iso(Date.now() - DAY)
+      const until = t < today ? t : iso(Date.now() - DAY)
       const [mc, file] = await Promise.all([mcStoreRecipes(brand, until), recipeFile(brand, [...units.keys()])])
       const out = assembleStore(units, mc, file)
-      return out.size ? out : null
+      if (!out.size) return null
+      // PLUs forecast with no recipe line at all, MC or file: reported.
+      const unmapped = [...units.keys()].filter((p) => !(mc.get(p)?.length) && !file.level1.get(p)?.length && !file.pa?.get(p)?.length)
+      out.meta = { ...(units.meta ?? {}), pluWithoutRecipe: unmapped.length, pluWithoutRecipeUnits: unmapped.reduce((s, p) => s + (units.get(p) ?? 0), 0) }
+      return out
     },
     { seconds: TTL }
   )
 }
 
-/** The latest month before `from` whose stock count MC has closed: { forecast, consumption } or null. */
-async function lastCounted(brand, from) {
-  for (const back of [1, 2]) {
+/*
+ * THE USAGE ADJUSTMENT, KEPT APART - 2 Dec 2026, on request.
+ *
+ * Until now every article's forecast was multiplied by the last counted
+ * month's consumption / forecast, and that product was the column scored
+ * against consumption - so the score partly measured last month's count,
+ * not the forecast, and one bad count moved it (SS wrapping sheet: September
+ * counted -1,245 and cut October's forecast by 89%).
+ *
+ * Now `PM Forecast (store)` is the recipe-based forecast alone, and this
+ * adjustment is reported beside it, never folded in. It is also harder to
+ * fool: up to the last three counted months, a month only counting when its
+ * consumption is positive and within a third to three times its forecast, at
+ * least two such months, the pooled ratio pulled towards 1.0 for small
+ * articles (SHRINK) and held within 0.5-2.
+ */
+export const USAGE_MONTHS = 3
+export const USAGE_MIN_MONTHS = 2
+export const USAGE_RATIO_RANGE = [1 / 3, 3]
+export const USAGE_FACTOR_RANGE = [0.5, 2]
+
+/** Pure: months = [{ forecast: Map, consumption: Map }] -> Map(article -> { factor, months }). */
+export function usageFactors(months) {
+  const acc = new Map()
+  for (const m of months) {
+    for (const [a, p] of m.forecast) {
+      const c = m.consumption.get(a)
+      if (!(p > 0) || c === undefined || c === null || !(c > 0)) continue
+      const r = c / p
+      if (r < USAGE_RATIO_RANGE[0] || r > USAGE_RATIO_RANGE[1]) continue
+      const h = acc.get(a) ?? { p: 0, c: 0, n: 0 }
+      h.p += p
+      h.c += c
+      h.n += 1
+      acc.set(a, h)
+    }
+  }
+  const out = new Map()
+  for (const [a, h] of acc) {
+    if (h.n < USAGE_MIN_MONTHS) continue
+    const mean = h.p / h.n
+    const w = mean / (mean + SHRINK)
+    const raw = w * (h.c / h.p) + (1 - w)
+    out.set(a, { factor: Math.min(USAGE_FACTOR_RANGE[1], Math.max(USAGE_FACTOR_RANGE[0], raw)), months: h.n })
+  }
+  return out
+}
+
+/** The counted months before `from` (up to USAGE_MONTHS of the last five), each { forecast, consumption, month }. */
+async function countedMonths(brand, from) {
+  const out = []
+  for (let back = 1; back <= 5 && out.length < USAGE_MONTHS; back++) {
     const d = new Date(`${from.slice(0, 7)}-01T00:00:00Z`)
     d.setUTCMonth(d.getUTCMonth() - back)
     const [mf, mt] = monthWindow(iso(d.getTime()))
     const held = await mcConsumptionByArticle({ from: mf, to: mt, brands: [brand.code] }).catch(() => null)
     if (!held || held.uncountedMonths?.length || !held.byKey?.size) continue
-    const forecast = await storeBase(brand, mf, mt)
-    if (!forecast) return null
+    const forecast = await storeBase(brand, mf, mt).catch(() => null)
+    if (!forecast) continue
     const consumption = new Map()
     for (const [k, v] of held.byKey) {
       const cut = k.lastIndexOf('|')
       if (k.slice(cut + 1) === brand.code && v.consumption !== null) consumption.set(canonArticle(k.slice(0, cut)), v.consumption)
     }
-    return { forecast, consumption, month: mf }
+    out.push({ forecast, consumption, month: mf })
   }
-  return null
+  return out
 }
 
 /**
  * The brand's store-level PM forecast per article (RAW Level 1 and PA) over
- * [from, to], with the usage factor of the last counted month - or null.
+ * [from, to]: Map(article -> forecast), from forecast sales, NO usage factor.
+ * Beside it on the Map:
+ *   .usage  Map(article -> { factor, months, adjusted })  the separate adjustment
+ *   .meta   missing forecast sales, PLUs without a recipe, months used
  */
 export function rawL1ForecastByArticle(brandCode, { from, to } = {}) {
   const brand = brandOf(brandCode)
@@ -440,13 +513,23 @@ export function rawL1ForecastByArticle(brandCode, { from, to } = {}) {
   if (!brand?.datasetId || !/^\d{4}-\d{2}-\d{2}$/.test(f) || !/^\d{4}-\d{2}-\d{2}$/.test(t)) return Promise.resolve(null)
   if (!mcOracleConfigured()) return Promise.resolve(null)
   return cached(
-    `rawl1:${brand.code}:${f}:${t}`,
+    `rawl1:fs:${brand.code}:${f}:${t}`,
     async () => {
       const base = await storeBase(brand, f, t)
       if (!base) return null
-      const last = await lastCounted(brand, f).catch(() => null)
-      const out = applyUsageFactor(base, last)
-      console.log(`  [raw-l1] ${brand.code} ${f}..${t}: ${out.size} articles; usage factor from ${last?.month ?? 'none'}`)
+      const months = await countedMonths(brand, f).catch(() => [])
+      const factors = usageFactors(months)
+      const out = new Map(base)
+      out.usage = new Map()
+      for (const [a, v] of base) {
+        const u = factors.get(a)
+        out.usage.set(a, { factor: u?.factor ?? null, months: u?.months ?? 0, adjusted: u ? v * u.factor : null })
+      }
+      out.meta = { ...(base.meta ?? {}), usageMonths: months.map((m) => m.month) }
+      console.log(
+        `  [raw-l1] ${brand.code} ${f}..${t}: ${out.size} articles from forecast sales; ` +
+          `${out.meta.missingForecastSalesDays ?? 0} branch-days without forecast sales; usage from ${out.meta.usageMonths.join(',') || 'none'}`
+      )
       return out
     },
     { seconds: TTL }

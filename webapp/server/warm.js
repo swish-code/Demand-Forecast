@@ -147,7 +147,7 @@ async function warmBrand(brand) {
         .then(() => snowflakeSalesDaily(brand.code, forecastHistoryFrom({ dateFrom: from }), to))
         .catch(() => null)
       if (!daily) return null
-      return pmByArticle(brand.code, { from, to, daily })
+      return pmByArticle(brand.code, { from, to, daily, salesLevel: 'forecast' })
     },
   ]
 

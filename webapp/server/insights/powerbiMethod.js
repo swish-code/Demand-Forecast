@@ -52,6 +52,7 @@ import { canonPlu } from '../snowflake/foodicsSales.js'
 import { canonArticle, CATERING_BRANCHES } from '../powerbi/consumption.js'
 import { config } from '../config.js'
 import { cached } from '../cache.js'
+import { executeQuery } from '../powerbi/client.js'
 
 /** Read out of `Incidence_Table[Incidence Rate % Final]`. */
 const WINDOW = 28
@@ -477,19 +478,49 @@ export function roundedForecastQty(rate, orders) {
  *
  * Returns Map(plu -> units), or null when the branch-day table cannot be read.
  */
-export async function forecastMenuQty(brandCode, { from, to, daily, select } = {}) {
+export async function forecastMenuQty(brandCode, { from, to, daily, select, salesLevel = 'actual' } = {}) {
   const brand = brandOf(brandCode)
   if (!brand) return null
   const f = String(from ?? '').slice(0, 10)
   const t = String(to ?? '').slice(0, 10)
   if (!DAY.test(f) || !DAY.test(t) || t < f) return null
 
+  /*
+   * FORECAST SALES MODE - 2 Dec 2026, on request (`salesLevel: 'forecast'`).
+   *
+   * The default sizes each day from that day's ACTUAL net sales, so for a
+   * finished month only the product mix was forecast and the volume was
+   * known - and a day with no sales yet (every future day) was skipped. Here
+   * each day is sized from Power BI's forecast sales in 'FORECAST (2)' instead
+   * (`forecastSalesByBranchDay`), for past, current and future days alike, and
+   * actual sales are never used as a stand-in: a branch-day with no forecast
+   * sales is skipped and reported in `out.meta`.
+   *
+   * The mix (incidence) and AOV still come from history strictly before the
+   * day, which is what was known at the time. A day after the last day of
+   * till data borrows them from the nearest same weekday whose history is
+   * complete (`anchorOf`), so a future day is forecast from the latest data
+   * rather than from a history full of days that have not happened.
+   */
+  const forecastMode = salesLevel === 'forecast'
+  let lastDataDay = null
+  if (forecastMode) for (const r of daily ?? []) if (!lastDataDay || r.day > lastDataDay) lastDataDay = String(r.day).slice(0, 10)
+  const firstOpen = lastDataDay ? addDays(lastDataDay, 1) : f
+  const anchorOf = (D) => {
+    if (!forecastMode || D <= firstOpen) return D
+    const gap = Math.round((Date.parse(`${D}T00:00:00Z`) - Date.parse(`${firstOpen}T00:00:00Z`)) / 86_400_000)
+    return addDays(D, -7 * Math.ceil(gap / 7))
+  }
+  const histFrom = anchorOf(f) < f ? anchorOf(f) : f
+
   const chain = brand.chain ?? brand.code
-  const byKey = await salesDataByBranchDay(chain, addDays(f, -(WINDOW + 30)), t, {
+  const byKey = await salesDataByBranchDay(chain, addDays(histFrom, -(WINDOW + 30)), t, {
     select,
     brandCode: brand.code,
   })
   if (!byKey?.size) return null
+  const forecastSales = forecastMode ? await forecastSalesByBranchDay(brand, f, t) : null
+  const missingSales = new Map() // loc -> days in the window with no forecast sales
 
   const catering = new Set(CATERING_BRANCHES.map((b) => String(b).toUpperCase()))
 
@@ -509,7 +540,7 @@ export async function forecastMenuQty(brandCode, { from, to, daily, select } = {
    * Index 0 is LOOKBACK days before the first forecast day; nothing earlier is
    * ever read.
    */
-  const days = datesBetween(addDays(f, -LOOKBACK), t)
+  const days = datesBetween(addDays(histFrom, -LOOKBACK), t)
   const dayIndex = new Map(days.map((d, i) => [d, i]))
   const zeros = new Float64Array(days.length)
 
@@ -566,7 +597,7 @@ export async function forecastMenuQty(brandCode, { from, to, daily, select } = {
    * order count - see `ordersByBranchDay` for why the two differ and why
    * using the wrong one distorts the product mix.
    */
-  const den = await ordersByBranchDay(brand.code, addDays(f, -(WINDOW + 16)), t, { select })
+  const den = await ordersByBranchDay(brand.code, addDays(histFrom, -(WINDOW + 16)), t, { select })
   if (den) for (const [k, v] of den) orders.set(k, v)
   else for (const [k, v] of byKey) orders.set(k, v.orders)
 
@@ -614,16 +645,26 @@ export async function forecastMenuQty(brandCode, { from, to, daily, select } = {
         await breathe()
         lastBreath = Date.now()
       }
-      const held = byKey.get(`${loc}|${D}`)
       /* `Total_Sales = MAX('FORECAST (2)'[Totalsale])`, which for a past date
        * is that branch-day's own NET. A day the branch did not trade has no
-       * level and is skipped rather than forecast as zero. */
-      const totalSales = held?.net
+       * level and is skipped rather than forecast as zero.
+       * Forecast mode: the day's FORECAST sales, never the actual. */
+      let totalSales
+      if (forecastMode) {
+        totalSales = forecastSales.get(`${loc}|${D}`)
+        if (totalSales === undefined || totalSales === null) {
+          const l = missingSales.get(loc) ?? []
+          l.push(D)
+          missingSales.set(loc, l)
+          continue
+        }
+      } else totalSales = byKey.get(`${loc}|${D}`)?.net
       if (!Number.isFinite(totalSales) || totalSales === 0) continue
-      const aov = aovFor(byKey, loc, D)
+      const A = anchorOf(D)
+      const aov = aovFor(byKey, loc, A)
       if (!aov) continue
       const forecastOrders = totalSales / aov
-      const di = dayIndex.get(D)
+      const di = dayIndex.get(A)
       for (const plu of locPlus) {
         const rate = incidenceRateAt(qsOf?.get(plu) ?? zeros, os, di)
         if (rate === null || !(rate > 0)) continue
@@ -635,7 +676,78 @@ export async function forecastMenuQty(brandCode, { from, to, daily, select } = {
       }
     }
   }
+  if (forecastMode && out.size) {
+    // Outlets with forecast sales but no till history have no product mix to
+    // forecast with; reported rather than guessed.
+    const noMix = new Set()
+    for (const k of forecastSales.keys()) {
+      const loc = k.slice(0, k.indexOf('|'))
+      if (!plusByLoc.has(loc)) noMix.add(loc)
+    }
+    out.meta = {
+      salesLevel: 'forecast',
+      lastDataDay,
+      missingForecastSales: [...missingSales].map(([loc, ds]) => ({ loc, days: ds.length, first: ds[0], last: ds[ds.length - 1] })),
+      missingForecastSalesDays: [...missingSales.values()].reduce((s, l) => s + l.length, 0),
+      forecastSalesWithoutTillHistory: [...noMix],
+    }
+  }
   return out.size ? out : null
+}
+
+/**
+ * Power BI's forecast sales per branch and day - 'FORECAST (2)', 2 Dec 2026.
+ *
+ * Map("loc|day" -> sales), the branch put through `toFoodics` like every other
+ * key here. Which column is the FORECAST for a day depends on whether the day
+ * has happened, because the model overwrites the other:
+ *
+ *   DateCategorys "Forecast"  ->  [Totalsale]    (= CurrentMonthRunrate)
+ *   DateCategorys "Actual"    ->  [MonthRunrate] (yesterday's monthly run rate
+ *                                 x the day's share: the forecast made before
+ *                                 the day; [Totalsale] is the ACTUAL there)
+ *
+ * Measured on TBL ARD 22 Oct 2026: MonthRunrate 2,048 against actual 2,828.
+ * A branch-day where the right column is blank is left out - never filled
+ * with actual sales.
+ */
+export function forecastSalesByBranchDay(brand, from, to) {
+  const f = String(from).slice(0, 10)
+  const t = String(to).slice(0, 10)
+  const today = new Date().toISOString().slice(0, 10)
+  return cached(
+    `f2sales:${brand.code}:${f}:${t}`,
+    async () => {
+      const d = (s) => `DATE(${Number(s.slice(0, 4))},${Number(s.slice(5, 7))},${Number(s.slice(8, 10))})`
+      const rows = await executeQuery(
+        `EVALUATE
+SUMMARIZECOLUMNS(
+  'FORECAST (2)'[BRANCH], 'FORECAST (2)'[DATE], 'FORECAST (2)'[DateCategorys],
+  FILTER(ALL('FORECAST (2)'[BRAND]), 'FORECAST (2)'[BRAND] = "${brand.chain ?? brand.code}"),
+  FILTER(ALL('FORECAST (2)'[DATE]), 'FORECAST (2)'[DATE] >= ${d(f)} && 'FORECAST (2)'[DATE] <= ${d(t)}),
+  "mrr", SUM('FORECAST (2)'[MonthRunrate]),
+  "nmrr", COUNT('FORECAST (2)'[MonthRunrate]),
+  "tot", SUM('FORECAST (2)'[Totalsale]),
+  "ntot", COUNT('FORECAST (2)'[Totalsale])
+)`,
+        brand.datasetId,
+        { bulk: true, workspace: brand.workspaceId || undefined }
+      )
+      const out = new Map()
+      for (const r of rows) {
+        const loc = toFoodics(brand.code, r.BRANCH)
+        const day = String(r.DATE ?? '').slice(0, 10)
+        if (!loc || !DAY.test(day)) continue
+        const isForecastDay = String(r.DateCategorys ?? '').trim().toLowerCase() === 'forecast'
+        const v = isForecastDay ? (Number(r.ntot) > 0 ? Number(r.tot) : null) : Number(r.nmrr) > 0 ? Number(r.mrr) : null
+        if (v === null || !Number.isFinite(v)) continue
+        // Two raw codes can alias onto one canonical branch: add them.
+        out.set(`${loc}|${day}`, (out.get(`${loc}|${day}`) ?? 0) + v)
+      }
+      return out
+    },
+    { seconds: t < today ? 6 * 3600 : 3600 }
+  )
 }
 
 /**

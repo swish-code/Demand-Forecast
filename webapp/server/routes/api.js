@@ -80,8 +80,13 @@ import { snowflakeSalesDaily } from '../snowflake/foodicsSales.js'
  * rolling rate plus 14 for the two weekday look-backs, rounded up.
  */
 export const forecastHistoryFrom = (filters) => {
-  const from = String(filters?.dateFrom ?? '').slice(0, 10)
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return from
+  const asked = String(filters?.dateFrom ?? '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(asked)) return asked
+  // A window in the future still forecasts from the latest history (2 Dec
+  // 2026: the forecast is sized from forecast sales for every day, and a
+  // future day takes its mix from the most recent complete weeks).
+  const today = new Date().toISOString().slice(0, 10)
+  const from = asked < today ? asked : today
   const d = new Date(from + 'T00:00:00Z')
   d.setUTCDate(d.getUTCDate() - 45)
   return d.toISOString().slice(0, 10)
@@ -3359,6 +3364,10 @@ async function withPaScopeForecast(rows, brand, filters, grain = {}) {
         from: filters?.dateFrom ?? null,
         to: filters?.dateTo ?? null,
         daily,
+        // FORECAST sales for every day - 2 Dec 2026, on request. Until then a
+        // past day was sized from its own actual sales and a future day was
+        // skipped, so this "forecast" for a finished month knew its volume.
+        salesLevel: 'forecast',
       }).catch((err) => {
         console.warn(`  [pm-pa-method] ${brand.code}: ${String(err.message).slice(0, 110)}`)
         return null
@@ -3429,12 +3438,25 @@ async function withRawL1Forecast(rows, brand, filters, grain = {}, { wait = fals
   // Still building: say so, so the page shows it and asks again shortly.
   if (byArticle === PENDING) return rows.map((r) => ({ ...r, PM_Forecast_L1: null, PM_Forecast_L1_Pending: true }))
   if (!byArticle?.size) return rows.map((r) => ({ ...r, PM_Forecast_L1: null }))
+  /*
+   * PM_Forecast_L1 is the forecast from forecast sales and recipes ALONE
+   * (2 Dec 2026). The usage adjustment rides beside it - its factor and the
+   * adjusted figure - and is null where it could not be measured, so it can
+   * never stand in for, or hide, the original forecast.
+   */
   const claimed = new Set()
+  const none = { PM_Forecast_L1: null, PM_Forecast_L1_Adj: null, PM_Usage_Factor: null }
   return rows.map((r) => {
     const article = canonArticle(r['Item No.'])
-    if (!article || claimed.has(article) || !byArticle.has(article)) return { ...r, PM_Forecast_L1: null }
+    if (!article || claimed.has(article) || !byArticle.has(article)) return { ...r, ...none }
     claimed.add(article)
-    return { ...r, PM_Forecast_L1: byArticle.get(article) }
+    const u = byArticle.usage?.get(article)
+    return {
+      ...r,
+      PM_Forecast_L1: byArticle.get(article),
+      PM_Forecast_L1_Adj: u?.adjusted ?? null,
+      PM_Usage_Factor: u?.factor ?? null,
+    }
   })
 }
 

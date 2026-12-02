@@ -82,3 +82,25 @@ test('MC till history is cut on fixed weeks, so neighbouring windows share them'
   for (const p of shared) assert.ok(b.map(String).includes(p), p)
   assert.deepEqual(weekPieces('2026-10-02', '2026-10-02'), [])
 })
+
+test('the usage adjustment needs two reliable counted months and ignores negative or wild counts', async () => {
+  const { usageFactors, SHRINK } = await import('./rawL1Forecast.js')
+  const m = (f, c) => ({ forecast: new Map(Object.entries(f)), consumption: new Map(Object.entries(c)) })
+  const out = usageFactors([
+    m({ A: 100000, B: 100000, C: 100000, D: 40000 }, { A: 110000, B: -1245, C: 500000, D: 44000 }),
+    m({ A: 100000, B: 100000, C: 100000 }, { A: 106000, B: 98000, C: 104000 }),
+  ])
+  // A: both months count, pooled ratio 1.08, shrunk a little towards 1.
+  const w = 100000 / (100000 + SHRINK)
+  assert.ok(Math.abs(out.get('A').factor - (w * 1.08 + (1 - w))) < 1e-12)
+  assert.equal(out.get('A').months, 2)
+  // B: the negative count is ignored, leaving one month - not enough.
+  assert.equal(out.has('B'), false)
+  // C: five times its forecast is not believed; one month left - not enough.
+  assert.equal(out.has('C'), false)
+  // D: only one month at all.
+  assert.equal(out.has('D'), false)
+  // Never outside 0.5-2.
+  const wild = usageFactors([m({ E: 1e7 }, { E: 2.9e7 }), m({ E: 1e7 }, { E: 2.9e7 })])
+  assert.equal(wild.get('E').factor, 2)
+})

@@ -586,7 +586,7 @@ const COLUMNS = [
     total: 'sum',
     renderTotal: fmtQty,
     hint:
-      'The same recipe explosion as PM Forecast, stopped at prepared (PA) articles — the rule approved on 22 Nov 2026 for Variance Analysis, where it was validated against MC’s own theoretical at 88.4%. A shop receives and counts the prepared article; its raw ingredients are consumed at the kitchen, so asking for both counts the same food twice on the forecast side and once on the consumption side. This is the basis the Consumption score uses. Blank means no counting line reaches this article — not a forecast of zero. Whole months only.',
+      'The same recipe explosion as PM Forecast, stopped at prepared (PA) articles — the rule approved on 22 Nov 2026 for Variance Analysis, where it was validated against MC’s own theoretical at 88.4%. A shop receives and counts the prepared article; its raw ingredients are consumed at the kitchen, so asking for both counts the same food twice on the forecast side and once on the consumption side. This is the basis the Consumption score uses. Product units are sized from Power BI’s forecast sales (FORECAST (2)) for every day, past and future — never from actual sales. Blank means no counting line reaches this article — not a forecast of zero. Whole months only.',
     render: (v) =>
       v === null || v === undefined ? (
         <span className="muted" title="No counting line reaches this article on the stop-at-PA rule, or the window is not whole calendar months.">
@@ -640,7 +640,7 @@ const COLUMNS = [
     total: 'sum',
     renderTotal: fmtQty,
     hint:
-      'The Product mix forecast of what stores actually receive - RAW articles at Level 1 and PA (prepared) articles - built to be compared with store consumption. Units: Power BI’s forecast method (incidence rate × forecast orders) over every PLU the tills sold. Recipe: MC’s store recipe, the lines MC books against an outlet for each sale (a PLU MC lacks uses the recipe file’s Level 1 RAW and stop-at-PA lines). Then each article’s usage factor from the last counted month - its consumption ÷ its forecast, pulled towards 1.0 for small articles - which carries the store’s yield, waste and off-recipe use; it never sees the month being forecast. No rounding. Brand level only. Filter Prod. type to RAW or PA to read each level.',
+      'What stores were expected to consume - RAW articles at Level 1 and PA (prepared) articles - from the FORECAST, never from actual sales. Sales: Power BI’s forecast sales (FORECAST (2)) for every day, past, today and future. Units: Power BI’s forecast method (incidence rate × forecast orders) over every PLU the tills sold. Recipe: MC’s store recipe, the lines MC books against an outlet for each sale (a PLU MC lacks uses the recipe file’s Level 1 RAW and stop-at-PA lines). No usage adjustment - that is the next column. No rounding. Brand level only. Filter Prod. type to RAW or PA to read each level.',
     render: (v, row) =>
       v === null || v === undefined ? (
         row?.PM_Forecast_L1_Pending ? (
@@ -654,6 +654,30 @@ const COLUMNS = [
         )
       ) : (
         fmtQty(v)
+      ),
+  },
+  {
+    /*
+     * STOCK ARTICLE ONLY - 2 Dec 2026, on request: the usage adjustment, shown
+     * apart from PM Forecast (store) so it can never hide how good the
+     * forecast itself was. Consumption Acc% scores the unadjusted column.
+     */
+    key: 'PM_Forecast_L1_Adj',
+    label: 'PM Forecast adj. (usage)',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    total: 'sum',
+    renderTotal: fmtQty,
+    hint:
+      'PM Forecast (store) × the article’s usage factor: what the counted months say stores really use against their forecast - yield, waste and off-recipe use. Learned from up to the last three counted months before the window; a month only counts when its consumption is positive and between a third and three times its forecast, at least two such months are needed, small articles are pulled towards 1.0, and the factor is kept within 0.5–2. Blank where that cannot be measured. An operational adjustment, not the forecast: Consumption Acc% scores the unadjusted column.',
+    render: (v, row) =>
+      v === null || v === undefined ? (
+        <span className="muted" title="No usage factor: fewer than two reliable counted months for this article.">
+          –
+        </span>
+      ) : (
+        <span title={row?.PM_Usage_Factor ? `Usage factor ${Number(row.PM_Usage_Factor).toFixed(3)}` : undefined}>{fmtQty(v)}</span>
       ),
   },
   {
@@ -3140,7 +3164,7 @@ export function ComponentLevel({
          * hold the anchor row and read as that branch's own.
          */
         if (visibleDims.includes('Date') || visibleDims.includes('LocationID'))
-          return rows.map((r) => ({ ...r, Shop_Consumption: null, PM_Forecast_L1: null, SA_Cons_Acc: null }))
+          return rows.map((r) => ({ ...r, Shop_Consumption: null, PM_Forecast_L1: null, PM_Forecast_L1_Adj: null, SA_Cons_Acc: null }))
         /*
          * Anchored on ONE row per article, exactly as the server anchors it,
          * so the column's `total: 'sum'` counts each article once. Brand joins
@@ -3156,11 +3180,14 @@ export function ComponentLevel({
         // PM Forecast (L1 RAW), stamped once per article per brand by the
         // server; summed per key so a fold across brands adds them.
         const forecast = new Map()
+        const adjusted = new Map() // the usage-adjusted figure, kept apart
         for (const r of rows) {
           const key = keyOf(r)
           if (!key) continue
           if (r.PM_Forecast_L1 !== null && r.PM_Forecast_L1 !== undefined)
             forecast.set(key, (forecast.get(key) ?? 0) + Number(r.PM_Forecast_L1))
+          if (r.PM_Forecast_L1_Adj !== null && r.PM_Forecast_L1_Adj !== undefined)
+            adjusted.set(key, (adjusted.get(key) ?? 0) + Number(r.PM_Forecast_L1_Adj))
           if (r.Sys_Consumption === null || r.Sys_Consumption === undefined) continue
           used.set(key, (used.get(key) ?? 0) + Number(r.Sys_Consumption))
         }
@@ -3176,13 +3203,14 @@ export function ComponentLevel({
            * article; blank outside RAW Level 1 or with nothing consumed.
            */
           if ((total === undefined && f === undefined) || placed.has(key))
-            return { ...r, Shop_Consumption: null, PM_Forecast_L1: null, SA_Cons_Acc: null }
+            return { ...r, Shop_Consumption: null, PM_Forecast_L1: null, PM_Forecast_L1_Adj: null, SA_Cons_Acc: null }
           placed.add(key)
           const score = f === undefined || total === undefined || !(total > 0) ? null : 1 - Math.abs(f - total) / total
           return {
             ...r,
             Shop_Consumption: total ?? null,
             PM_Forecast_L1: f ?? null,
+            PM_Forecast_L1_Adj: adjusted.get(key) ?? null,
             SA_Cons_Acc: score,
           }
         })
@@ -3464,6 +3492,7 @@ export function ComponentLevel({
       if (!noWarehouse) {
         held.Sys_Consumption = add(held.Sys_Consumption, r.Sys_Consumption)
         held.PM_Forecast_L1 = add(held.PM_Forecast_L1, r.PM_Forecast_L1)
+        held.PM_Forecast_L1_Adj = add(held.PM_Forecast_L1_Adj, r.PM_Forecast_L1_Adj)
         if (r.PM_Forecast_L1_Pending) held.PM_Forecast_L1_Pending = true
       }
       /*
@@ -4346,7 +4375,8 @@ export function ComponentLevel({
       // `SA_Cons_Acc` is Stock Article's own (1 Dec 2026); these pages score
       // consumption with Cons_Acc on the stop-at-PA basis.
       list = list.filter(
-        (c) => c.key !== 'Sales_Day_Accuracy' && c.key !== 'SA_Cons_Acc' && c.key !== 'PM_Forecast_L1'
+        (c) =>
+          c.key !== 'Sales_Day_Accuracy' && c.key !== 'SA_Cons_Acc' && c.key !== 'PM_Forecast_L1' && c.key !== 'PM_Forecast_L1_Adj'
       )
 
       /*
@@ -4527,7 +4557,7 @@ export function ComponentLevel({
        * on this page only, so the production pages keep their own order.
        */
       // With its Consumption Acc% straight after it, the band's two columns.
-      const consumption = ['PM_Forecast_L1', 'Shop_Consumption', 'SA_Cons_Acc']
+      const consumption = ['PM_Forecast_L1', 'PM_Forecast_L1_Adj', 'Shop_Consumption', 'SA_Cons_Acc']
         .map((k) => list.find((c) => c.key === k))
         .filter(Boolean)
       if (consumption.length) {
