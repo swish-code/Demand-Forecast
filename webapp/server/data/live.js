@@ -99,7 +99,27 @@ export const liveProvider = {
       range,
     ] = await Promise.all([
       maybe('brands', () => once(datasetId, dax.slicerQuery.brands(filters))),
-      maybe('locations', () => once(datasetId, dax.slicerQuery.locations(filters))),
+      /*
+       * THE BRANCH LIST FALLS BACK TO THE WHOLE CALENDAR WHEN THE WINDOW HAS
+       * NONE - 1 Dec 2026.
+       *
+       * Every slicer list is filtered by the selected window, which is right
+       * for products and wrong for branches: a branch is not a property of the
+       * dates. Pick January 2027 and the model holds no rows there yet, so the
+       * query returned nothing and the Location dropdown read "No values
+       * available" - a filter that looks broken rather than a window with no
+       * data in it.
+       *
+       * The dated list still wins wherever it has anything, so nothing changes
+       * on a window that holds rows. Only the empty case falls back, and it
+       * falls back to the same question asked without dates.
+       */
+      maybe('locations', async () => {
+        const dated = await once(datasetId, dax.slicerQuery.locations(filters))
+        if (dated?.length) return dated
+        const { dateFrom, dateTo, ...undated } = filters ?? {}
+        return once(datasetId, dax.slicerQuery.locations(undated))
+      }),
       maybe('products', () => once(datasetId, dax.slicerQuery.products(filters))),
       maybe('articles', () => once(datasetId, dax.slicerQuery.articles(filters))),
       maybe('articleNames', () => once(datasetId, dax.slicerQuery.articleNames(filters))),

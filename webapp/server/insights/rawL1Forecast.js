@@ -64,6 +64,7 @@ import { snowflakeSalesDaily, canonPlu } from '../snowflake/foodicsSales.js'
 import { canonArticle } from '../powerbi/consumption.js'
 import { placerFor, countsTowardPm } from './paScope.js'
 import { mcConsumptionByArticle } from '../mc/consumptionLive.js'
+import { pmForecastByArticle } from './pmForecast.js'
 
 const TTL = 6 * 3600
 const DAY = 86_400_000
@@ -405,7 +406,23 @@ export function applyUsageFactor(forecast, last) {
  * The till history read is what was known up to yesterday; a window in the
  * future reads it up to yesterday too, since that is all there is.
  */
+/*
+ * ON THE PM THEORETICAL RULE - 2 Dec 2026, on request ("PM Forecast (store)
+ * should follow PM theoretical in Variance Analysis, with forecast sales
+ * instead of actual"). The base is now `pmForecastByArticle`: the same
+ * forecast units, costed exactly as PM theoretical costs actual sales -
+ * captured MC recipes on proven days, the recipe file stopped at PA on the
+ * rest. MC's store explosion below (`storeBaseMcRecipe`) is kept for
+ * reference and no longer called.
+ */
 function storeBase(brand, f, t) {
+  // Catering included (2 Dec 2026): the consumption it is scored against counts catering.
+  // Every recipe level (2 Dec 2026, on request): through PA articles into their ingredients.
+  return pmForecastByArticle(brand.code, { from: f, to: t, includeCatering: true, allLevels: true })
+}
+
+// eslint-disable-next-line no-unused-vars
+function storeBaseMcRecipe(brand, f, t) {
   return cached(
     `rawl1:base:fs:${brand.code}:${f}:${t}`,
     async () => {
@@ -451,8 +468,14 @@ export const USAGE_MIN_MONTHS = 2
 export const USAGE_RATIO_RANGE = [1 / 3, 3]
 export const USAGE_FACTOR_RANGE = [0.5, 2]
 
-/** Pure: months = [{ forecast: Map, consumption: Map }] -> Map(article -> { factor, months }). */
-export function usageFactors(months) {
+/**
+ * Pure: months = [{ forecast: Map, consumption: Map }] -> Map(article -> { factor, months }).
+ *
+ * `prior` (Map article -> factor), for a BRANCH's factor (2 Dec 2026): a small
+ * branch volume is pulled towards the brand's own factor instead of 1.0, so a
+ * branch with little evidence reads as its brand, not as "no adjustment".
+ */
+export function usageFactors(months, { prior = null } = {}) {
   const acc = new Map()
   for (const m of months) {
     for (const [a, p] of m.forecast) {
@@ -472,7 +495,7 @@ export function usageFactors(months) {
     if (h.n < USAGE_MIN_MONTHS) continue
     const mean = h.p / h.n
     const w = mean / (mean + SHRINK)
-    const raw = w * (h.c / h.p) + (1 - w)
+    const raw = w * (h.c / h.p) + (1 - w) * (prior?.get(a) ?? 1)
     out.set(a, { factor: Math.min(USAGE_FACTOR_RANGE[1], Math.max(USAGE_FACTOR_RANGE[0], raw)), months: h.n })
   }
   return out
@@ -485,7 +508,8 @@ async function countedMonths(brand, from) {
     const d = new Date(`${from.slice(0, 7)}-01T00:00:00Z`)
     d.setUTCMonth(d.getUTCMonth() - back)
     const [mf, mt] = monthWindow(iso(d.getTime()))
-    const held = await mcConsumptionByArticle({ from: mf, to: mt, brands: [brand.code] }).catch(() => null)
+    // Full depth, like the forecast it is compared with (every level since 2 Dec 2026).
+    const held = await mcConsumptionByArticle({ from: mf, to: mt, brands: [brand.code], fullBreakdown: true }).catch(() => null)
     if (!held || held.uncountedMonths?.length || !held.byKey?.size) continue
     const forecast = await storeBase(brand, mf, mt).catch(() => null)
     if (!forecast) continue
@@ -494,7 +518,56 @@ async function countedMonths(brand, from) {
       const cut = k.lastIndexOf('|')
       if (k.slice(cut + 1) === brand.code && v.consumption !== null) consumption.set(canonArticle(k.slice(0, cut)), v.consumption)
     }
-    out.push({ forecast, consumption, month: mf })
+    // The same month per branch (MC's `article|brand|branch`), for the branch factors.
+    const byBranch = new Map()
+    for (const [k, v] of held.byBranch ?? []) {
+      const [article, b, branch] = k.split('|')
+      if (b !== brand.code || !branch || v.consumption === null || v.consumption === undefined) continue
+      const code = branch.toUpperCase()
+      const fc = forecast.byBranch?.get(code)?.forecast
+      if (!fc) continue
+      const h = byBranch.get(code) ?? { forecast: fc, consumption: new Map() }
+      const a = canonArticle(article)
+      h.consumption.set(a, (h.consumption.get(a) ?? 0) + v.consumption)
+      byBranch.set(code, h)
+    }
+    out.push({ forecast, consumption, month: mf, byBranch })
+  }
+  return out
+}
+
+/**
+ * PM Forecast (store) BY BRANCH - 2 Dec 2026, on request.
+ *
+ *   Map(branch -> { loc, forecast: Map(article -> qty), usage: Map(article -> { factor, months, adjusted, source }) })
+ *
+ * A branch's usage factor is its own where it has at least two clean counted
+ * months (the brand rule, `usageFactors`), pulled towards the BRAND's factor
+ * for small volumes; with fewer months it is the brand's factor (`source`
+ * 'brand'); with neither, none. Branch counts are noisier than a brand's
+ * total, which is why the brand stands behind every branch.
+ */
+export function branchForecasts(baseByBranch, months, brandFactors) {
+  const out = new Map()
+  const prior = new Map([...(brandFactors ?? [])].map(([a, u]) => [a, u.factor]))
+  for (const [branch, { loc, forecast }] of baseByBranch ?? []) {
+    const own = usageFactors(
+      months.map((m) => m.byBranch?.get(branch)).filter(Boolean),
+      { prior }
+    )
+    const usage = new Map()
+    for (const [a, v] of forecast) {
+      const mine = own.get(a)
+      const brandU = brandFactors?.get(a)
+      const factor = mine?.factor ?? brandU?.factor ?? null
+      usage.set(a, {
+        factor,
+        months: mine?.months ?? 0,
+        adjusted: factor === null ? null : v * factor,
+        source: mine ? 'branch' : brandU ? 'brand' : null,
+      })
+    }
+    out.set(branch, { loc, forecast, usage })
   }
   return out
 }
@@ -513,7 +586,8 @@ export function rawL1ForecastByArticle(brandCode, { from, to } = {}) {
   if (!brand?.datasetId || !/^\d{4}-\d{2}-\d{2}$/.test(f) || !/^\d{4}-\d{2}-\d{2}$/.test(t)) return Promise.resolve(null)
   if (!mcOracleConfigured()) return Promise.resolve(null)
   return cached(
-    `rawl1:fs:${brand.code}:${f}:${t}`,
+    // "pmt": answers built on MC's store recipe must not be served for the PM-theoretical rule.
+    `rawl1:pmt-br-cat-all:${brand.code}:${f}:${t}`,
     async () => {
       const base = await storeBase(brand, f, t)
       if (!base) return null
@@ -525,6 +599,7 @@ export function rawL1ForecastByArticle(brandCode, { from, to } = {}) {
         const u = factors.get(a)
         out.usage.set(a, { factor: u?.factor ?? null, months: u?.months ?? 0, adjusted: u ? v * u.factor : null })
       }
+      out.byBranch = branchForecasts(base.byBranch, months, factors)
       out.meta = { ...(base.meta ?? {}), usageMonths: months.map((m) => m.month) }
       console.log(
         `  [raw-l1] ${brand.code} ${f}..${t}: ${out.size} articles from forecast sales; ` +

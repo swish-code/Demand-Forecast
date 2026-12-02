@@ -3,18 +3,19 @@ import path from 'node:path'
 import { config } from '../config.js'
 import { DATA_DIR } from '../db/driver.js'
 import { pg } from '../db/accounts.js'
-import { backfillAll, backfillBrand, backfillWide, refreshAllPlans, refreshAllRecent, refreshSalesValues, coverage, rebuildRollup, vacuum, pruneSalesVintages } from './extract.js'
+import { backfillAll, backfillBrand, backfillWide, refreshAllPlans, refreshAllRecent, refreshSalesValues, coverage, rebuildRollup, vacuum, pruneSalesVintages, rebuildComponents, settleLocalCopy } from './extract.js'
+import { usesLocalMix } from '../insights/localMix.js'
+import { clearResponses } from '../responseCache.js'
 import { refreshAllOutbound, refreshSiteOutbound, repairOutboundRollup } from './outbound.js'
 import { refreshAllSalesOnly } from './salesOnly.js'
 import { clearCache, clearCopyDependents } from '../cache.js'
-import { loadCoverage } from './query.js'
+import { loadCoverage, canAnswerComponents } from './query.js'
 import { refreshPlanShapes } from './planShape.js'
 import { refreshPlanSources } from './planSource.js'
 import { loadSalesPlans, salesPlans } from '../insights/salesPlan.js'
 import { raise, clear } from '../insights/alerts.js'
 import { buildAllLocalForecasts } from '../insights/localForecast.js'
 import { buildAllYearForecasts } from '../insights/yearForecast.js'
-import { warmRawL1 } from '../insights/rawL1Forecast.js'
 
 /**
  * Keeping the local copy current.
@@ -144,6 +145,194 @@ async function guarded(label, run) {
  * of the tables that work exists for — two passes an hour would rebuild 1.5
  * million rows for nothing.
  */
+/*
+ * THE SWITCH OF BBT AND YELO TO THE LOCAL PRODUCT MIX - 2 Dec 2026.
+ *
+ * From now on every extract builds those two brands' recipe rows locally
+ * (insights/localMix.js), but the hourly refresh only rewrites the last few
+ * days and the full rebuild runs at 02:00. So once per brand, on the first
+ * start after the switch, the whole recipe copy is rebuilt; a marker in
+ * DATA_DIR records it, so it never repeats. Guarded like every extract, and
+ * tried again ten minutes later if another extract held the lock.
+ */
+const LOCAL_MIX_MARKER = () => path.join(DATA_DIR, 'local-mix-v1.json')
+const LOCAL_MIX_CHECK = () => path.join(DATA_DIR, 'local-mix-check.json')
+
+/*
+ * What the page will do for the locally built brands, written to a file -
+ * 2 Dec 2026. The copy lives inside this process, so nothing outside it can
+ * look; this says, for each brand, what the copy holds for last month and
+ * whether the page's gate will answer that month from it or from Power BI.
+ */
+async function writeLocalMixCheck() {
+  const out = { at: new Date().toISOString() }
+  const d = new Date()
+  const first = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 2, 1)).toISOString().slice(0, 10)
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 0)).toISOString().slice(0, 10)
+  for (const b of config.brands.filter((x) => usesLocalMix(x.code))) {
+    try {
+      const cover = (await coverage()).find((c) => c.brand === b.code) ?? null
+      const held = await pg.get(
+        'SELECT COUNT(DISTINCT date)::int AS days, SUM(forecast) AS forecast, SUM(actual) AS actual, MIN(date) AS lo, MAX(date) AS hi FROM cube_component_daily WHERE brand = ? AND date >= ? AND date <= ?',
+        [b.code, first, last]
+      )
+      const all = await pg.get('SELECT COUNT(DISTINCT date)::int AS days, MIN(date) AS lo, MAX(date) AS hi FROM cube_component_daily WHERE brand = ?', [b.code])
+      out[b.code] = {
+        window: `${first}..${last}`,
+        held,
+        table: all,
+        coverage: cover && {
+          comp_from: cover.comp_from,
+          comp_to: cover.comp_to,
+          comp_days: cover.comp_days,
+          comp_span: cover.comp_span,
+          components: cover.components,
+          model_from: cover.model_from,
+          model_to: cover.model_to,
+        },
+        answersFromCopy: canAnswerComponents(b.code, { dateFrom: first, dateTo: last }),
+      }
+    } catch (err) {
+      out[b.code] = { error: String(err.message).slice(0, 200) }
+    }
+  }
+  fs.writeFileSync(LOCAL_MIX_CHECK(), JSON.stringify(out, null, 1))
+}
+async function localMixIfPending() {
+  // { done: [brand], upTo: { brand: last day written } } - progress survives a restart.
+  let mark = { done: [], upTo: {} }
+  try {
+    const held = JSON.parse(fs.readFileSync(LOCAL_MIX_MARKER(), 'utf8'))
+    mark = Array.isArray(held)
+      ? { done: held, upTo: {} }
+      : { done: held.done ?? [], upTo: held.upTo ?? {}, settled: held.settled ?? [] }
+  } catch {
+    /* none yet */
+  }
+  mark.settled = mark.settled ?? []
+  const save = () => fs.writeFileSync(LOCAL_MIX_MARKER(), JSON.stringify(mark))
+  const todo = config.brands.filter((b) => usesLocalMix(b.code) && !mark.done.includes(b.code))
+  // Rebuilt before the patchy-start trim existed (BBT, 2 Dec 2026): settle once.
+  const unsettled = config.brands.filter(
+    (b) => usesLocalMix(b.code) && mark.done.includes(b.code) && !mark.settled.includes(b.code)
+  )
+  if (!todo.length && !unsettled.length) {
+    await writeLocalMixCheck().catch((err) => console.log(`  [local-mix] check failed: ${err.message}`))
+    return
+  }
+  const ran = await guarded('local product mix', async () => {
+    for (const brand of unsettled) {
+      try {
+        await settleLocalCopy(brand)
+        mark.settled.push(brand.code)
+        save()
+      } catch (err) {
+        console.log(`  [local-mix] ${brand.code} settle failed: ${String(err.message).slice(0, 120)}`)
+      }
+    }
+    for (const brand of todo) {
+      try {
+        const out = await rebuildComponents(brand, {
+          after: mark.upTo[brand.code] ?? null,
+          onSpan: (end) => {
+            mark.upTo[brand.code] = end
+            save()
+            console.log(`  [local-mix] ${brand.code} rebuilt up to ${end}`)
+          },
+        })
+        console.log(`  [local-mix] ${brand.code} recipe copy rebuilt locally: ${out.rows ?? 0} rows ${out.from}..${out.to}`)
+        mark.done.push(brand.code)
+        mark.settled.push(brand.code) // rebuildComponents settles as it finishes
+        save()
+      } catch (err) {
+        console.log(`  [local-mix] ${brand.code} rebuild failed: ${String(err.message).slice(0, 120)} - Power BI's rows kept`)
+      }
+    }
+    return true
+  })
+  // Lock busy, or a brand failed (Power BI unreachable, 2 Dec 2026): try again
+  // in ten minutes, carrying on from the last month written.
+  // The page's gate reads the coverage cache, loaded before any of this ran.
+  await loadCoverage()
+  /*
+   * And every answer held from BEFORE the switch goes - 2 Dec 2026. While the
+   * copy could not answer for BBT/Yelo, their Product Mix came from Power BI
+   * and was held as a lookup that did not read the copy, which
+   * `clearCopyDependents` deliberately keeps - so the page went on showing
+   * Power BI's figures for hours after the copy was right. Everything, once.
+   */
+  if (ran) {
+    clearCache()
+    await clearResponses().catch(() => {})
+  }
+  await writeLocalMixCheck().catch((err) => console.log(`  [local-mix] check failed: ${err.message}`))
+  const pending = config.brands.some(
+    (b) => usesLocalMix(b.code) && (!mark.done.includes(b.code) || !mark.settled.includes(b.code))
+  )
+  if (ran === null || pending)
+    setTimeout(
+      () => localMixIfPending().catch((err) => console.log(`  [local-mix] retry failed: ${String(err.message).slice(0, 120)}`)),
+      10 * 60_000
+    ).unref?.()
+}
+
+/*
+ * THE RECIPE COPY RE-EXTRACTED UNROUNDED, ONCE - 2 Dec 2026, on request.
+ *
+ * Product Mix Forecast Qty no longer takes the model's rounding (see
+ * FORECAST_UNROUNDED in powerbi/dax.js), but the days already copied were
+ * extracted rounded. This rebuilds the recipe copy of every brand that still
+ * reads Power BI's product table (BBT and Yelo are built locally, unrounded
+ * already) through `rebuildComponents`, a month at a time, resumable after a
+ * restart from DATA_DIR/unrounded-mix-v1.json, retried in ten minutes when
+ * Power BI cannot be reached. Then the answers held from before are dropped.
+ */
+const UNROUNDED_MARKER = () => path.join(DATA_DIR, 'unrounded-mix-v1.json')
+async function unroundedMixIfPending() {
+  let mark = { done: [], upTo: {} }
+  try {
+    const held = JSON.parse(fs.readFileSync(UNROUNDED_MARKER(), 'utf8'))
+    mark = { done: held.done ?? [], upTo: held.upTo ?? {} }
+  } catch {
+    /* none yet */
+  }
+  const save = () => fs.writeFileSync(UNROUNDED_MARKER(), JSON.stringify(mark))
+  const todo = config.brands.filter((b) => b.datasetId && !usesLocalMix(b.code) && !mark.done.includes(b.code))
+  if (!todo.length) return
+  let failed = false
+  const ran = await guarded('unrounded product mix', async () => {
+    for (const brand of todo) {
+      try {
+        const out = await rebuildComponents(brand, {
+          after: mark.upTo[brand.code] ?? null,
+          onSpan: (end) => {
+            mark.upTo[brand.code] = end
+            save()
+            console.log(`  [unrounded-mix] ${brand.code} re-extracted up to ${end}`)
+          },
+        })
+        console.log(`  [unrounded-mix] ${brand.code} recipe copy re-extracted unrounded: ${out.rows ?? 0} rows ${out.from}..${out.to}`)
+        mark.done.push(brand.code)
+        save()
+      } catch (err) {
+        failed = true
+        console.log(`  [unrounded-mix] ${brand.code} failed: ${String(err.message).slice(0, 120)} - will carry on later`)
+      }
+    }
+    return true
+  })
+  await loadCoverage()
+  if (ran) {
+    clearCache()
+    await clearResponses().catch(() => {})
+  }
+  if (ran === null || failed)
+    setTimeout(
+      () => unroundedMixIfPending().catch((err) => console.log(`  [unrounded-mix] retry failed: ${String(err.message).slice(0, 120)}`)),
+      10 * 60_000
+    ).unref?.()
+}
+
 export const refreshRecentAll = () =>
   guarded('recent', async () => {
     const out = await refreshAllRecent()
@@ -699,6 +888,10 @@ async function refreshShapesForPlannedYears() {
 
     detached('initial backfill', () =>
       backfillThin()
+        // BBT and Yelo's recipe copy, rebuilt once from the local Product Mix.
+        .then(() => localMixIfPending())
+        // The other brands' recipe copy, re-extracted once without rounding.
+        .then(() => unroundedMixIfPending())
         .then(() => refreshRecentAll())
         // Outbound last: the constants are derived from what the others hold.
         .then(() => outboundIfStale())
@@ -741,11 +934,9 @@ async function refreshShapesForPlannedYears() {
     // The next-year product forecast the Products page reads for 2027 - see
     // insights/yearForecast.js. Its own task, built on boot if stale.
     detached('year forecast', () => buildAllYearForecasts())
-    // Stock Article's RAW Level-1 PM forecast, built ahead of the page for
-    // the last three months and refreshed every 5 hours, inside its 6-hour
-    // cache - see insights/rawL1Forecast.js.
-    detached('raw l1 forecast', () => warmRawL1())
-    setInterval(() => detached('raw l1 forecast', () => warmRawL1()), 5 * 3_600_000).unref?.()
+    // Stock Article's PM Forecast (store) was built ahead of the page here
+    // (`warmRawL1`, every 5 hours). The column was removed on 2 Dec 2026, on
+    // request - Forecast qty is the page's forecast - so nothing is warmed.
     setInterval(
       () => detached('recent refresh', refreshRecentAll),
       REFRESH_MINUTES * 60_000

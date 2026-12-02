@@ -354,38 +354,29 @@ ORDER BY [Actual_Qty] DESC`
 }
 
 /**
+ * The product forecast WITHOUT the model's rounding - 2 Dec 2026, on request.
+ *
+ * The model's [Total_Forecast_Qty] is SUM of ROUND([Incidence Rate Final] x
+ * [Forecast_Orders], 0) per product x branch x day: checked on all nine
+ * models for October 2026, equal to the unit (BBT 826,752 = 826,752). Rounding
+ * each cell drops the long tail - a product selling 0.4 a day at a branch is
+ * 0 every day. This is the same two columns multiplied and summed, nothing
+ * else changed: BBT 827,363, TBL 316,738 against 316,421.
+ */
+export const FORECAST_UNROUNDED =
+  'SUMX(Forecast_Product_Table, Forecast_Product_Table[Incidence Rate Final] * Forecast_Product_Table[Forecast_Orders])'
+
+/**
  * COMPONENT LEVEL page "RUNRATE" table.
  *
- * 'RECIPE TABLE' has no relationship to Forecast_Product_Table - the
- * [Component_Forecast_Qty] measure joins them on Product PLU = Clean_ItemID
- * inside its own CALCULATE, so brand/location/date filters still reach it.
+ * 2 Dec 2026: built by the recipe join below rather than the model's
+ * [Component_Forecast_Qty] measure, because that measure sums the ROUNDED
+ * product forecast and cannot be told not to. The join reproduces the
+ * measure's rows to within 1e-6 (verified on BUR, CHP and SLC, 1-27 Sep 2026)
+ * when given the same product figure, so the only change is the rounding.
  */
 export function componentLevelQuery(f, grain = {}) {
-  return `EVALUATE
-FILTER(
-  ${summarize({
-    groupBy: [
-      ...(grain.date ? ['Forecast_Product_Table[Date]'] : []),
-      ...(grain.location ? ['Forecast_Product_Table[LocationID]'] : []),
-      "'RECIPE TABLE'[Recipe Group]",
-      "'RECIPE TABLE'[Item]",
-      // The ERP article number, which is what the warehouse knows this by.
-      // Without it there is nothing to join actual consumption on: names differ
-      // in case and spacing between the two systems, the number does not.
-      "'RECIPE TABLE'[Item No.]",
-      "'RECIPE TABLE'[BU]",
-      "'RECIPE TABLE'[Node Type]",
-    ],
-    filters: filterArgs(f, { skip: ['products'] }),
-    // What the recipes implied, and what the sales that actually happened
-    // implied. The row is kept on the forecast alone: a component with a
-    // requirement and no sales yet is exactly what a future window looks like,
-    // and dropping it would empty the page.
-    measures: [M.componentForecast, M.componentActual],
-  })},
-  NOT ISBLANK([Component_Forecast_Qty]) && [Component_Forecast_Qty] <> 0
-)
-ORDER BY [Component_Forecast_Qty] DESC`
+  return componentLevelFallbackQuery(f, grain)
 }
 
 /**
@@ -448,7 +439,7 @@ VAR Prods =
     FILTER(
       SUMMARIZECOLUMNS(
         ${[...grouped, 'Forecast_Product_Table[Clean_ItemID]', ...prodFilters].join(',\n        ')},
-        "F", ${M.forecastQty[1]},
+        "F", ${FORECAST_UNROUNDED},
         "A", ${M.actualQty[1]}
       ),
       NOT ISERROR(VALUE(Forecast_Product_Table[Clean_ItemID]))

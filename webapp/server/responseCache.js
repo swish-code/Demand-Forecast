@@ -68,10 +68,25 @@ function stable(_k, v) {
   return v
 }
 
+/*
+ * The SHAPE of the answers. Raised when a route's figures change meaning, so
+ * an answer kept under the old meaning is never served again - 2: Stock
+ * Article's consumption and MC theoretical carry the complete breakdown
+ * beneath PA, and split by branch (2 Dec 2026). 3: PM theoretical and PM
+ * Forecast (store) count catering on Stock Article (2 Dec 2026). 4: and run
+ * through every recipe level there, no longer stopping at PA (2 Dec 2026).
+ * 5: PM Forecast (store) no longer built for Stock Article (2 Dec 2026).
+ * 6: BBT and YELO Product mix by branch built locally, not from Power BI (2 Dec 2026).
+ * 7: PM theoretical no longer built for Stock Article (2 Dec 2026).
+ * 8: the production pages as Stock Article - complete consumption, no PM
+ *    Forecast (PA) or PM theoretical (2 Dec 2026).
+ */
+const ANSWER_SHAPE = 8
+
 export function keyOf(route, req) {
   const u = req.user ?? {}
   const text = JSON.stringify(
-    [route, req.method, u.id, u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, req.body ?? {}, req.query ?? {}],
+    [ANSWER_SHAPE, route, req.method, u.id, u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, req.body ?? {}, req.query ?? {}],
     stable
   )
   return crypto.createHash('sha256').update(text).digest('hex')

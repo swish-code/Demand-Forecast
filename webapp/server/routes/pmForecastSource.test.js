@@ -64,9 +64,17 @@ const body = stripComments(functionBody(source, 'withPaScopeForecast'))
 
 test('the PM Forecast column is built from pmForecastByArticle', () => {
   assert.ok(
-    body.includes('pmByArticle('),
-    'withPaScopeForecast must build its figure from the ported Power BI method'
+    body.includes('pmForecastByArticle('),
+    'withPaScopeForecast must build its figure from pmForecastByArticle (PM theoretical rule, forecast sales)'
   )
+})
+
+test('pmForecastByArticle sizes every day from FORECAST sales', () => {
+  const mod = stripComments(readFileSync(join(here, '..', 'insights', 'pmForecast.js'), 'utf8'))
+  assert.ok(/salesLevel:\s*'forecast'/.test(mod), "pmForecast.js must ask for salesLevel: 'forecast'")
+  for (const banned of ['level1ByArticle', 'snowflakeSales(', 'Component_Actual_Qty', "salesLevel: 'actual'"]) {
+    assert.ok(!mod.includes(banned), `pmForecast.js must not use ${banned}: that is actual sales`)
+  }
 })
 
 test('no actual-sales function may be called inside the PM Forecast column', () => {
@@ -121,11 +129,16 @@ test('every basis the column can stamp names a forecast, or names nothing', () =
   )
 })
 
-test('the Power BI second choice is the FORECAST measure, not the actual one', () => {
-  assert.ok(
-    body.includes('level1ForecastByArticle('),
-    'the fallback must be the forecast variant'
-  )
+test('no Power BI fallback: like PM theoretical, a brand that cannot be built shows a dash', () => {
+  /*
+   * 2 Dec 2026: the column follows PM theoretical, which never falls back to
+   * Power BI's own figures. The Power BI forecast measure carried Power BI's
+   * PLU coverage - a fifth to a third of BBT's till sales.
+   */
+  assert.ok(!body.includes('level1ForecastByArticle('), 'withPaScopeForecast must not fall back to Power BI')
+})
+
+test('level1ForecastByArticle, where still used, queries the FORECAST measure', () => {
   const mod = readFileSync(join(here, '..', 'insights', 'recipeLevel.js'), 'utf8')
   const fn = mod.slice(mod.indexOf('export function level1ForecastByArticle'))
   const upto = fn.slice(0, fn.indexOf('\n}\n') + 3)
@@ -168,14 +181,17 @@ test('the sales-history call is wrapped against a SYNCHRONOUS throw', () => {
    * "CHP does not read its sales from Snowflake" - which is exactly what
    * happened on 30 Nov 2026.
    */
-  assert.ok(
-    /Promise\.resolve\(\)\s*\n?\s*\.then\(\(\) => snowflakeSalesDaily\(/.test(body),
-    'snowflakeSalesDaily must be called inside Promise.resolve().then(...)'
-  )
-  assert.ok(
-    !/(?<!=> )await snowflakeSalesDaily\(/.test(body),
-    'it must never be awaited directly - a sync throw would escape'
-  )
+  /*
+   * 2 Dec 2026: the read moved into `pmForecastByArticle`, inside its cached
+   * ASYNC producer - a synchronous throw there becomes a rejection, which the
+   * function's own `.catch` turns into null. The route must not call it bare.
+   */
+  assert.ok(!/snowflakeSalesDaily\(/.test(body), 'withPaScopeForecast must not read sales itself')
+  const mod = stripComments(readFileSync(join(here, '..', 'insights', 'pmForecast.js'), 'utf8'))
+  const producer = mod.indexOf('async () => {')
+  const call = mod.indexOf('snowflakeSalesDaily(')
+  assert.ok(producer !== -1 && call > producer, 'snowflakeSalesDaily must be called inside the async producer')
+  assert.ok(/\)\.catch\(\(err\) =>/.test(mod), 'pmForecastByArticle must catch its own failures')
 })
 
 test('a brand with no Snowflake sales still gets a forecast, not an error', async () => {

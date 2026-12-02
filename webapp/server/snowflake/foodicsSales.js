@@ -148,6 +148,9 @@ export function mcPlu(brand, plu, lineType) {
  * 2026, November, MC's till files exactly Foodics' units under them (BBT
  * 79,010 = 79,010; Yelo 3,265 = 3,265), and no other MC outlet holds them.
  * (Until then YRD was left as is, having no KST MAP code of its own.)
+ * Slice's YRD is MC's VIB too ("Slice Vibes", KST 19): measured 2 Dec 2026,
+ * October, Foodics 31,502 units = MC's till 31,502, every other Slice outlet
+ * equal to the unit as well.
  *
  * MM and TBL: the renames of the model's own CleanLocationID column, applied
  * to both brands there. Measured 26 Nov 2026, November: with them every outlet's
@@ -169,6 +172,7 @@ const ERMG_ALIASES = new Map([
  */
 export const BRANCH_ALIASES = new Map([
   ['BBT', new Map([['YRD', 'VIB']])],
+  ['SLC', new Map([['YRD', 'VIB']])],
   ['YP', new Map([['SBH', 'SBS'], ['MOD', 'DFC']])],
   ['MM', new Map([...ERMG_ALIASES, ['HOF/CAT', 'CAT']])],
   ['TBL', ERMG_ALIASES],

@@ -1,5 +1,9 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { config } from '../config.js'
 import { cached, ttlForWindow } from '../cache.js'
+import { DATA_DIR } from '../db/driver.js'
+import { usesLocalMix, localBranchSupported, localComponentRowsByBranch } from '../insights/localMix.js'
 import * as cube from '../cube/query.js'
 import { deriveKpis } from './merge.js'
 import { raise } from '../insights/alerts.js'
@@ -17,6 +21,27 @@ import { demoProvider } from './demo.js'
 import { liveProvider } from './live.js'
 
 const provider = config.demoMode ? demoProvider : liveProvider
+
+/*
+ * TEMPORARY DIAGNOSTIC - 2 Dec 2026. BBT and Yelo's Product Mix is built in
+ * the copy (insights/localMix.js); when a page's request is refused by the
+ * copy's gate it goes to Power BI and shows Power BI's figures instead. This
+ * records which filters such a request carried, so the refusal can be fixed.
+ */
+function noteLocalMixLive(f, grain) {
+  try {
+    if (!usesLocalMix(f?.brand)) return
+    const keys = Object.entries(f ?? {})
+      .filter(([, v]) => !(v === undefined || v === null || (Array.isArray(v) && v.length === 0)))
+      .map(([k, v]) => `${k}=${Array.isArray(v) ? v.slice(0, 3).join('|') : String(v).slice(0, 20)}`)
+    fs.appendFileSync(
+      path.join(DATA_DIR, 'local-mix-live.log'),
+      `${new Date().toISOString()} ${f.brand} grain=${JSON.stringify(grain)} supported=${cube.componentFiltersSupported(f)} answers=${cube.canAnswerComponents(f.brand, f)} ${keys.join(' ')}\n`
+    )
+  } catch {
+    /* a diagnostic never fails a request */
+  }
+}
 
 /**
  * Should this window be answered from the next-year forecast - and if it must
@@ -431,7 +456,16 @@ export const data = {
               () => cube.componentLevel(f.brand, f, grain),
               () => provider.componentLevel(f, ds, grain)
             )
-          : grain.date && grain.location
+          : /*
+             * BBT and YELO BY BRANCH - 2 Dec 2026, on request. Their Product
+             * mix is built locally (insights/localMix.js) because Power BI's
+             * product table for them is short; a branch split or filter used to
+             * fall back to exactly that table here. Now it is built locally too,
+             * with the branch kept. A product-name or PLU filter still goes live.
+             */
+            usesLocalMix(f.brand) && (grain.location || f.locations?.length) && f.dateFrom && f.dateTo && localBranchSupported(f)
+            ? localComponentRowsByBranch(config.brands.find((b) => b.code === String(f.brand).toUpperCase()), f, grain)
+            : (noteLocalMixLive(f, grain), grain.date && grain.location)
             ? inChunks(f, (win) => provider.componentLevel(win, ds, grain))
             : provider.componentLevel(f, ds, grain),
       grainKey(grain)

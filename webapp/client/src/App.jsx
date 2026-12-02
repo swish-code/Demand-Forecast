@@ -962,6 +962,19 @@ const EMPTY_OPTIONS = {
    * in a period whose lookback the data does not cover. Offering the opposite
    * would promise a certainty the data does not have.
    */
+  /*
+   * A SLICER ONLY, FROM 25 NOV 2026 - the column was removed, on request.
+   *
+   * `ComponentLevel` printed a "New" pill beside every row and it read as a
+   * dash on nearly all of them: in October, 24 of 1,831 articles that moved
+   * earned a verdict. A column that is blank 98.7% of the time costs width on
+   * every page and answers a question nobody asked per row.
+   *
+   * The server still STAMPS `New Article` on the row - `withArticleStatus` in
+   * routes/api.js - because Procurement still shows it and because the CSV
+   * export carries it. Only the Stock Article / Production / Swish Bakery
+   * column is gone; the filtering below is untouched.
+   */
   newArticle: ['New', 'Returning'],
   /*
    * Fixed as well: Oracle either has a theoretical for the article or it has

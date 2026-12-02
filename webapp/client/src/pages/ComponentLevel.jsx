@@ -586,7 +586,7 @@ const COLUMNS = [
     total: 'sum',
     renderTotal: fmtQty,
     hint:
-      'The same recipe explosion as PM Forecast, stopped at prepared (PA) articles — the rule approved on 22 Nov 2026 for Variance Analysis, where it was validated against MC’s own theoretical at 88.4%. A shop receives and counts the prepared article; its raw ingredients are consumed at the kitchen, so asking for both counts the same food twice on the forecast side and once on the consumption side. This is the basis the Consumption score uses. Product units are sized from Power BI’s forecast sales (FORECAST (2)) for every day, past and future — never from actual sales. Blank means no counting line reaches this article — not a forecast of zero. Whole months only.',
+      'PM Theoretical’s own rule (Variance Analysis, PM Historical Reconciliation) with FORECAST sales in place of actual sales. Units: Power BI’s forecast method (incidence rate × forecast orders) over every PLU the tills sold, each day sized from Power BI’s forecast sales (FORECAST (2)) — past and future alike, never actual sales. Recipe: on days whose MC recipe is captured, the recipe MC posted that day with; on every other day the recipe file stopped at prepared (PA) articles. Catering left out. No fallback to Power BI’s own figures. Blank means no counting line reaches this article, or the forecast could not be built. Whole months only.',
     render: (v) =>
       v === null || v === undefined ? (
         <span className="muted" title="No counting line reaches this article on the stop-at-PA rule, or the window is not whole calendar months.">
@@ -596,6 +596,38 @@ const COLUMNS = [
         fmtQty(v)
       ),
   },
+  {
+    /*
+     * PM THEORETICAL beside consumption - 2 Dec 2026, on request, Stock Article
+     * and the production pages. The server's `withPmTheoretical`: the figure
+     * Variance Analysis shows (`level1ByArticle`), stamped once per article
+     * per brand.
+     */
+    key: 'PM_Theoretical',
+    label: 'PM Theoretical',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    total: 'sum',
+    renderTotal: fmtQty,
+    hint:
+      'The same figure as PM Theoretical on Variance Analysis (PM Historical Reconciliation): ACTUAL till sales (Snowflake) × the recipe — on Stock Article through EVERY level, prepared (PA) articles and what they are made of, as Product mix Actual Qty (on the production pages it stops at PA). On days whose MC recipe is captured, the recipe MC posted that day with, each PA carried down through MC’s production recipe. Catering counted on Stock Article, as its Consumption is; left out on the production pages. What the shops should have used given what they really sold: PM Forecast against it is the forecast’s own error; it against Consumption is the shops’ variance (waste, yield, counts). Brand level only — blank on a branch or day split.',
+    render: (v) =>
+      v === null || v === undefined ? (
+        <span className="muted" title="No counting recipe line reaches this article, the read failed, or the view is split by branch or day.">
+          –
+        </span>
+      ) : (
+        fmtQty(v)
+      ),
+  },
+  /*
+   * THE COMPLETE BREAKDOWN - 2 Dec 2026, Stock Article only. Consumption and
+   * MC Theoretical carry every PA down to its ingredients through MC's own PA
+   * recipe (server/mc/paBreakdown.js). The direct / from-PA split was shown as
+   * three columns and removed the same day, on request; the split still rides
+   * on the rows (`Shop_Consumption_Direct` scores PM Forecast (store)).
+   */
   {
     key: 'Shop_Consumption',
     label: 'Consumption',
@@ -640,7 +672,7 @@ const COLUMNS = [
     total: 'sum',
     renderTotal: fmtQty,
     hint:
-      'What stores were expected to consume - RAW articles at Level 1 and PA (prepared) articles - from the FORECAST, never from actual sales. Sales: Power BI’s forecast sales (FORECAST (2)) for every day, past, today and future. Units: Power BI’s forecast method (incidence rate × forecast orders) over every PLU the tills sold. Recipe: MC’s store recipe, the lines MC books against an outlet for each sale (a PLU MC lacks uses the recipe file’s Level 1 RAW and stop-at-PA lines). No usage adjustment - that is the next column. No rounding. Brand level only. Filter Prod. type to RAW or PA to read each level.',
+      'PM Theoretical’s own rule (Variance Analysis, PM Historical Reconciliation) with FORECAST sales in place of actual sales. Units: Power BI’s forecast method (incidence rate × forecast orders) over every PLU the tills sold, each day sized from Power BI’s forecast sales (FORECAST (2)) — past, today and future, never actual sales. Recipe: EVERY level, prepared (PA) articles and what they are made of, as Product mix Forecast Qty — on days whose MC recipe is captured, the recipe MC posted that day with, each PA carried down through MC’s production recipe; on every other day every line of the recipe file. Scored against the complete Consumption. Catering counted, as Consumption is - where Power BI holds catering’s forecast sales (PAT and BUR); the other brands have none, and actual sales never stand in. No usage adjustment. No rounding. Split by Location to see it per branch (each branch from its own forecast sales; the branches add up to the brand).',
     render: (v, row) =>
       v === null || v === undefined ? (
         row?.PM_Forecast_L1_Pending ? (
@@ -670,7 +702,7 @@ const COLUMNS = [
     total: 'sum',
     renderTotal: fmtQty,
     hint:
-      'PM Forecast (store) × the article’s usage factor: what the counted months say stores really use against their forecast - yield, waste and off-recipe use. Learned from up to the last three counted months before the window; a month only counts when its consumption is positive and between a third and three times its forecast, at least two such months are needed, small articles are pulled towards 1.0, and the factor is kept within 0.5–2. Blank where that cannot be measured. An operational adjustment, not the forecast: Consumption Acc% scores the unadjusted column.',
+      'PM Forecast (store) × the article’s usage factor: what the counted months say stores really use against their forecast - yield, waste and off-recipe use. Learned from up to the last three counted months before the window; a month only counts when its consumption is positive and between a third and three times its forecast, at least two such months are needed, small articles are pulled towards 1.0, and the factor is kept within 0.5–2. By branch: the branch’s own factor where it has two such months (small volumes pulled towards the brand’s factor), otherwise the brand’s. Blank where that cannot be measured. An operational adjustment, not the forecast: Consumption Acc% scores the unadjusted column.',
     render: (v, row) =>
       v === null || v === undefined ? (
         <span className="muted" title="No usage factor: fewer than two reliable counted months for this article.">
@@ -698,7 +730,7 @@ const COLUMNS = [
     autoWidth: true,
     num: true,
     hint:
-      'How close PM Forecast (L1 RAW) came to what the shops actually used: 1 − |Forecast − Consumption| ÷ Consumption, per article. The total is 1 − Σ|Forecast − Consumption| ÷ Σ Consumption over every RAW Level-1 article on the page - total quantities and absolute variance, not an average of percentages. An article with a forecast and no consumption counts as consumption 0. Blank for articles outside RAW Level 1, when no consumption has been counted for the window yet, or when the view is split by day or branch.',
+      'How close PM Forecast (store) came to what the shops actually used: 1 − |Forecast − Consumption| ÷ Consumption, per article. The total is 1 − Σ|Forecast − Consumption| ÷ Σ Consumption over every article on the page - total quantities and absolute variance, not an average of percentages. An article with a forecast and no consumption counts as consumption 0. Blank for articles outside RAW Level 1, when no consumption has been counted for the window yet, or when the view is split by day or branch.',
     render: (v) =>
       v === null || v === undefined ? (
         <span
@@ -751,6 +783,192 @@ const COLUMNS = [
         fmtPct(v, 1)
       ),
     total: (list) => consAccTotal(list),
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
+  {
+    /*
+     * PRODUCT MIX FORECAST vs CONSUMPTION - 2 Dec 2026, on request. Two keys,
+     * one per page, because each scores the way its page's consumption column
+     * beside it already does: the production pages the bounded score
+     * (`Cons_Acc`'s), Stock Article 1 - SUM|F - A| / SUM A (`SA_Cons_Acc`'s).
+     * Product mix forecast = `Component_Forecast_Qty`, every recipe level -
+     * the warehouse-demand figure, scored here against what shops used.
+     */
+    key: 'Mix_Cons_Acc',
+    label: 'Consumption/PM Forecast',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    hint:
+      'How close the Product mix forecast (PM Forecast, every recipe level) came to what the shops actually used: 1 − |PM Forecast − Consumption| ÷ the larger of the two, per article — the same formula as Consumption/PM Forecast (PA) beside it, so the two bases can be compared. PM Forecast includes the raw ingredients of prepared articles, which the kitchen uses, not the shops, so it reads lower for those. The total is a mean weighted by what was used, leaving out 0% rows. Blank with no consumption on record or on a branch or day split.',
+    render: (v, r) =>
+      // The negative-consumption filter's verdict first (2 Dec 2026).
+      negBadge(r) ??
+      (v === null || v === undefined ? (
+        <span className="muted" title="Nothing to score: no consumption on record, both sides are zero, or the view is split by day or by branch.">
+          –
+        </span>
+      ) : (
+        fmtPct(v, 1)
+      )),
+    total: (list) => consAccTotal(list, 'mix'),
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
+  {
+    key: 'SA_Mix_Cons_Acc',
+    // Renamed 2 Dec 2026, on request (was "Product mix Cons. Acc%", then "Consumption Acc%").
+    label: 'Forecast / Cons acc%',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    hint:
+      'How close Product mix Forecast qty (every recipe level) came to what the shops actually used: 1 − |Forecast qty − Consumption| ÷ Consumption, per article. The total is 1 − Σ|Forecast qty − Consumption| ÷ Σ Consumption over the articles on the page — the same formula as Consumption Acc%, so the two forecasts can be compared. Forecast qty includes the raw ingredients of prepared articles, which the kitchen uses, not the shops, so it reads lower for those. Blank with no consumption on record or on a branch or day split.',
+    render: (v, r) =>
+      negBadge(r) ??
+      (v === null || v === undefined ? (
+        <span className="muted" title="Nothing to score: no consumption on record, or the view is split by day or by branch.">
+          –
+        </span>
+      ) : (
+        <>
+          {fmtPct(v, 1)}
+          {r?.Neg_Excluded === 'partial' ? (
+            <span className="muted" title={negWhy(r.Neg_Info, 'partial')}>
+              {' '}*
+            </span>
+          ) : null}
+        </>
+      )),
+    total: (list) => saConsAccTotal(list, 'mix'),
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
+  /*
+   * MC THEORETICAL - its own band, 2 Dec 2026, on request: MC's own
+   * theoretical (Potential COS, INP_SALES, the recipe MC posted each sale with)
+   * and how close it came to Consumption. The server already stamps it on the
+   * article's consumption row (`Sys_Potential_COS`, the same MC read), so it
+   * is a column, not a new read. Two score keys, one per page, as for the
+   * Product mix score above.
+   */
+  {
+    key: 'MC_Theoretical',
+    label: 'MC Theoretical',
+    group: 'mctheo',
+    autoWidth: true,
+    num: true,
+    total: 'sum',
+    renderTotal: fmtQty,
+    hint:
+      'MC’s own theoretical usage (Potential COS): what MC posted against the shops for the sales they made, through the recipe MC held for each sale at the time. Read from MC, with Consumption, per brand and calendar month. Catering is kept, as it is in Consumption, so the two cover the same outlets. Blank where MC holds no theoretical for the article, or on a branch or day split.',
+    render: (v) =>
+      v === null || v === undefined ? (
+        <span className="muted" title="MC holds no theoretical for this article, or the view is split by branch or day.">
+          –
+        </span>
+      ) : (
+        fmtQty(v)
+      ),
+  },
+  {
+    key: 'MC_Cons_Acc',
+    label: 'Consumption/MC Theoretical',
+    group: 'mctheo',
+    autoWidth: true,
+    num: true,
+    hint:
+      'How close MC’s theoretical came to what the shops actually used: 1 − |MC Theoretical − Consumption| ÷ the larger of the two, per article — the same formula as the other consumption scores on this page. The gap is the shops’ own variance: waste, yield, over-portioning and count differences, which no forecast can predict. Scored only where MC holds a theoretical above 0 — an article MC has none for (stickers, gloves, sachets: no recipe uses them) is left unscored, as an article with no forecast is in the forecast scores. The total is a mean weighted by what was used, leaving out 0% rows.',
+    render: (v) =>
+      v === null || v === undefined ? (
+        <span className="muted" title="Nothing to score: no MC theoretical or no consumption on record, or the view is split by day or by branch.">
+          –
+        </span>
+      ) : (
+        fmtPct(v, 1)
+      ),
+    total: (list) => consAccTotal(list, 'mc'),
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
+  {
+    key: 'SA_MC_Cons_Acc',
+    // Renamed 2 Dec 2026, on request (was "MC Theoretical Acc%").
+    label: 'MC Acc%',
+    group: 'mctheo',
+    autoWidth: true,
+    num: true,
+    hint:
+      'How close MC’s theoretical came to what the shops actually used: 1 − |MC Theoretical − Consumption| ÷ Consumption, per article. The total is 1 − Σ|MC Theoretical − Consumption| ÷ Σ Consumption over the articles on the page — the same formula as Consumption Acc%, so the forecast can be read against MC’s own recipe. The gap is the shops’ own variance: waste, yield, over-portioning and count differences. Scored only where MC holds a theoretical above 0 — an article MC has none for (stickers, gloves, sachets: no recipe uses them) is left unscored, as an article with no forecast is in Consumption Acc%. Blank with no MC theoretical or no consumption on record, or on a branch or day split.',
+    render: (v) =>
+      v === null || v === undefined ? (
+        <span className="muted" title="Nothing to score: no MC theoretical or no consumption on record, or the view is split by day or by branch.">
+          –
+        </span>
+      ) : (
+        fmtPct(v, 1)
+      ),
+    total: (list) => saConsAccTotal(list, 'mc'),
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
+  {
+    /*
+     * PRODUCT MIX ACC. ADJ. - 2 Dec 2026, on request: the Product mix score
+     * plus the gap MC's own theoretical leaves to 100%. MC at 95% adds 5
+     * points: 85% + (100% - 95%) = 90%. An additional column; the Product mix
+     * score itself is unchanged. Blank wherever either score is blank.
+     */
+    key: 'Mix_Adj',
+    label: 'PRODUCT MIX ACC. ADJ.',
+    // The last column of Shop consumption - 2 Dec 2026, on request.
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    hint:
+      'Consumption/PM Forecast plus the gap MC’s own theoretical leaves to 100%: Consumption/PM Forecast + (100% − Consumption/MC Theoretical), capped at 100%. Example: MC at 95% adds 5 points, so 85% becomes 90%. Blank where either score is blank (no consumption on record, no MC theoretical above 0, or a branch or day split). The total applies the same sum to the two column totals. Follows the Negative consumption filter through Consumption/PM Forecast.',
+    render: (v) =>
+      v === null || v === undefined ? (
+        <span className="muted" title="Nothing to adjust: Consumption/PM Forecast or Consumption/MC Theoretical is blank for this article.">
+          –
+        </span>
+      ) : (
+        fmtPct(v, 1)
+      ),
+    total: (list) => {
+      const mix = consAccTotal(list, 'mix')
+      const mc = consAccTotal(list, 'mc')
+      // Capped at 100% - 2 Dec 2026, on request.
+      return mix === null || mix === undefined || mc === null || mc === undefined ? null : Math.min(1, mix + (1 - mc))
+    },
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
+  {
+    /*
+     * PRODUCT MIX ACC. ADJ. - 2 Dec 2026, on request: the Product mix score
+     * plus the gap MC's own theoretical leaves to 100%. MC at 95% adds 5
+     * points: 85% + (100% - 95%) = 90%. An additional column; the Product mix
+     * score itself is unchanged. Blank wherever either score is blank.
+     */
+    key: 'SA_Mix_Adj',
+    // Renamed 2 Dec 2026, on request (was "Product mix Acc. Adj.", then "Consumption accuracy adjusted").
+    label: 'Adjusted acc%',
+    // The last column of Shop consumption - 2 Dec 2026, on request.
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    hint:
+      'Product mix Cons. Acc% plus the gap MC’s own theoretical leaves to 100%: Product mix Cons. Acc% + (100% − MC Theoretical Acc%), capped at 100%. Example: MC at 95% adds 5 points, so 85% becomes 90%. Blank where either score is blank (no consumption on record, no MC theoretical above 0, or a branch or day split). The total applies the same sum to the two column totals. Follows the Negative consumption filter through Product mix Cons. Acc%.',
+    render: (v) =>
+      v === null || v === undefined ? (
+        <span className="muted" title="Nothing to adjust: Product mix Cons. Acc% or MC Theoretical Acc% is blank for this article.">
+          –
+        </span>
+      ) : (
+        fmtPct(v, 1)
+      ),
+    total: (list) => {
+      const mix = saConsAccTotal(list, 'mix')
+      const mc = saConsAccTotal(list, 'mc')
+      // Capped at 100% - 2 Dec 2026, on request.
+      return mix === null || mix === undefined || mc === null || mc === undefined ? null : Math.min(1, mix + (1 - mc))
+    },
     renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
   },
   {
@@ -2292,17 +2510,41 @@ const HELP = {
   shopuse: [
     {
       term: 'Consumption',
-      text: 'What this brand’s shops actually used of this article. Oracle’s own figure, worked out from the stock count rather than from a recipe — so it is the only quantity on this page that includes waste, over-portioning and shrinkage.',
-      formula: 'Opening stock + transfers in and out + purchases + usage − closing stock.',
+      text: 'What this brand’s shops actually used of this article, from MC’s stock counts — the only quantity on this page that includes waste, over-portioning and shrinkage. At every recipe level, like Forecast qty: what the shops counted of the article itself, plus its share of the prepared (PA) articles they used, carried down through MC’s own production recipe for each PA.',
+      formula: 'Counted: opening stock + transfers in and out + purchases + usage − closing stock. Plus, for each PA the shops used: PA consumption × this article per unit of the PA.',
       example:
-        'Known per calendar MONTH and per brand, never finer: a part-month window is answered with the whole months it touches, splitting the table by branch or by day blanks it, and the month in progress stays blank until the stock count closes — blank meaning “not counted yet”, never zero.',
+        'Known per calendar MONTH, never per day: a part-month window is answered with the whole months it touches and the month in progress stays blank until the count closes — “not counted yet”, never zero. Split or filtered by branch, it is that branch’s own count. Catering is included.',
     },
     {
-      term: 'Consumption/PM Forecast (PA)',
-      text: 'How close the recipe forecast came to what the shops actually used. This is the honest score of the forecast: Outbound beside it is a DECISION — it moves with stock builds and order cycles — while consumption is demand.',
-      formula: '1 − ( difference between PM Forecast and Consumption ÷ the larger of the two )',
+      term: 'Forecast / Cons acc%',
+      text: 'How close Forecast qty came to what the shops actually used.',
+      formula: '1 − |Forecast qty − Consumption| ÷ Consumption, per article. The total is 1 − Σ|Forecast qty − Consumption| ÷ Σ Consumption over the articles on the page — quantities, not an average of percentages.',
+      example: 'Blank where nothing has been counted, and on a day split. The negative-consumption filter above the table can set aside months a count error made negative.',
+    },
+    {
+      term: 'Adjusted acc%',
+      text: 'Forecast / Cons acc% with the shops’ own variance given back: the part of the miss that MC’s theoretical misses too is not the forecast’s fault.',
+      formula: 'Forecast / Cons acc% + (100% − MC Acc%), capped at 100%.',
+      example: 'Blank where either score is blank.',
+    },
+  ],
+  /*
+   * MC's own theoretical - 2 Dec 2026, on request: a band of its own beside
+   * Shop consumption.
+   */
+  mctheo: [
+    {
+      term: 'MC Theoretical',
+      text: 'What MC itself says the shops should have used: each sale posted through the recipe MC held for it at the time (Potential COS). Read from MC together with Consumption, per brand and calendar month, catering included as it is in Consumption.',
+      formula: 'Sum over the month of MC’s posted theoretical (INP_SALES) for the article at this brand’s outlets.',
       example:
-        'Read the slash as “versus”. Same formula as Outbound/PM Forecast, so put the two side by side: where this one is higher, the gap over there was the kitchen’s shipping rather than the forecast. Where BOTH are low, the forecast really did miss. The total is weighted by what was used and leaves out articles scoring 0%, because a 0 under this formula means one side was zero and there is nothing in that row to average.',
+        'If shops sold 1,000 burgers and MC’s recipe puts one bun in each, MC Theoretical is 1,000 buns. If the count says 1,080 were used, the 80 is waste, breakage or over-portioning.',
+    },
+    {
+      term: 'MC Acc%',
+      text: 'How close MC’s own theoretical came to what the shops actually used. Same formula as the forecast’s consumption score beside it, so the two can be read together: the forecast cannot be expected to beat this, because the gap here is the shops’ own variance, not a forecasting miss.',
+      formula: '1 − |MC Theoretical − Consumption| ÷ Consumption, on every page (the production pages used the larger of the two until 2 Dec 2026). MC Theoretical is at every recipe level, like Consumption: what MC posted at the shops plus each PA’s theoretical carried down through MC’s production recipe.',
+      example: 'Blank where MC holds no theoretical or nothing has been counted, and on a branch or day split, which is finer than either is known.',
     },
   ],
   wh: [
@@ -2543,32 +2785,44 @@ const siteAccTotal = (list, key) => {
  * not counted yet that is every row, which would report a catastrophic
  * accuracy for an absence of evidence.
  */
-const consAccTotal = (list) => {
+// `basis`: 'pa' scores PM Forecast (PA); 'mix' (2 Dec 2026) the Product mix
+// forecast; 'mc' (2 Dec 2026) MC's own theoretical.
+const consAccTotal = (list, basis = 'pa') => {
   const seen = new Map()
   for (const r of list) {
     const article = String(r['Item No.'] ?? '').trim() || String(r.Item ?? '').trim()
     if (!article) continue
-    const held = seen.get(article) ?? { f: 0, c: null, pa: null }
+    const held = seen.get(article) ?? { f: 0, c: null, pa: null, mt: null, gone: false }
     held.f += Number(r.Component_Forecast_Qty) || 0
+    // The negative-consumption filter (2 Dec 2026): Product mix basis only.
+    if (basis === 'mix') {
+      held.f -= Number(r.Mix_Fx) || 0
+      if (r.Neg_Excluded === 'full') held.gone = true
+    }
     if (r.PM_Forecast_PA !== null && r.PM_Forecast_PA !== undefined) {
       held.pa = (held.pa ?? 0) + (Number(r.PM_Forecast_PA) || 0)
     }
+    if (r.MC_Theoretical !== null && r.MC_Theoretical !== undefined) {
+      held.mt = (held.mt ?? 0) + (Number(r.MC_Theoretical) || 0)
+    }
     if (r.Shop_Consumption !== null && r.Shop_Consumption !== undefined) {
-      held.c = (held.c ?? 0) + (Number(r.Shop_Consumption) || 0)
+      held.c = (held.c ?? 0) + (Number(r.Shop_Consumption) || 0) - (basis === 'mix' ? Number(r.Mix_Cx) || 0 : 0)
     }
     seen.set(article, held)
   }
   let sum = 0
   let weight = 0
-  for (const { f, c, pa } of seen.values()) {
-    if (c === null) continue
+  for (const { f, c, pa, mt, gone } of seen.values()) {
+    if (c === null || gone) continue
     /*
      * The stop-at-PA basis ONLY - the same rule the column now uses, so the
      * footer and the rows cannot disagree. An article with no PA basis is
      * skipped rather than scored on the full explosion; see the column.
      */
-    if (pa === null) continue
-    const score = siteAcc(pa, c, true)
+    const fc = basis === 'mix' ? f : basis === 'mc' ? mt : pa
+    if (fc === null) continue
+    if (basis === 'mc' && !(fc > 0)) continue
+    const score = siteAcc(fc, c, true)
     if (score === null) continue
     /*
      * A zero is not a score, the same rule the two columns beside this one
@@ -2589,7 +2843,16 @@ const consAccTotal = (list) => {
  * Stock Article's Consumption Acc% footer: the same rule as `consAccTotal`,
  * scored on the full Product mix Forecast qty instead of the PA basis.
  */
-const saConsAccTotal = (list) => {
+// `basis`: 'l1' scores PM Forecast (store); 'mix' (2 Dec 2026) Product mix
+// Forecast qty, which the page stamps per article as `SA_Mix_Forecast`.
+const saConsAccTotal = (list, basis = 'l1') => {
+  // 'mix' scores `Mix_F_Basis` against `Mix_C_Basis`: Product mix Forecast
+  // qty and Consumption, after the negative-consumption filter (2 Dec 2026) -
+  // the same two figures as before when the filter includes every article.
+  const field = basis === 'mix' ? 'Mix_F_Basis' : basis === 'mc' ? 'MC_Theoretical' : 'PM_Forecast_L1'
+  // Every basis against the complete consumption: PM Forecast (store) runs
+  // through every recipe level since 2 Dec 2026, as Product mix does. Mix: see above.
+  const actual = basis === 'mix' ? 'Mix_C_Basis' : 'Shop_Consumption'
   /*
    * 1 - SUM|F - A| / SUM A over the RAW Level-1 articles on screen (1 Dec
    * 2026, on request: total quantities and absolute variance, not an average
@@ -2603,13 +2866,71 @@ const saConsAccTotal = (list) => {
   let A = 0
   let gap = 0
   for (const r of list) {
-    if (r.PM_Forecast_L1 === null || r.PM_Forecast_L1 === undefined) continue
-    const f = Number(r.PM_Forecast_L1) || 0
-    const a = Number(r.Shop_Consumption) || 0
+    if (r[field] === null || r[field] === undefined) continue
+    // MC theoretical scores only where MC has one - see `SA_MC_Cons_Acc`.
+    if (basis === 'mc' && !(Number(r[field]) > 0)) continue
+    const f = Number(r[field]) || 0
+    const a = Number(r[actual]) || 0
     A += a
     gap += Math.abs(f - a)
   }
   return A > 0 ? 1 - gap / A : null
+}
+/**
+ * The negative-consumption filter's helpers - 2 Dec 2026.
+ *
+ * `Neg_Excl` is stamped by the server on every row of an article that had
+ * negative consumption in at least one branch of a brand in a month of the
+ * window: { months, caught: [{ brand, month, code, name, qty }] }. Two rows of
+ * the same article (two brands, or a fold) are merged without repeating a
+ * branch.
+ */
+/** Why an article is set aside, as a tooltip. */
+function negWhy(info, kind) {
+  if (!info?.caught?.length) return ''
+  const head =
+    kind === 'partial'
+      ? 'Partly excluded: negative consumption in a branch for some brand-months only, so just those are set aside.'
+      : 'Excluded: negative consumption in at least one branch, so the whole article is set aside for that brand and month (every branch, forecast and consumption).'
+  const lines = info.caught
+    .slice(0, 12)
+    .map((c) => `${c.brand} ${String(c.month).slice(0, 7)} - ${c.name} (${c.code}): ${fmtQty(c.qty)}`)
+  if (info.caught.length > 12) lines.push(`... and ${info.caught.length - 12} more`)
+  return [head, ...lines].join('\n')
+}
+/** The cell a fully excluded article shows in place of its score. */
+function negBadge(r) {
+  if (r?.Neg_Excluded !== 'full') return null
+  return (
+    <span className="muted" title={negWhy(r.Neg_Info, 'full')}>
+      Excluded
+    </span>
+  )
+}
+function mergeNegExcl(a, b) {
+  if (!a) return b ?? null
+  if (!b || a === b) return a
+  const seen = new Set(a.caught.map((c) => `${c.brand}|${c.month}|${c.code}`))
+  const caught = [...a.caught]
+  for (const c of b.caught) {
+    const k = `${c.brand}|${c.month}|${c.code}`
+    if (!seen.has(k)) {
+      seen.add(k)
+      caught.push(c)
+    }
+  }
+  return { months: Math.max(a.months ?? 0, b.months ?? 0), caught }
+}
+/**
+ * The share of a row's forecast the rule sets aside. The server measures it on
+ * the unrounded forecast; the production pages score the rounded one, so the
+ * same SHARE is taken off that.
+ */
+function negForecastShare(r) {
+  const x = Number(r.Neg_Excl_Fc) || 0
+  if (!(x > 0)) return 0
+  const base = Number(r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty) || 0
+  return base > 0 ? Math.min(1, x / base) : 1
 }
 const siteAcc = (forecast, outbound, bounded = true) => {
   if (forecast === null || forecast === undefined) return null
@@ -2669,6 +2990,18 @@ export function ComponentLevel({
       return ['Date', 'LocationID']
     }
   })
+
+  /*
+   * NEGATIVE-CONSUMPTION FILTER - 2 Dec 2026, on request. 'include' (the
+   * default) shows every figure as it is; 'exclude' sets aside, for the
+   * Product mix score only, every brand + article + month with negative
+   * consumption in at least one branch - its forecast and consumption in every
+   * branch of that brand. Display only: the request, the rows and every other
+   * column are the same either way, so switching back restores the original
+   * figures exactly.
+   */
+  const [negMode, setNegMode] = useState('include')
+  const excludeNeg = negMode === 'exclude'
 
   const grain = useMemo(
     () =>
@@ -3142,7 +3475,13 @@ export function ComponentLevel({
    */
   const stampSiteAcc = useCallback(
     (rows) => {
-      if (!noWarehouse) {
+      /*
+       * SHARED SINCE 2 DEC 2026: Stock Article's consumption block now scores
+       * the production pages too (Production, Swish Bakery and the other site
+       * pages), on request - one Forecast / Cons acc%, Adjusted acc% and MC
+       * Acc% for every page, on the complete (every level) consumption.
+       */
+      const storeBlock = (rows) => {
         /*
          * CONSUMPTION ON STOCK ARTICLE - 1 Dec 2026, on request.
          *
@@ -3163,8 +3502,36 @@ export function ComponentLevel({
          * one brand's whole usage would land on whichever branch happens to
          * hold the anchor row and read as that branch's own.
          */
-        if (visibleDims.includes('Date') || visibleDims.includes('LocationID'))
-          return rows.map((r) => ({ ...r, Shop_Consumption: null, PM_Forecast_L1: null, PM_Forecast_L1_Adj: null, SA_Cons_Acc: null }))
+        // The columns this branch places, all blank together.
+        const blankSA = {
+          Shop_Consumption: null,
+          PM_Forecast_L1: null,
+          PM_Forecast_L1_Adj: null,
+          SA_Cons_Acc: null,
+          PM_Theoretical: null,
+          SA_Mix_Forecast: null,
+          SA_Mix_Cons_Acc: null,
+          Mix_F_Basis: null,
+          Mix_C_Basis: null,
+          Neg_Excluded: null,
+          Neg_Info: null,
+          MC_Theoretical: null,
+          SA_MC_Cons_Acc: null,
+          SA_Mix_Adj: null,
+          Shop_Consumption_Direct: null,
+          Shop_Consumption_Derived: null,
+          MC_Theoretical_Derived: null,
+        }
+        if (visibleDims.includes('Date')) return rows.map((r) => ({ ...r, ...blankSA }))
+        /*
+         * BY BRANCH - 2 Dec 2026, on request. The server now sends PM Forecast
+         * (store) and MC's consumption and theoretical per article per branch,
+         * so a Location split is scored like the brand view with the branch in
+         * the key. PM Theoretical is a brand figure and stays blank; the
+         * negative-consumption filter works on brand-months, so it is not
+         * applied to branch rows.
+         */
+        const byLoc = visibleDims.includes('LocationID')
         /*
          * Anchored on ONE row per article, exactly as the server anchors it,
          * so the column's `total: 'sum'` counts each article once. Brand joins
@@ -3172,24 +3539,57 @@ export function ComponentLevel({
          * one article carry two different figures and must not be pooled.
          */
         const byBrand = visibleDims.includes('CHAINID')
-        const keyOf = (r) =>
-          `${String(r['Item No.'] ?? '').trim() || String(r.Item ?? '').trim()}${
-            byBrand ? `|${String(r.CHAINID ?? '')}` : ''
-          }`
+        const keyOf = (r) => {
+          const a = String(r['Item No.'] ?? '').trim() || String(r.Item ?? '').trim()
+          if (!a) return ''
+          return `${a}${byBrand ? `|${String(r.CHAINID ?? '')}` : ''}${byLoc ? `@${String(r.LocationID ?? '')}` : ''}`
+        }
         const used = new Map()
+        // The complete breakdown (2 Dec 2026): what MC books at the store
+        // (direct) and what is carried down from a PA through its MC recipe.
+        const usedDirect = new Map()
+        const usedDerived = new Map()
+        const mcDerived = new Map()
         // PM Forecast (L1 RAW), stamped once per article per brand by the
         // server; summed per key so a fold across brands adds them.
         const forecast = new Map()
         const adjusted = new Map() // the usage-adjusted figure, kept apart
+        // 2 Dec 2026: PM theoretical (server-anchored) and the Product mix
+        // forecast (on every row, summed per article) for their own scores.
+        const theo = new Map()
+        const mix = new Map()
+        const mcTheo = new Map() // MC's own theoretical, anchored with consumption
+        // The negative-consumption rule's set-asides and why (2 Dec 2026).
+        const mixEx = new Map()
+        const consEx = new Map()
+        const negInfo = new Map()
         for (const r of rows) {
           const key = keyOf(r)
           if (!key) continue
+          if (!byLoc) {
+            if (r.Neg_Excl) negInfo.set(key, mergeNegExcl(negInfo.get(key), r.Neg_Excl))
+            if (r.Neg_Excl_Cons !== null && r.Neg_Excl_Cons !== undefined)
+              consEx.set(key, (consEx.get(key) ?? 0) + Number(r.Neg_Excl_Cons))
+            if (r.Neg_Excl_Fc !== null && r.Neg_Excl_Fc !== undefined)
+              mixEx.set(key, (mixEx.get(key) ?? 0) + (Number(r.Neg_Excl_Fc) || 0))
+          }
+          if (r.Sys_Potential_COS !== null && r.Sys_Potential_COS !== undefined)
+            mcTheo.set(key, (mcTheo.get(key) ?? 0) + Number(r.Sys_Potential_COS))
+          if (r.Sys_Potential_Derived !== null && r.Sys_Potential_Derived !== undefined)
+            mcDerived.set(key, (mcDerived.get(key) ?? 0) + Number(r.Sys_Potential_Derived))
+          if (!byLoc && r.PM_Theoretical !== null && r.PM_Theoretical !== undefined)
+            theo.set(key, (theo.get(key) ?? 0) + Number(r.PM_Theoretical))
+          if (r.Component_Forecast_Qty !== null && r.Component_Forecast_Qty !== undefined)
+            mix.set(key, (mix.get(key) ?? 0) + (Number(r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty) || 0))
           if (r.PM_Forecast_L1 !== null && r.PM_Forecast_L1 !== undefined)
             forecast.set(key, (forecast.get(key) ?? 0) + Number(r.PM_Forecast_L1))
           if (r.PM_Forecast_L1_Adj !== null && r.PM_Forecast_L1_Adj !== undefined)
             adjusted.set(key, (adjusted.get(key) ?? 0) + Number(r.PM_Forecast_L1_Adj))
           if (r.Sys_Consumption === null || r.Sys_Consumption === undefined) continue
           used.set(key, (used.get(key) ?? 0) + Number(r.Sys_Consumption))
+          usedDirect.set(key, (usedDirect.get(key) ?? 0) + Number(r.Sys_Consumption_Direct ?? r.Sys_Consumption))
+          if (r.Sys_Consumption_Derived !== null && r.Sys_Consumption_Derived !== undefined)
+            usedDerived.set(key, (usedDerived.get(key) ?? 0) + Number(r.Sys_Consumption_Derived))
         }
         const placed = new Set()
         return rows.map((r) => {
@@ -3202,19 +3602,61 @@ export function ComponentLevel({
            * nonsense). Score: 1 - |F - A| / A, the footer's formula for one
            * article; blank outside RAW Level 1 or with nothing consumed.
            */
-          if ((total === undefined && f === undefined) || placed.has(key))
-            return { ...r, Shop_Consumption: null, PM_Forecast_L1: null, PM_Forecast_L1_Adj: null, SA_Cons_Acc: null }
+          const t = key ? theo.get(key) : undefined
+          const m = key ? mix.get(key) : undefined
+          const mt = key ? mcTheo.get(key) : undefined
+          if ((total === undefined && f === undefined && t === undefined && m === undefined && mt === undefined) || placed.has(key))
+            return { ...r, ...blankSA }
           placed.add(key)
+          /*
+           * PM Forecast (store) runs through every recipe level since 2 Dec 2026
+           * (it stopped at PA), so it is scored against the COMPLETE consumption,
+           * as Product mix is. `direct` still rides on the row.
+           */
+          const direct = key ? usedDirect.get(key) : undefined
           const score = f === undefined || total === undefined || !(total > 0) ? null : 1 - Math.abs(f - total) / total
+          /*
+           * The negative-consumption filter (2 Dec 2026). Include: the figures
+           * as they are. Exclude: the caught brand-months' forecast and
+           * consumption set aside - all of it for a one-month, one-brand view,
+           * so the article leaves the score entirely. Display only.
+           */
+          const neg = negInfo.get(key) ?? null
+          const excl = excludeNeg && neg
+          const mBasis = m === undefined ? undefined : excl ? m - (mixEx.get(key) ?? 0) : m
+          const cBasis = total === undefined ? undefined : excl ? total - (consEx.get(key) ?? 0) : total
+          const gone = Boolean(excl) && Math.abs(mBasis ?? 0) < 1e-6 && Math.abs(cBasis ?? 0) < 1e-6
+          const mixScore = gone || mBasis === undefined || cBasis === undefined || !(cBasis > 0) ? null : 1 - Math.abs(mBasis - cBasis) / cBasis
+          // Scored only where MC HAS a theoretical (> 0): a 0 is an article no
+          // recipe covers (stickers, gloves, sachets) - the same rule as the
+          // forecast columns, which leave an article with no forecast unscored.
+          const mcScore = !(mt > 0) || total === undefined || !(total > 0) ? null : 1 - Math.abs(mt - total) / total
           return {
             ...r,
             Shop_Consumption: total ?? null,
+            Shop_Consumption_Direct: direct ?? null,
+            Shop_Consumption_Derived: usedDerived.get(key) ?? null,
+            MC_Theoretical_Derived: mcDerived.get(key) ?? null,
             PM_Forecast_L1: f ?? null,
             PM_Forecast_L1_Adj: adjusted.get(key) ?? null,
             SA_Cons_Acc: score,
+            PM_Theoretical: t ?? null,
+            SA_Mix_Forecast: m ?? null,
+            SA_Mix_Cons_Acc: mixScore,
+            // What the Product mix Cons. Acc% footer scores, after the filter.
+            Mix_F_Basis: gone ? null : mBasis ?? null,
+            Mix_C_Basis: gone ? null : cBasis ?? null,
+            Neg_Excluded: excl ? (gone ? 'full' : 'partial') : null,
+            Neg_Info: neg,
+            MC_Theoretical: mt ?? null,
+            SA_MC_Cons_Acc: mcScore,
+            // PRODUCT MIX ACC. ADJ. (2 Dec 2026): mix score + (100% - MC score).
+            // Capped at 100% (2 Dec 2026, on request).
+            SA_Mix_Adj: mixScore === null || mcScore === null ? null : Math.min(1, mixScore + (1 - mcScore)),
           }
         })
       }
+      if (!noWarehouse) return storeBlock(rows)
       /*
        * Unchanged: a date-split view cannot score any of this.
        *
@@ -3223,13 +3665,18 @@ export function ComponentLevel({
        * scores in blanking here for exactly the reason they already do.
        */
       if (visibleDims.includes('Date'))
-        return rows.map((r) => ({
+        return storeBlock(rows.map((r) => ({
           ...r,
           Site_Acc: null,
           Site_Fc_Acc: null,
           Shop_Consumption: null,
           Cons_Acc: null,
-        }))
+          PM_Theoretical: null,
+          Mix_Cons_Acc: null,
+          MC_Theoretical: null,
+          MC_Cons_Acc: null,
+          Mix_Adj: null,
+        })))
 
       /*
        * A BRANCH split blanks consumption only - and this is the dangerous
@@ -3268,7 +3715,14 @@ export function ComponentLevel({
         if (!key) continue
         const o = r.Site_Outbound_Qty
         const seen = held.get(key)
+        // The negative-consumption set-asides (2 Dec 2026), on this page's
+        // forecast basis (the rounded figure) - see `negForecastShare`.
+        const fxRow = (Number(r.Component_Forecast_Qty) || 0) * negForecastShare(r)
+        const cxRow = Number(r.Neg_Excl_Cons) || 0
         if (seen) {
+          seen.fx += fxRow
+          seen.cx += cxRow
+          if (r.Neg_Excl) seen.neg = mergeNegExcl(seen.neg, r.Neg_Excl)
           seen.f += Number(r.Component_Forecast_Qty) || 0
           if (r.Site_Forecast_Qty !== null && r.Site_Forecast_Qty !== undefined)
             seen.sf = (seen.sf ?? 0) + Number(r.Site_Forecast_Qty)
@@ -3277,9 +3731,14 @@ export function ComponentLevel({
             seen.c = (seen.c ?? 0) + Number(r.Sys_Consumption)
           if (r.PM_Forecast_PA !== null && r.PM_Forecast_PA !== undefined)
             seen.pa = (seen.pa ?? 0) + Number(r.PM_Forecast_PA)
+          if (r.Sys_Potential_COS !== null && r.Sys_Potential_COS !== undefined)
+            seen.mt = (seen.mt ?? 0) + Number(r.Sys_Potential_COS)
           continue
         }
         held.set(key, {
+          fx: fxRow,
+          cx: cxRow,
+          neg: r.Neg_Excl ?? null,
           f: Number(r.Component_Forecast_Qty) || 0,
           sf:
             r.Site_Forecast_Qty === null || r.Site_Forecast_Qty === undefined
@@ -3308,10 +3767,15 @@ export function ComponentLevel({
             r.PM_Forecast_PA === null || r.PM_Forecast_PA === undefined
               ? null
               : Number(r.PM_Forecast_PA),
+          // MC's own theoretical (2 Dec 2026), anchored with consumption.
+          mt:
+            r.Sys_Potential_COS === null || r.Sys_Potential_COS === undefined
+              ? null
+              : Number(r.Sys_Potential_COS),
         })
       }
 
-      return rows.map((r) => {
+      return storeBlock(rows.map((r) => {
         const pair = held.get(keyOf(r))
         /*
          * PER ARTICLE, then shown on every one of the article's rows.
@@ -3354,6 +3818,11 @@ export function ComponentLevel({
         const basis = pair?.pa ?? null
         const score =
           pair && pair.c !== null && basis !== null ? siteAcc(basis, pair.c, true) : null
+        // The negative-consumption filter (2 Dec 2026), Product mix score only.
+        const excl = Boolean(excludeNeg && pair?.neg)
+        const fMix = pair ? (excl ? pair.f - pair.fx : pair.f) : null
+        const cMix = pair && pair.c !== null ? (excl ? pair.c - pair.cx : pair.c) : null
+        const gone = excl && Math.abs(fMix ?? 0) < 1e-6 && Math.abs(cMix ?? 0) < 1e-6
         return {
           ...r,
           Site_Acc: pair ? siteAcc(pair.f, pair.o, true) : null,
@@ -3364,10 +3833,36 @@ export function ComponentLevel({
               ? null
               : Number(r.Sys_Consumption),
           Cons_Acc: perBrandOnly ? null : score,
+          // 2 Dec 2026: PM theoretical arrives anchored from the server; and
+          // the Product mix forecast scored against consumption the same way.
+          PM_Theoretical: perBrandOnly ? null : r.PM_Theoretical ?? null,
+          Mix_Cons_Acc: perBrandOnly || !pair || pair.c === null || gone ? null : siteAcc(fMix, cMix, true),
+          // What the footer subtracts per row / per anchor under the filter.
+          Mix_Fx: excl ? (Number(r.Component_Forecast_Qty) || 0) * negForecastShare(r) : 0,
+          Mix_Cx: excl ? Number(r.Neg_Excl_Cons) || 0 : 0,
+          Neg_Excluded: perBrandOnly || !excl ? null : gone ? 'full' : 'partial',
+          Neg_Info: pair?.neg ?? null,
+          // MC theoretical on its anchor row (like consumption), its score on every row.
+          MC_Theoretical: perBrandOnly
+            ? null
+            : r.Sys_Potential_COS === null || r.Sys_Potential_COS === undefined
+              ? null
+              : Number(r.Sys_Potential_COS),
+          MC_Cons_Acc:
+            // Only where MC has a theoretical (> 0), as on Stock Article.
+            perBrandOnly || !pair || pair.c === null || !(pair.mt > 0) ? null : siteAcc(pair.mt, pair.c, true),
         }
       })
+      .map((r) => ({
+        ...r,
+        // PRODUCT MIX ACC. ADJ. (2 Dec 2026): mix score + (100% - MC score).
+        Mix_Adj:
+          r.Mix_Cons_Acc === null || r.Mix_Cons_Acc === undefined || r.MC_Cons_Acc === null || r.MC_Cons_Acc === undefined
+            ? null
+            : Math.min(1, r.Mix_Cons_Acc + (1 - r.MC_Cons_Acc)), // capped at 100%
+      })))
     },
-    [noWarehouse, visibleDims]
+    [noWarehouse, visibleDims, excludeNeg]
   )
 
   const grouped = useMemo(() => {
@@ -3494,7 +3989,24 @@ export function ComponentLevel({
         held.PM_Forecast_L1 = add(held.PM_Forecast_L1, r.PM_Forecast_L1)
         held.PM_Forecast_L1_Adj = add(held.PM_Forecast_L1_Adj, r.PM_Forecast_L1_Adj)
         if (r.PM_Forecast_L1_Pending) held.PM_Forecast_L1_Pending = true
+      } else {
+        /*
+         * The production pages - 2 Dec 2026. Consumption and PM Forecast (PA)
+         * are anchored on one row per article per brand too, so keeping the
+         * group's FIRST row lost them whenever the anchor was a later row.
+         */
+        held.Sys_Consumption = add(held.Sys_Consumption, r.Sys_Consumption)
+        held.PM_Forecast_PA = add(held.PM_Forecast_PA, r.PM_Forecast_PA)
       }
+      // PM theoretical, anchored the same way, on every page that shows it.
+      held.PM_Theoretical = add(held.PM_Theoretical, r.PM_Theoretical)
+      // MC's theoretical, anchored on the consumption row (2 Dec 2026).
+      held.Sys_Potential_COS = add(held.Sys_Potential_COS, r.Sys_Potential_COS)
+      // The negative-consumption rule's set-asides (2 Dec 2026): forecast per
+      // row, consumption on the anchor, and why - carried through the fold.
+      held.Neg_Excl_Fc = add(held.Neg_Excl_Fc, r.Neg_Excl_Fc)
+      held.Neg_Excl_Cons = add(held.Neg_Excl_Cons, r.Neg_Excl_Cons)
+      if (r.Neg_Excl) held.Neg_Excl = mergeNegExcl(held.Neg_Excl, r.Neg_Excl)
       /*
        * The stock rule's answer, folded for readers who have no quantity.
        *
@@ -3820,7 +4332,8 @@ export function ComponentLevel({
    * sits on one row per article, so the other rows of an article count as
    * Not scored, exactly as the column beside it shows them blank.
    */
-  const consKey = noWarehouse ? 'Cons_Acc' : 'SA_Cons_Acc'
+  // Stock Article: Product mix Cons. Acc% since PM Forecast (store) was removed (2 Dec 2026).
+  const consKey = 'SA_Mix_Cons_Acc'
   const [consBand, setConsBand] = useState(null)
 
   /** The rows every chosen band admits, leaving out the one being counted. */
@@ -4301,6 +4814,35 @@ export function ComponentLevel({
    * the forecast reads as one.
    */
   const future = isFutureWindow(filters, options?.dateRange)
+
+  /*
+   * What the negative-consumption filter sets aside in this window (2 Dec
+   * 2026): the pairs, the branches that caught them and the quantities. Read
+   * from the server's stamps, so it is the same whichever way the filter is set.
+   */
+  const negSummary = useMemo(() => {
+    const pairs = new Map()
+    const branches = new Set()
+    let fc = 0
+    let cons = 0
+    for (const r of priced) {
+      if (!r.Neg_Excl) continue
+      fc += Number(r.Neg_Excl_Fc) || 0
+      cons += Number(r.Neg_Excl_Cons) || 0
+      const article = String(r['Item No.'] ?? '').trim()
+      for (const c of r.Neg_Excl.caught) {
+        branches.add(`${c.brand}|${c.code}`)
+        const k = `${c.brand}|${article}`
+        const held = pairs.get(k) ?? { brand: c.brand, article, name: r.Item, caught: new Map() }
+        held.caught.set(`${c.month}|${c.code}`, c)
+        pairs.set(k, held)
+      }
+    }
+    const list = [...pairs.values()]
+      .map((x) => ({ ...x, caught: [...x.caught.values()] }))
+      .sort((a, b) => a.brand.localeCompare(b.brand) || String(a.name).localeCompare(String(b.name)))
+    return { list, branches: branches.size, fc, cons }
+  }, [priced])
   const columns = useMemo(() => {
     let list = future
       ? ORDERED_COLUMNS.filter(
@@ -4376,7 +4918,22 @@ export function ComponentLevel({
       // consumption with Cons_Acc on the stop-at-PA basis.
       list = list.filter(
         (c) =>
-          c.key !== 'Sales_Day_Accuracy' && c.key !== 'SA_Cons_Acc' && c.key !== 'PM_Forecast_L1' && c.key !== 'PM_Forecast_L1_Adj'
+          c.key !== 'Sales_Day_Accuracy' &&
+          c.key !== 'SA_Cons_Acc' &&
+          c.key !== 'PM_Forecast_L1' &&
+          c.key !== 'PM_Forecast_L1_Adj' &&
+          /*
+           * SAME AS STOCK ARTICLE - 2 Dec 2026, on request. PM Forecast (PA)
+           * and its score, PM Theoretical, and the bounded-formula scores go;
+           * Forecast / Cons acc%, Adjusted acc% and MC Acc% (the SA_ keys)
+           * take their place.
+           */
+          c.key !== 'PM_Forecast_PA' &&
+          c.key !== 'Cons_Acc' &&
+          c.key !== 'PM_Theoretical' &&
+          c.key !== 'Mix_Cons_Acc' &&
+          c.key !== 'MC_Cons_Acc' &&
+          c.key !== 'Mix_Adj'
       )
 
       /*
@@ -4413,8 +4970,8 @@ export function ComponentLevel({
          * these belong in this map and not in COLUMNS - that page keeps
          * "Forecast qty" and "Actual qty".
          */
-        Component_Forecast_Qty: { label: 'PM Forecast' },
-        Component_Actual_Qty: { label: 'PM Actual' },
+        // "PM Forecast" / "PM Actual" until 2 Dec 2026; now named as on Stock
+        // Article (the COLUMNS defaults), on request.
         /*
          * `Site_Acc` names what it compares rather than calling itself an
          * accuracy: outbound against the product-mix forecast. Worth knowing the
@@ -4431,7 +4988,7 @@ export function ComponentLevel({
          * over `width` in `floorOf`, so the fixed value can stay for the page
          * that still uses the short name.
          */
-        Site_Acc: { label: 'Outbound/PM Forecast', group: 'fcst', autoWidth: true },
+        Site_Acc: { label: 'Outbound/Forecast', group: 'fcst', autoWidth: true },
         Site_Outbound_Qty: { label: 'Outbound', group: 'siteout' },
         Site_Forecast_Qty: { label: 'Forecast', group: 'siteout' },
         Site_Fc_Acc: { label: 'Acc%', group: 'siteout' },
@@ -4472,9 +5029,14 @@ export function ComponentLevel({
        * link further down the chain, each collapsible on its own. Last, because
        * it is the furthest downstream.
        */
-      const shopUse = take(['PM_Forecast_PA', 'Shop_Consumption', 'Cons_Acc'])
+      // PM Theoretical next to Consumption, and the Product mix score after
+      // the PA one - 2 Dec 2026, on request.
+      // As on Stock Article (2 Dec 2026): Consumption, Forecast / Cons acc%, Adjusted acc%.
+      const shopUse = take(['Shop_Consumption', 'SA_Mix_Cons_Acc', 'SA_Mix_Adj'])
+      // MC, its own band straight after consumption.
+      const mcRun = take(['MC_Theoretical', 'SA_MC_Cons_Acc'])
       const stockRun = list.filter((c) => c.group === 'whstock')
-      const moved = new Set([...mixRun, ...outbound, ...shopUse, ...stockRun].map((c) => c.key))
+      const moved = new Set([...mixRun, ...outbound, ...shopUse, ...mcRun, ...stockRun].map((c) => c.key))
 
       /*
        * The two bands go where Product mix already started, so the dimension
@@ -4486,7 +5048,8 @@ export function ComponentLevel({
       )
       const tail = (startsAt === -1 ? [] : list.slice(startsAt)).filter((c) => !moved.has(c.key))
 
-      list = [...head, ...mixRun, ...outbound, ...shopUse, ...tail, ...stockRun]
+      // Consumption right after Product mix, as on Stock Article - 2 Dec 2026, on request.
+      list = [...head, ...mixRun, ...shopUse, ...mcRun, ...outbound, ...tail, ...stockRun]
     } else {
       /*
        * Site outbound only where the warehouse half is hidden.
@@ -4542,6 +5105,21 @@ export function ComponentLevel({
            */
           c.key !== 'PM_Forecast_PA' &&
           c.key !== 'Cons_Acc' &&
+          // The production pages' own Product mix score; here it is SA_Mix_Cons_Acc.
+          c.key !== 'Mix_Cons_Acc' &&
+          // Likewise their MC theoretical score; here it is SA_MC_Cons_Acc.
+          c.key !== 'MC_Cons_Acc' &&
+          c.key !== 'Mix_Adj' &&
+          // PM Forecast adj. (usage) removed - 2 Dec 2026, on request.
+          c.key !== 'PM_Forecast_L1_Adj' &&
+          // PM Forecast (store) and its Consumption Acc% removed - 2 Dec 2026, on
+          // request: Forecast qty is the page's one forecast, scored against
+          // consumption by Product mix Cons. Acc%.
+          c.key !== 'PM_Forecast_L1' &&
+          c.key !== 'SA_Cons_Acc' &&
+          // PM Theoretical removed from Stock Article - 2 Dec 2026, on request:
+          // Actual qty carries the same figure here (it stays on the other pages).
+          c.key !== 'PM_Theoretical' &&
           /*
            * No Recipe group on Stock Article - 1 Dec 2026, on request. Off the
            * table and out of Build view; the rows fold to one per article
@@ -4557,17 +5135,24 @@ export function ComponentLevel({
        * on this page only, so the production pages keep their own order.
        */
       // With its Consumption Acc% straight after it, the band's two columns.
-      const consumption = ['PM_Forecast_L1', 'PM_Forecast_L1_Adj', 'Shop_Consumption', 'SA_Cons_Acc']
+      // PM Theoretical next to Consumption; the Product mix score last - 2 Dec 2026.
+      // ...then the MC theoretical band straight after it (2 Dec 2026).
+      const consumption = [
+        'Shop_Consumption',
+        'SA_Mix_Cons_Acc',
+        'SA_Mix_Adj',
+        'MC_Theoretical',
+        'SA_MC_Cons_Acc',
+      ]
         .map((k) => list.find((c) => c.key === k))
         .filter(Boolean)
       if (consumption.length) {
         const rest = list.filter((c) => !consumption.includes(c))
-        // The end of the FIRST run of Warehouse columns - the band on screen.
-        // A few 'wh' columns are not in COLUMN_ORDER and sort to the very end,
-        // so "the last 'wh' column" could be at the far right.
-        let at = rest.findIndex((c) => c.group === 'wh')
+        // Right after the PRODUCT MIX band (2 Dec 2026, on request; it was after
+        // Warehouse): the end of the first run of 'fcst' columns on screen.
+        let at = rest.findIndex((c) => c.group === 'fcst')
         if (at !== -1) {
-          while (rest[at + 1]?.group === 'wh') at++
+          while (rest[at + 1]?.group === 'fcst') at++
           list = [...rest.slice(0, at + 1), ...consumption, ...rest.slice(at + 1)]
         }
       }
@@ -4882,6 +5467,17 @@ export function ComponentLevel({
             * page there is no score to sort, so every choice returns the same
             * rows - and the two it offers name a column the reader cannot see.
             */}
+          {!future ? (
+            <label className="tgroup">
+              <span title="Product mix Cons. Acc% with or without the articles that had negative consumption in at least one branch. Only the Product mix score and its total change; every quantity on the page stays as it is.">
+                Negative consumption
+              </span>
+              <select value={negMode} onChange={(e) => setNegMode(e.target.value)}>
+                <option value="include">Include all articles</option>
+                <option value="exclude">Exclude articles with negative consumption</option>
+              </select>
+            </label>
+          ) : null}
           {!future && stockDetail && !noWarehouse ? (
             <label className="tgroup">
               <span title="WH ACC% of 100% can mean the forecast was right, or that the shops were already stocked. This separates the two.">
@@ -4937,6 +5533,45 @@ export function ComponentLevel({
           * everything. The search is a question about the data, not about one
           * particular load of it.
           */}
+        {excludeNeg && !future ? (
+          <details className="muted" style={{ padding: '6px 12px', fontSize: 12 }}>
+            <summary>
+              {negSummary.list.length
+                ? `Product mix Cons. Acc% excludes ${negSummary.list.length} brand + article pairs with negative consumption in ${negSummary.branches} branch${negSummary.branches === 1 ? '' : 'es'} - forecast ${fmtQty(negSummary.fc)} and consumption ${fmtQty(negSummary.cons)} set aside (every branch of the brand, that month). Quantities in the table are unchanged. Show list`
+                : 'No article on this page had negative consumption in any branch in this window, so nothing is excluded.'}
+            </summary>
+            {negSummary.list.length ? (
+              <table style={{ marginTop: 6, borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr>
+                    <th style={{ textAlign: 'left', paddingRight: 12 }}>Brand</th>
+                    <th style={{ textAlign: 'left', paddingRight: 12 }}>Article</th>
+                    <th style={{ textAlign: 'left', paddingRight: 12 }}>Description</th>
+                    <th style={{ textAlign: 'left', paddingRight: 12 }}>Month</th>
+                    <th style={{ textAlign: 'left', paddingRight: 12 }}>Branch (negative)</th>
+                    <th style={{ textAlign: 'right' }}>Qty</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {negSummary.list.flatMap((x) =>
+                    x.caught.map((c, i) => (
+                      <tr key={`${x.brand}|${x.article}|${c.month}|${c.code}`}>
+                        <td style={{ paddingRight: 12 }}>{i ? '' : x.brand}</td>
+                        <td style={{ paddingRight: 12 }}>{i ? '' : x.article}</td>
+                        <td style={{ paddingRight: 12 }}>{i ? '' : x.name}</td>
+                        <td style={{ paddingRight: 12 }}>{String(c.month).slice(0, 7)}</td>
+                        <td style={{ paddingRight: 12 }}>
+                          {c.name} ({c.code})
+                        </td>
+                        <td style={{ textAlign: 'right' }}>{fmtQty(c.qty)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            ) : null}
+          </details>
+        ) : null}
         {busy && !rows.length ? (
           <div style={{ padding: 16 }}>
             <ChartSkeleton height={420} />
@@ -5047,6 +5682,9 @@ export function ComponentLevel({
                * and therefore permanently on screen.
                */
               shopuse: { label: 'Shop consumption', help: HELP.shopuse },
+              // MC's own theoretical and its score against consumption - 2 Dec 2026.
+              // Stock Article's heading renamed "MC" - 2 Dec 2026, on request.
+              mctheo: { label: 'MC', help: HELP.mctheo },
               ...(noWarehouse ? {} : { wh: { label: 'Warehouse', help: HELP.wh } }),
               /*
                 * The two comparisons and their score, given a heading of their
@@ -5151,7 +5789,7 @@ export function ComponentLevel({
             onPick={(k) => setFcstBand(fcstBand === k ? null : k)}
           />
           <BandChart
-            label="CONSUMPTION ACC%"
+            label="FORECAST / CONS ACC%"
             bands={BANDS}
             counts={consBandCounts}
             active={consBand}

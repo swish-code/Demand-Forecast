@@ -128,10 +128,10 @@ const cateringFilter = () =>
  * placed (`paScope.js`) and the ones inside a PA's recipe left out. MM, the
  * largest brand, returns about 20,000 rows a month and answers in seconds.
  */
-const queryFor = (brand, from, to) => `EVALUATE
+const queryFor = (brand, from, to, withCatering = false) => `EVALUATE
 SUMMARIZECOLUMNS(
   'RECIPE TABLE'[Item No.],
-  'RECIPE TABLE'[Recipe Path],${chainFilter(brand)}${cateringFilter()}
+  'RECIPE TABLE'[Recipe Path],${chainFilter(brand)}${withCatering ? '' : cateringFilter()}
   TREATAS(CALENDAR(${daxDate(from)}, ${daxDate(to)}), DateTable[Date]),
   "qty", [Component_Actual_Qty]
 )`
@@ -192,14 +192,15 @@ export function wholeMonthsOf(from, to) {
  * kept that null for the full hour - one throttle at the wrong moment and the
  * brand silently showed unrestricted figures until the TTL ran out.
  */
-function readWindow(brand, from, to) {
-  if (salesFromSnowflake(brand.code)) return readWindowSnowflake(brand, from, to)
+function readWindow(brand, from, to, mode = {}) {
+  const { withCatering = false, allLevels = false } = mode
+  if (salesFromSnowflake(brand.code)) return readWindowSnowflake(brand, from, to, mode)
   return cached(
     // "stoppa-nocat": a figure cached before catering was left out must not be served.
-    `stoppa-nocat:${brand.code}:${from}:${to}`,
+    `${allLevels ? 'all' : 'stoppa'}-${withCatering ? 'cat' : 'nocat'}:${brand.code}:${from}:${to}`,
     async () => {
       const [rows, place] = await Promise.all([
-        executeQuery(queryFor(brand, from, to), brand.datasetId, {
+        executeQuery(queryFor(brand, from, to, withCatering), brand.datasetId, {
           bulk: true,
           workspace: brand.workspaceId || undefined,
         }),
@@ -208,7 +209,8 @@ function readWindow(brand, from, to) {
       if (rows.length >= NEAR_CAP) {
         throw new Error(`${rows.length} rows - at Power BI's row limit, so it may be cut short`)
       }
-      const held = fold(rows, place)
+      // Every level (Stock Article, 2 Dec 2026): no line is placed out.
+      const held = fold(rows, allLevels ? () => 'L1' : place)
       console.log(`  [level1] ${brand.code} ${from}..${to}: ${held.size} articles`)
       return held
     },
@@ -234,11 +236,11 @@ function readWindow(brand, from, to) {
  * No fallback to Power BI: a Snowflake failure throws, and the caller reports
  * the brand as unavailable.
  */
-function readWindowSnowflake(brand, from, to) {
+function readWindowSnowflake(brand, from, to, { withCatering = false, allLevels = false } = {}) {
   return cached(
-    `stoppa-sf-nocat:${brand.code}:${from}:${to}`,
+    `${allLevels ? 'all' : 'stoppa'}-sf-${withCatering ? 'cat' : 'nocat'}:${brand.code}:${from}:${to}`,
     async () => {
-      const held = await pmFromSnowflake(brand, from, to)
+      const held = await pmFromSnowflake(brand, from, to, { withCatering, allLevels })
       console.log(
         `  [level1-sf] ${brand.code} ${from}..${to}: ${held.size} articles; ` +
           `${Math.round(held.stats.unitsCosted)} of ${Math.round(held.stats.units)} units on a recipe PLU`
@@ -254,15 +256,15 @@ function readWindowSnowflake(brand, from, to) {
  * `stats` property for the log and the validation: units sold, units on a
  * PLU with counting recipe lines, and how many PLUs had none.
  */
-export async function pmFromSnowflake(brand, from, to) {
+export async function pmFromSnowflake(brand, from, to, { withCatering = false, allLevels = false } = {}) {
   const sales = await snowflakeSales(brand.code, from, to)
   const catering = new Set(CATERING_BRANCHES.map((b) => String(b).toUpperCase()))
   const byPlu = new Map()
   for (const s of sales.lines) {
-    if (catering.has(String(s.branch).toUpperCase())) continue
+    if (!withCatering && catering.has(String(s.branch).toUpperCase())) continue
     byPlu.set(s.plu, (byPlu.get(s.plu) ?? 0) + s.q)
   }
-  const lines = await level1LinesFor(brand, new Set(byPlu.keys()))
+  const lines = await level1LinesFor(brand, new Set(byPlu.keys()), { allLevels })
   const out = assemblePm(byPlu, lines)
   let units = sales.unmapped.q
   for (const q of byPlu.values()) units += q
@@ -316,12 +318,12 @@ export function assemblePm(byPlu, lines) {
  * The result carries `.dated` = { days, units, costed, noProduct } when any
  * day came from captured versions.
  */
-async function readDated(brand, from, to) {
-  const dated = await datedPm(brand, from, to).catch((err) => {
+async function readDated(brand, from, to, mode = {}) {
+  const dated = await datedPm(brand, from, to, { includeCatering: Boolean(mode.withCatering), allLevels: Boolean(mode.allLevels) }).catch((err) => {
     console.warn(`  [dated-pm] ${brand.code} ${from}..${to}: ${String(err.message).slice(0, 100)} - current method kept`)
     return null
   })
-  if (!dated?.map) return readWindow(brand, from, to)
+  if (!dated?.map) return readWindow(brand, from, to, mode)
   const proven = new Set(dated.days.map((d) => d.day))
   const runs = []
   let start = null
@@ -334,7 +336,7 @@ async function readDated(brand, from, to) {
     prev = d
   }
   if (start) runs.push([start, prev])
-  const parts = await Promise.all(runs.map(([f, t]) => readWindow(brand, f, t)))
+  const parts = await Promise.all(runs.map(([f, t]) => readWindow(brand, f, t, mode)))
   const out = new Map(dated.map)
   const info = new Map()
   for (const part of parts) {
@@ -347,9 +349,9 @@ async function readDated(brand, from, to) {
 }
 
 /** One calendar month, under the same key a one-month window would use. */
-const readMonth = (brand, month) => {
+const readMonth = (brand, month, mode = {}) => {
   const from = `${String(month).slice(0, 7)}-01`
-  return readDated(brand, from, lastOfMonth(from))
+  return readDated(brand, from, lastOfMonth(from), mode)
 }
 
 /**
@@ -368,13 +370,14 @@ const readMonth = (brand, month) => {
  * unfiltered figure on a failure would quietly restore the behaviour the
  * request removed, so callers refuse instead.
  */
-export async function level1ByArticle(brandCode, { from, to }) {
+export async function level1ByArticle(brandCode, { from, to, includeCatering = false, allLevels = false }) {
+  const mode = { withCatering: includeCatering, allLevels }
   const brand = brandOf(brandCode)
   if (!brand?.datasetId || !from || !to) return null
   try {
     const months = wholeMonthsOf(from, to)
-    if (!months) return await readDated(brand, from, to)
-    const parts = await Promise.all(months.map((m) => readMonth(brand, m)))
+    if (!months) return await readDated(brand, from, to, mode)
+    const parts = await Promise.all(months.map((m) => readMonth(brand, m, mode)))
     const out = new Map()
     const info = new Map()
     for (const part of parts) {

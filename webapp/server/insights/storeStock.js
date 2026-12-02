@@ -315,19 +315,78 @@ async function warehouseStockLive(from, to, anchor) {
    * explain a shipment that was decided before it existed.
    */
   const asked = [...new Set([anchor, ...dates, to].filter(Boolean))].sort()
+  const where = `FILTER(ALL(cc_daily_inventory[Location]), cc_daily_inventory[Location] IN {${literal(locations)}})`
 
-  const rows = await executeQuery(
-    `EVALUATE
+  /*
+   * THE TWO READINGS THE COLUMNS SHOW ARE TAKEN PER ARTICLE - 24 Nov 2026.
+   *
+   * The weekly scan above answers "was the warehouse ever dry in this window",
+   * and for that an exact-day sample is the right instrument. WH opening and WH
+   * closing are a different question - what the balance WAS on two particular
+   * days - and reading them off the same samples carried the same fault
+   * `warehouseStockNow` had: the feed stops writing a row for an article at a
+   * location once its balance reaches nil, so an article that has run out has no
+   * row on the day asked for and came back blank. On 24 Nov 2026 that was 645 of
+   * the 2,069 articles the warehouse has ever held.
+   *
+   * A balance persists until something changes it and any arrival writes a
+   * movement row, so each article's latest reading AT OR BEFORE each of the two
+   * days is the honest answer, and it is read here per article rather than
+   * sampled. One row per article, so the result is bounded by the article count
+   * rather than by the window's length.
+   *
+   * Both ends move together on purpose. The WH closing column shows the
+   * difference across the window in its tooltip - "it moved X" - and the
+   * Procurement page prints the pair side by side, so carrying one forward and
+   * sampling the other would make that difference a comparison between two
+   * different kinds of reading.
+   */
+  const lastOnOrBefore = (day) => `CALCULATE(
+        MAX(cc_daily_inventory[Movement Date]),
+        FILTER(ALL(cc_daily_inventory[Movement Date]), cc_daily_inventory[Movement Date] <= ${daxDate(day)}),
+        ${where}
+      )`
+  const balanceOn = (day) => `VAR D = ${lastOnOrBefore(day)}
+    RETURN
+      CALCULATE(
+        SUM(cc_daily_inventory[Closing Stock Qty]),
+        FILTER(ALL(cc_daily_inventory[Movement Date]), cc_daily_inventory[Movement Date] = D),
+        ${where}
+      )`
+
+  const [rows, ends] = await Promise.all([
+    executeQuery(
+      `EVALUATE
 SUMMARIZECOLUMNS(
   cc_daily_inventory[Article No.],
   cc_daily_inventory[Movement Date],
   FILTER(ALL(cc_daily_inventory[Movement Date]),
     cc_daily_inventory[Movement Date] IN {${asked.map(daxDate).join(',')}}),
-  FILTER(ALL(cc_daily_inventory[Location]), cc_daily_inventory[Location] IN {${literal(locations)}}),
+  ${where},
   "SOH", SUM(cc_daily_inventory[Closing Stock Qty]))`,
-    config.inventory.datasetId,
-    { bulk: true, workspace: config.inventory.workspaceId }
+      config.inventory.datasetId,
+      { bulk: true, workspace: config.inventory.workspaceId }
+    ),
+    executeQuery(
+      `EVALUATE
+VAR Arts =
+  CALCULATETABLE(
+    VALUES(cc_daily_inventory[Article No.]),
+    ALL(cc_daily_inventory[Movement Date]),
+    ${where}
   )
+RETURN
+ADDCOLUMNS(
+  Arts,
+  "OpenDay", ${lastOnOrBefore(anchor)},
+  "OpenSOH", ${balanceOn(anchor)},
+  "CloseDay", ${lastOnOrBefore(to)},
+  "CloseSOH", ${balanceOn(to)}
+)`,
+      config.inventory.datasetId,
+      { bulk: true, workspace: config.inventory.workspaceId }
+    ),
+  ])
 
   const held = new Map()
   for (const r of rows) {
@@ -338,7 +397,31 @@ SUMMARIZECOLUMNS(
     const m = held.get(article)
     m.set(date, (m.get(date) ?? 0) + (Number(r.SOH) || 0))
   }
-  return { readings: held, dates, opening: anchor, closing: to }
+
+  /*
+   * Reduced by `carryForward`, the same rule the planning column uses, so the
+   * two cannot drift: newest eligible day wins, nothing past the day asked for
+   * is eligible, and the recorded quantity is returned exactly. The rows are
+   * renamed into the shape it reads rather than the rule being written twice.
+   */
+  const endsAs = (day, qty) =>
+    carryForward(
+      (ends ?? []).map((r) => ({
+        'Article No.': r['Article No.'],
+        LastDay: r[day] ?? r[`[${day}]`],
+        SOH: r[qty] ?? r[`[${qty}]`],
+      })),
+      { asOf: day === 'OpenDay' ? anchor : to }
+    )
+
+  return {
+    readings: held,
+    dates,
+    opening: anchor,
+    closing: to,
+    openingRead: endsAs('OpenDay', 'OpenSOH'),
+    closingRead: endsAs('CloseDay', 'CloseSOH'),
+  }
 }
 
 /**
@@ -710,6 +793,8 @@ export function stockColumnsFor(article, forecast, held) {
     Shipment_Status: null,
     WH_Opening_SOH: null,
     WH_Closing_SOH: null,
+    WH_Opening_Read_On: null,
+    WH_Closing_Read_On: null,
   }
   if (!held || !article) return blank
 
@@ -861,17 +946,27 @@ export function stockColumnsFor(article, forecast, held) {
 function warehouseColumnsFor(article, held) {
   const wh = held.warehouse
   if (!wh) return {}
-  const readings = wh.readings.get(article)
   // Never seen in the warehouse at all: a blank, not a zero. The model having
   // no row for an article says nothing about whether stock is there.
-  if (!readings) return {}
+  if (!wh.readings.get(article) && !wh.closingRead?.soh?.has(article)) return {}
 
-  const at = (date) => {
-    const v = date ? readings.get(date) : undefined
-    return v === undefined ? null : v
+  /*
+   * Each end read per article, at or before its day - see the note in
+   * `warehouseStockLive`. An article that has run out has no row on the day
+   * asked for, because the feed stops reporting it at nil, so reading the exact
+   * day alone printed a dash where its last recorded balance was the answer.
+   *
+   * `has` rather than `??`, because zero is a reading and must not fall through
+   * to the blank. The day each figure was read travels with it: for most
+   * articles it is the day asked for, and for one that has emptied it is the day
+   * it emptied, which is the only honest caption for the number.
+   */
+  const endOf = (read) => {
+    if (!read?.soh?.has(article)) return [null, null]
+    return [read.soh.get(article), read.readOn?.get(article) ?? null]
   }
-  const opening = at(wh.opening)
-  const closing = at(wh.closing)
+  const [opening, openingOn] = endOf(wh.openingRead)
+  const [closing, closingOn] = endOf(wh.closingRead)
 
   /*
    * No demand, no cover - and none from a negative balance either.
@@ -892,7 +987,14 @@ function warehouseColumnsFor(article, held) {
    * the row - WH closing and WH forecast - so anyone who wants it can work it
    * out, and restoring the column is a few lines here and in the table.
    */
-  return { WH_Opening_SOH: opening, WH_Closing_SOH: closing }
+  return {
+    WH_Opening_SOH: opening,
+    WH_Closing_SOH: closing,
+    // Only when the reading is older than the day asked for, so a column shows a
+    // date exactly where the heading would otherwise be wrong about it.
+    WH_Opening_Read_On: openingOn && openingOn !== wh.opening ? openingOn : null,
+    WH_Closing_Read_On: closingOn && closingOn !== wh.closing ? closingOn : null,
+  }
 }
 
 /**

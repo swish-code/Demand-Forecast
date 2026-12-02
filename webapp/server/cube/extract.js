@@ -6,6 +6,7 @@ import { executeQuery } from '../powerbi/client.js'
 import { isTypeMismatch } from '../data/live.js'
 import * as dax from '../powerbi/dax.js'
 import { forgetConstants } from '../insights/whConstant.js'
+import { usesLocalMix, localComponentRows } from '../insights/localMix.js'
 
 /**
  * Filling the local copy of the forecast.
@@ -418,6 +419,14 @@ export async function pruneSalesVintages(keepDays = 62) {
  * `componentLevelFallbackQuery` in powerbi/dax.js.
  */
 async function fetchComponents(brand, window) {
+  /*
+   * BBT AND YELO: BUILT LOCALLY - 2 Dec 2026, on request. Power BI's product
+   * table is short for these two, so their Product Mix rows are built from the
+   * tills' units and the app's forecast (forecast sales only) through the same
+   * RECIPE TABLE join - see insights/localMix.js. No fallback to Power BI's
+   * rows: a failure throws, and the copy keeps what it holds for the window.
+   */
+  if (usesLocalMix(brand.code)) return localComponentRows(brand, window)
   const filters = brandFilters(brand, { dateFrom: window.from, dateTo: window.to })
   try {
     return await fetchComponentsViaMeasure(brand, filters)
@@ -432,27 +441,15 @@ async function fetchComponents(brand, window) {
   }
 }
 
+/*
+ * UNROUNDED - 2 Dec 2026, on request. Was the model's [Component_Forecast_Qty]
+ * measure, which sums the product forecast ROUNDED per product x branch x day.
+ * Now the recipe join with the forecast unrounded (`dax.componentLevelQuery`,
+ * see FORECAST_UNROUNDED in powerbi/dax.js) - the same figure otherwise. Days
+ * already copied are re-extracted once by `unroundedMixIfPending` (schedule.js).
+ */
 async function fetchComponentsViaMeasure(brand, filters) {
-  return executeQuery(
-    `EVALUATE
-FILTER(
-  ${dax.summarize({
-    groupBy: [
-      'Forecast_Product_Table[Date]',
-      "'RECIPE TABLE'[Recipe Group]",
-      "'RECIPE TABLE'[Item]",
-      "'RECIPE TABLE'[Item No.]",
-      "'RECIPE TABLE'[BU]",
-      "'RECIPE TABLE'[Node Type]",
-    ],
-    filters: dax.filterArgs(filters, { skip: ['products'] }),
-    measures: [dax.M.componentForecast, dax.M.componentActual],
-  })},
-  NOT ISBLANK([Component_Forecast_Qty]) && [Component_Forecast_Qty] <> 0
-)`,
-    brand.datasetId,
-    { bulk: true }
-  )
+  return executeQuery(dax.componentLevelQuery(filters, { date: true }), brand.datasetId, { bulk: true })
 }
 
 async function writeLocationDaily(brand, rows, scope) {
@@ -854,8 +851,11 @@ async function fillWide(brand, wide, sales = wide) {
      */
     ['actual sales', async () =>
       writeMasterActual(brand.code, await fetchMasterActual(brand, wide))],
-    ['components', async () =>
-      writeComponents(brand.code, await inSpans(wide, 90, (w) => fetchComponents(brand, w)), wide)],
+    ['components', async () => {
+      await writeComponents(brand.code, await inSpans(wide, 90, (w) => fetchComponents(brand, w)), wide)
+      // A locally built copy (BBT, Yelo) starts where it is complete - see trimLeadingGaps.
+      if (usesLocalMix(brand.code)) await trimLeadingGaps(brand.code)
+    }],
   ]) {
     try {
       await run()
@@ -890,6 +890,80 @@ export async function backfillWide(brand) {
   await fillWide(brand, window.wide, window.sales ?? window.wide)
   await noteCoverage(brand, window.wide.from, window.wide.to, null, window.wide, window.calendar)
   return { brand: brand.code, from: window.wide.from, to: window.wide.to }
+}
+
+/**
+ * A locally built recipe copy starts where it is COMPLETE - 2 Dec 2026.
+ *
+ * BBT's till history is patchy before 8 Feb 2026 (9 empty days in January, 1-7
+ * February), and Power BI's own copy for BBT began on 9 Feb. `canAnswerComponents`
+ * rightly refuses a copy with any empty day between its first and last, and
+ * that refusal sent EVERY BBT question to Power BI - so the local build was
+ * written and never read. The patchy leading days are dropped, so the copy
+ * begins at the first day from which every day is held; a window before it
+ * goes to Power BI, as it did before.
+ *
+ * Only a LEADING gap, within the copy's first 60 days. A gap later than that is
+ * not trimmed - deleting months to hide one empty day would be worse - and is
+ * logged so it can be looked at.
+ */
+export async function trimLeadingGaps(brandCode) {
+  const days = (await pg.all('SELECT DISTINCT date FROM cube_component_daily WHERE brand = ? ORDER BY date', [brandCode])).map(
+    (r) => String(r.date).slice(0, 10)
+  )
+  if (days.length < 2) return null
+  let start = days[0]
+  let lastGap = null
+  for (let i = 1; i < days.length; i++) {
+    if (addDays(days[i - 1], 1) !== days[i]) {
+      lastGap = days[i]
+      if (Date.parse(days[i]) - Date.parse(days[0]) <= 60 * DAY) start = days[i]
+    }
+  }
+  if (lastGap && lastGap !== start)
+    console.warn(`  [local-mix] ${brandCode}: recipe copy has an empty day before ${lastGap}, too late to trim - Power BI will answer for it`)
+  if (start === days[0]) return null
+  await pg.run('DELETE FROM cube_component_daily WHERE brand = ? AND date < ?', [brandCode, start])
+  console.log(`  [local-mix] ${brandCode}: recipe copy now starts ${start} (patchy days before it dropped)`)
+  return start
+}
+
+/**
+ * The recipe copy alone, over the brand's whole calendar - 2 Dec 2026, for the
+ * switch of BBT and Yelo to the locally built Product Mix (insights/localMix.js).
+ * A month a span, so each window's till history is a cached monthly read.
+ *
+ * RESUMABLE. Each span is written as soon as it is built and `onSpan` is told
+ * its last day, so a restart part-way (the dev server restarts on every file
+ * edit) carries on from `after` instead of starting again.
+ */
+export async function rebuildComponents(brand, { after = null, onSpan = null } = {}) {
+  const window = await windowFor(brand)
+  if (!window) return { brand: brand.code, skipped: 'no calendar' }
+  let rows = 0
+  for (let start = window.wide.from; start <= window.wide.to; start = addDays(start, 31)) {
+    const end = addDays(start, 30) > window.wide.to ? window.wide.to : addDays(start, 30)
+    if (after && end <= after) continue
+    const span = { from: start, to: end }
+    const built = await fetchComponents(brand, span)
+    await writeComponents(brand.code, built, span)
+    rows += built.length
+    await onSpan?.(end)
+    await sleep(GAP_MS)
+  }
+  await settleLocalCopy(brand, window)
+  return { brand: brand.code, rows, from: window.wide.from, to: window.wide.to }
+}
+
+/** After a local build: trim the patchy start, roll up, and re-measure coverage. */
+export async function settleLocalCopy(brand, window = null) {
+  const w = window ?? (await windowFor(brand))
+  if (!w) return null
+  const start = await trimLeadingGaps(brand.code)
+  await rebuildMonthly(brand.code)
+  forgetRecipeArticles()
+  await noteCoverage(brand, w.wide.from, w.wide.to, null, w.wide, w.calendar)
+  return start
 }
 
 /** The last few days for one brand, every branch in a single query. */

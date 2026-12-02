@@ -44,6 +44,7 @@ import { mcSelect, mcOracleConfigured } from './oracle.js'
 import { mcPotentialCos, mcPotentialCosSettled } from './potentialCos.js'
 import { canonArticle, UNMAPPED_BRAND } from '../powerbi/consumption.js'
 import { kstMap, kstKey } from '../insights/theoreticalDrivers.js'
+import { paBreakdown, explodeMap } from './paBreakdown.js'
 
 const MONTHS_BACK = 9
 const TTL = 3600
@@ -236,7 +237,7 @@ const sumOrNull = (a, b) => (a === null || b === null ? null : a + b)
  * Same contract as `oracleConsumptionByArticle`, from MC. `consumption` is null
  * for an article whose window includes a month MC has not counted.
  */
-export async function mcConsumptionByArticle({ from, to, brands = null, includeUnmapped = false, noTheoreticalFrom = [] } = {}) {
+export async function mcConsumptionByArticle({ from, to, brands = null, includeUnmapped = false, noTheoreticalFrom = [], fullBreakdown = false } = {}) {
   if (!mcOracleConfigured() || !from || !to) return null
   const firstMonth = monthStart(from)
   const lastMonth = monthStart(to)
@@ -314,9 +315,27 @@ export async function mcConsumptionByArticle({ from, to, brands = null, includeU
   if (uncounted.length) {
     for (const map of [byKey, byArticle, byBranch]) for (const h of map.values()) h.consumption = null
   }
+  /*
+   * THE COMPLETE BREAKDOWN - 2 Dec 2026, Stock Article only (`fullBreakdown`).
+   * Every PA's direct theoretical and consumption carried down to what it is
+   * made of (`paBreakdown.js`), beside - never replacing - what MC books. A
+   * failed breakdown read throws: a half-broken-down answer would read as
+   * complete.
+   */
+  let breakdown = null
+  if (fullBreakdown) {
+    const { perUnit, names: compNames } = await paBreakdown()
+    const opts = { uncounted: uncounted.length > 0 }
+    for (const map of [byKey, byArticle, byBranch]) explodeMap(map, perUnit, opts)
+    for (const [a, n] of compNames) if (!names.has(a)) names.set(a, n)
+    const pas = new Set()
+    for (const k of byArticle.keys()) if (perUnit.has(k)) pas.add(k)
+    breakdown = { pasExploded: pas.size, pasWithRecipe: perUnit.size }
+  }
   const ambiguous = new Set()
   for (const [a, v] of nameVariants) if (v.size > 1) ambiguous.add(a)
   return {
+    breakdown,
     byKey,
     byArticle,
     names,

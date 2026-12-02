@@ -28,6 +28,7 @@ import { config } from '../config.js'
 import { cached } from '../cache.js'
 import { mcSelect } from '../mc/oracle.js'
 import { CATERING_BRANCHES, canonArticle } from '../powerbi/consumption.js'
+import { paBreakdown } from '../mc/paBreakdown.js'
 import { kstMap, kstKey } from './theoreticalDrivers.js'
 import { salesFromSnowflake, snowflakeSalesDaily, canonPlu } from '../snowflake/foodicsSales.js'
 import { versionStore, inForce, stateKnownAt, uncertainIn, unloggedWindows, postingTime, kuwaitNow } from '../mc/recipeVersions.js'
@@ -93,11 +94,14 @@ export function brandScope(store, brandKsts) {
  *   kstsOf     branch -> [kst_id]          the outlet's MC cost centres
  *
  * Returns Map(article -> qty) with `.stats` { units, costed, noProduct, days }.
+ * With `withBranch`, also `.byBranch` Map(branch -> Map(article -> qty)) - the
+ * same lines kept per outlet, for PM Forecast (store) by branch (2 Dec 2026).
  * A PLU with no MC product at the outlet falls back to the brand's other
  * outlets, as MC's till does for a product defined elsewhere.
  */
-export function costDays({ sales, days, versions, kstsOf, brandKsts }) {
+export function costDays({ sales, days, versions, kstsOf, brandKsts, withBranch = false }) {
   const out = new Map()
+  const byBranch = withBranch ? new Map() : null
   const stats = { units: 0, costed: 0, noProduct: 0, days: days.size }
   const atTime = new Map() // posting time -> { byPluKst, byPlu, recipes }
   const indexAt = (t) => {
@@ -142,10 +146,32 @@ export function costDays({ sales, days, versions, kstsOf, brandKsts }) {
         : new Map()
     stats.costed += s.q
     for (const [a, x] of lines) out.set(a, (out.get(a) ?? 0) + x * s.q)
+    if (byBranch) {
+      const b = String(s.branch).toUpperCase()
+      const inner = byBranch.get(b) ?? new Map()
+      for (const [a, x] of lines) inner.set(a, (inner.get(a) ?? 0) + x * s.q)
+      byBranch.set(b, inner)
+    }
   }
   for (const [a, v] of out) if (!v) out.delete(a)
   out.stats = stats
+  if (byBranch) out.byBranch = byBranch
   return out
+}
+
+/**
+ * Pure: add to `article -> qty` what each PA in it is made of, every level, from
+ * the PA's own quantity only (never from an added figure - no double count).
+ */
+export function expandPa(map, perUnit) {
+  const add = new Map()
+  for (const [a, q] of map) {
+    const parts = perUnit.get(a)
+    if (!parts) continue
+    for (const [c, x] of parts) add.set(c, (add.get(c) ?? 0) + q * x)
+  }
+  for (const [c, q] of add) map.set(c, (map.get(c) ?? 0) + q)
+  return map
 }
 
 /* ------------------------------------------------------------- reads --- */
@@ -217,7 +243,7 @@ function salesDaily(brand, from, to) {
  * captured yet. `{ map, days }`: `map` is article -> qty over the proven days
  * (with `.stats`), `days` the list of { day, t } it covers.
  */
-export async function datedPm(brand, from, to) {
+export async function datedPm(brand, from, to, { salesFor = null, withBranch = false, includeCatering = false, allLevels = false } = {}) {
   const store = await versionStore()
   if (!store || !store.recipes.length) return null
   const ksts = await outletKsts()
@@ -243,10 +269,23 @@ export async function datedPm(brand, from, to) {
   if (!days.length) return { map: null, days }
   const first = days[0].day
   const last = days[days.length - 1].day
-  const all = await salesDaily(brand, first, last)
+  // `salesFor` - 2 Dec 2026: the PM FORECAST (`pmForecast.js`) costs its
+  // forecast units here, the same rows shape, so both use one recipe rule.
+  const all = salesFor ? await salesFor(first, last) : await salesDaily(brand, first, last)
   const dayMap = new Map(days.map((d) => [d.day, d.t]))
-  const sales = all.filter((s) => dayMap.has(s.day) && !CATERING.has(String(s.branch).toUpperCase()))
-  const map = costDays({ sales, days: dayMap, versions: store, kstsOf: (b) => outlets.get(String(b).toUpperCase()) ?? [], brandKsts })
+  // `includeCatering` (2 Dec 2026): Stock Article counts catering, as its consumption does.
+  const sales = all.filter((s) => dayMap.has(s.day) && (includeCatering || !CATERING.has(String(s.branch).toUpperCase())))
+  const map = costDays({ sales, days: dayMap, versions: store, kstsOf: (b) => outlets.get(String(b).toUpperCase()) ?? [], brandKsts, withBranch })
+  /*
+   * EVERY LEVEL - 2 Dec 2026 (Stock Article). MC's posted recipe ends at the PA;
+   * each PA is carried down through MC's own production recipe for it
+   * (`mc/paBreakdown.js`), the PA itself kept, as Product mix keeps PA nodes.
+   */
+  if (allLevels) {
+    const { perUnit } = await paBreakdown()
+    expandPa(map, perUnit)
+    for (const inner of map.byBranch?.values() ?? []) expandPa(inner, perUnit)
+  }
   console.log(
     `  [dated-pm] ${brand.code} ${first}..${last}: ${days.length} days from captured MC recipes, ` +
       `${Math.round(map.stats.costed)} of ${Math.round(map.stats.units)} units costed`

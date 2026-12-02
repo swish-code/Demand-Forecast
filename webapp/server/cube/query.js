@@ -708,6 +708,17 @@ const COMPONENT_FILTERS = new Set([
   // narrow the query itself.
   'supply',
   /*
+   * The page locks and the Transaction type slicer - 2 Dec 2026. Both are
+   * applied by routes/api.js to the ASSEMBLED rows (`responsibility` by the
+   * department rule, `transferTypes` by the issue direction); neither reaches
+   * the component query, which never had a column for either. Left out, they
+   * made the gate refuse every Stock Article request - all nine brands went
+   * to Power BI live on every load, and BBT/Yelo's locally built Product Mix
+   * (insights/localMix.js) was never read.
+   */
+  'responsibility',
+  'transferTypes',
+  /*
    * The same treatment, for the same reason.
    *
    * `withRecipeKind` and `withStatus` in routes/api.js filter the assembled
@@ -766,6 +777,20 @@ const COMPONENT_FILTERS = new Set([
    * nothing, which is exactly how `channels` failed on 3 Nov 2026.
    */
   'varianceFlags',
+  /*
+   * And the New Article slicer, for the same reason a sixth time - 25 Nov 2026.
+   *
+   * `withArticleStatus` in routes/api.js stamps New / Returning from the
+   * first-seen ledger and filters the assembled rows, so it narrows nothing
+   * here. Left out of this set, selecting New or Returning sent every brand to
+   * a live component query that has no column for it - which is precisely how
+   * `channels` failed on 3 Nov 2026 and how `categories` failed before it.
+   *
+   * An oversight when the slicer was added on 22 Nov, not a decision: the
+   * post-hoc stamp was written the same day and this set was not updated with
+   * it.
+   */
+  'newArticle',
   'brand',
   'brands',
   'dateFrom',

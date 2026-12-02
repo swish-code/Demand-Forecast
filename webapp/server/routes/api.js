@@ -1,7 +1,6 @@
 import { Router } from 'express'
 import { data } from '../data/index.js'
 import { DATA_DIR } from '../db/driver.js'
-import { remembered, clearResponses } from '../responseCache.js'
 import { pg } from '../db/accounts.js'
 import { buildContext, explain, trustNote } from '../insights/context.js'
 import {
@@ -14,6 +13,7 @@ import {
 } from '../data/merge.js'
 import { cached, clearCache, ttlForWindow } from '../cache.js'
 import { tag } from '../perf.js'
+import { remembered, clearResponses } from '../responseCache.js'
 import { refreshRecentAll, cubeState } from '../cube/schedule.js'
 import { config, missingSettings, missingWarehouse, missingMcOracle } from '../config.js'
 import { allowedPages, seesStockDetail, seesRecipeDetail } from '../departments.js'
@@ -71,10 +71,10 @@ import { narrowToBrands } from '../insights/brandScope.js'
  * See `insights/recipeLevel.js` for why it cannot come from the local copy.
  */
 import { level1ByArticle, level1ByArticleMonth, level1ForecastByArticle } from '../insights/recipeLevel.js'
-import { pmByArticle } from '../insights/powerbiMethod.js'
+import { pmByArticle, toFoodics } from '../insights/powerbiMethod.js'
 import { rawL1ForecastByArticle } from '../insights/rawL1Forecast.js'
-import { yearForecastStatus } from '../insights/yearForecast.js'
-import { yearStoreConfigured, yearStoreMissing } from '../insights/yearForecastStore.js'
+import { pmForecastByArticle } from '../insights/pmForecast.js'
+import { negativeConsumptionFlags, stampNegativeForecast, stampNegativeConsumption } from '../insights/negativeConsumption.js'
 import { snowflakeSalesDaily } from '../snowflake/foodicsSales.js'
 
 /**
@@ -118,8 +118,10 @@ import {
   DIRECTIONS,
   counterpartiesFor,
   departmentsForRow,
+  legFor,
   pathsForDepartment,
   purchasesByArticle,
+  receiptsByArticle,
   rowBelongs,
   transferTypeFor,
   transfersByArticle,
@@ -281,7 +283,7 @@ async function withOracleConsumption(
   rows,
   filters,
   brands,
-  { brandSplit = false, fullTable = false, includeUnmapped = false } = {}
+  { brandSplit = false, fullTable = false, includeUnmapped = false, branchGrain = false, fullBreakdown = false } = {}
 ) {
   /*
    * The brands come from the request's own parts, not from `filters`.
@@ -355,6 +357,8 @@ async function withOracleConsumption(
        * route and must keep every branch on both sides.
        */
       noTheoreticalFrom: fullTable ? CATERING_BRANCHES : [],
+      // Stock Article: every PA carried down to its ingredients (mc/paBreakdown.js).
+      fullBreakdown,
     }).catch((err) => {
       console.warn(`  [consumption] unavailable: ${String(err.message).slice(0, 90)}`)
       return null
@@ -945,6 +949,7 @@ async function withOracleConsumption(
       MC_Live_Theoretical: fullTable ? liveWindow(k) : undefined,
       MC_Live_Info: liveInfo ?? undefined,
       Sys_Consumption: actual,
+      ...directDerived(found),
       Consumption_Variance: variance,
       // Divided by the theoretical, which is the side being checked against.
       // No denominator is no percentage, never a zero.
@@ -1021,7 +1026,8 @@ async function withOracleConsumption(
    * Article and Procurement, and those are recipe views - appending articles
    * with no recipe line to them would be a different page.
    */
-  const complete = fullTable ? labelled.concat(missingRows(labelled)) : labelled
+  const branchView = !fullTable && (branchGrain || filters?.locations?.length)
+  const complete = fullTable ? labelled.concat(missingRows(labelled)) : branchView ? byBranchConsumption(labelled) : labelled
 
   /*
    * BBT AND YELO ARTICLES ONLY THE SNOWFLAKE SALES REACH - 25 Nov 2026.
@@ -1149,6 +1155,157 @@ async function withOracleConsumption(
   if (!wanted?.length) return complete
   const want = new Set(wanted.map((v) => String(v).trim()))
   return complete.filter((r) => r.Variance_Flag && want.has(r.Variance_Flag))
+
+  /**
+   * CONSUMPTION BY BRANCH - 2 Dec 2026, on request ("show branch wise
+   * consumption as well"). Stock Article, Production and Procurement only.
+   *
+   * MC counts every outlet, so its consumption and theoretical are known per
+   * branch (`held.byBranch`, article|BRAND|MC code). The MC code is put into
+   * the page's own outlet code (`toFoodics`, e.g. MC VIB -> YRD) and:
+   *
+   *   Location filter   the brand figures are replaced by the picked branches' sum
+   *   Location column   one figure per article per branch, on that branch's first
+   *                     row; a branch MC counted that has no row gets one, copied
+   *                     from the article's descriptive columns
+   *
+   * Rows merged across brands (no CHAINID) take every brand's branch of that code,
+   * the way the Product mix rows beside them are merged.
+   */
+  /**
+   * Direct (as MC books it at the store) and derived (carried down from a PA
+   * through its MC recipe) - present only when the full breakdown was asked for.
+   */
+  function directDerived(h) {
+    if (!h || h.directPotential === undefined) return {}
+    return {
+      Sys_Consumption_Direct: h.directConsumption ?? null,
+      Sys_Consumption_Derived: h.derivedConsumption ?? null,
+      Sys_Potential_Direct: h.directPotential ?? null,
+      Sys_Potential_Derived: h.derivedPotential ?? null,
+    }
+  }
+
+  function byBranchConsumption(rowsIn) {
+    const pickedRaw = filters?.locations?.length ? filters.locations.map((l) => String(l)) : null
+    const pickedOf = new Map()
+    const isPicked = (brand, loc) => {
+      if (!pickedRaw) return true
+      let s = pickedOf.get(brand)
+      if (!s) pickedOf.set(brand, (s = new Set(pickedRaw.map((l) => toFoodics(brand, l)))))
+      return s.has(loc)
+    }
+    const per = new Map() // `article|brand|loc` and `article||loc` -> { c, p }
+    const add = (k, v) => {
+      const h = per.get(k) ?? { c: null, p: 0 }
+      if (v.consumption !== null && v.consumption !== undefined) h.c = (h.c ?? 0) + Number(v.consumption)
+      h.p += Number(v.potential) || 0
+      if (v.directPotential !== undefined) {
+        h.split = true
+        if (v.directConsumption !== null && v.directConsumption !== undefined) h.dc = (h.dc ?? 0) + Number(v.directConsumption)
+        if (v.derivedConsumption !== null && v.derivedConsumption !== undefined) h.xc = (h.xc ?? 0) + Number(v.derivedConsumption)
+        h.dp = (h.dp ?? 0) + (Number(v.directPotential) || 0)
+        h.xp = (h.xp ?? 0) + (Number(v.derivedPotential) || 0)
+      }
+      per.set(k, h)
+    }
+    for (const [bk, v] of held.byBranch ?? []) {
+      const parts = bk.split('|')
+      if (parts.length < 3) continue
+      const code = parts.pop()
+      const brand = parts.pop()
+      const article = canonArticle(parts.join('|'))
+      const loc = toFoodics(brand, code)
+      if (!article || !isPicked(brand, loc)) continue
+      add(`${article}|${brand}|${loc}`, v)
+      add(`${article}||${loc}`, v)
+    }
+    const fieldsOf = (h, r, k) => {
+      const actual = h?.c ?? null
+      const theirs = h ? h.p : null
+      return {
+        Sys_Potential_COS: theirs,
+        Sys_Consumption: actual,
+        ...(h?.split
+          ? {
+              Sys_Consumption_Direct: actual === null ? null : h.dc ?? 0,
+              Sys_Consumption_Derived: actual === null ? null : h.xc ?? 0,
+              Sys_Potential_Direct: h.dp ?? 0,
+              Sys_Potential_Derived: h.xp ?? 0,
+            }
+          : {}),
+        Consumption_Variance: actual === null || theirs === null ? null : actual - theirs,
+        Consumption_Variance_Pct: variancePct(actual, theirs),
+        Variance_Flag: varianceFlag(actual, theirs),
+        ...mcFields(theirs, actual, r, k),
+      }
+    }
+    const brandOfRow = (r) => String(r.CHAINID ?? '').trim().toUpperCase()
+
+    if (!branchGrain) {
+      // Location filter only: the stamped (anchor) rows take the picked branches' sum.
+      const sums = new Map()
+      for (const [k, h] of per) {
+        const cut = k.lastIndexOf('|')
+        const owner = k.slice(0, cut) // article|brand or article|
+        const s = sums.get(owner) ?? { c: null, p: 0 }
+        if (h.c !== null) s.c = (s.c ?? 0) + h.c
+        s.p += h.p
+        if (h.split) {
+          s.split = true
+          if (h.dc !== undefined) s.dc = (s.dc ?? 0) + h.dc
+          if (h.xc !== undefined) s.xc = (s.xc ?? 0) + h.xc
+          s.dp = (s.dp ?? 0) + (h.dp ?? 0)
+          s.xp = (s.xp ?? 0) + (h.xp ?? 0)
+        }
+        sums.set(owner, s)
+      }
+      return rowsIn.map((r) => {
+        if (r.Sys_Consumption === undefined && r.Sys_Potential_COS === undefined) return r
+        const article = canonArticle(r['Item No.'])
+        const h = sums.get(`${article}|${brandOfRow(r)}`)
+        return { ...r, ...fieldsOf(h ?? { c: null, p: 0 }, r, keyOf(r)) }
+      })
+    }
+
+    // Location column: one figure per article per branch.
+    const blank = {
+      Sys_Potential_COS: null,
+      Sys_Consumption: null,
+      Consumption_Variance: null,
+      Consumption_Variance_Pct: null,
+      Variance_Flag: null,
+    }
+    const template = new Map()
+    const placed = new Set()
+    const out = rowsIn.map((r) => {
+      const article = canonArticle(r['Item No.'])
+      if (!article) return r
+      const b = brandOfRow(r)
+      if (!template.has(`${article}|${b}`)) template.set(`${article}|${b}`, r)
+      const raw = String(r.LocationID ?? '').trim()
+      if (!raw) return { ...r, ...blank }
+      const loc = b ? toFoodics(b, raw) : raw.toUpperCase()
+      const k = `${article}|${b}|${loc}`
+      const h = per.get(k)
+      if (!h || placed.has(k)) return { ...r, ...blank }
+      placed.add(k)
+      return { ...r, ...fieldsOf(h, r, keyOf(r)) }
+    })
+    const brandRows = rowsIn.some((r) => brandOfRow(r))
+    for (const [k, h] of per) {
+      if (placed.has(k) || (h.c === null && !h.p)) continue
+      const [article, b, loc] = k.split('|')
+      if (brandRows ? !b : b) continue
+      // Merged rows key on `article||loc`; brand rows on `article|brand|loc` - append in the shape the page has.
+      const t = template.get(`${article}|${b}`)
+      if (!t) continue
+      const row = {}
+      for (const c of DESCRIPTIVE) if (c in t) row[c] = t[c]
+      out.push({ ...row, LocationID: loc, ...fieldsOf(h, row, keyOf(row)) })
+    }
+    return out
+  }
 
   /**
    * One row per Oracle article-brand pair that no recipe row carried.
@@ -2222,6 +2379,8 @@ function merged(results) {
       'Consumed_Qty',
       'Live_Outbound_MTD',
       'WH_Constant_Forecast_Qty',
+      // The negative-consumption rule's forecast, per brand (2 Dec 2026).
+      'Neg_Excl_Fc',
     ],
     /*
      * The demand side needs the same protection, added 13 Sep 2026.
@@ -2248,6 +2407,7 @@ function merged(results) {
       'WH_Constant_Forecast_Qty',
       'Component_Forecast_Qty',
       'Component_Actual_Qty',
+      'Neg_Excl_Fc',
     ],
     sort: (a, b) => Number(b.Component_Forecast_Qty) - Number(a.Component_Forecast_Qty),
   })
@@ -3336,62 +3496,28 @@ async function withPaScopeForecast(rows, brand, filters, grain = {}) {
    * theoretical figure, which is a legitimate and differently-labelled number.
    */
   /*
-   * FIRST CHOICE: Power BI's own methodology, reproduced - 30 Nov 2026.
-   *
-   * `insights/powerbiMethod.js` is a transcription of
-   * `Incidence_Table[Incidence Rate % Final]`, `AOV_Table` and
-   * `Forecast_Product_Table`, run over every PLU the tills recorded rather
-   * than the subset the semantic model carries. It replaces the
-   * moving-average module that used to sit here, which was a different method
-   * and had no business producing a figure labelled PM Forecast.
-   *
-   * It needs `ALL_ORDERS_FINAL_V2`, which the application's Snowflake read
-   * role cannot reach yet. Until that grant exists this throws and the Power
-   * BI forecast below is used - still a forecast, never actual sales.
+   * The units are Power BI's own methodology, reproduced over every PLU the
+   * tills recorded (`insights/powerbiMethod.js`, 30 Nov 2026). The read of
+   * `snowflakeSalesDaily` happens inside `pmForecastByArticle`'s async
+   * producer, so its synchronous throw for a brand outside `SNOWFLAKE_SALES`
+   * becomes a rejection and is caught there (the 30 Nov crash cannot return).
    */
   /*
-   * `Promise.resolve().then(...)`, not a bare call: `snowflakeSalesDaily` is
-   * NOT async and THROWS SYNCHRONOUSLY for a brand that is not in
-   * `SNOWFLAKE_SALES` - the five that do not read their sales from Snowflake.
-   * A `.catch()` on the result never sees that, because the throw happens
-   * before a promise exists, so it escaped the whole per-brand fan-out and
-   * failed the Production page outright with
-   * "CHP does not read its sales from Snowflake". Reported 30 Nov 2026.
+   * ON THE PM THEORETICAL RULE - 2 Dec 2026, on request: "PM Forecast (PA)
+   * should follow PM theoretical in Variance Analysis, with forecast sales
+   * instead of actual". `pmForecastByArticle` costs the forecast units exactly
+   * as `level1ByArticle` costs actual sales - captured MC recipes on proven
+   * days, the recipe file stopped at PA on the rest, catering out - and, like
+   * PM theoretical, never falls back to Power BI's own figures: the second
+   * choice that used to sit here ([Component_Forecast_Qty]) carried Power BI's
+   * PLU coverage, a fifth to a third of BBT's till sales.
    */
-  const daily = await Promise.resolve()
-    .then(() => snowflakeSalesDaily(brand.code, forecastHistoryFrom(filters), filters?.dateTo ?? null))
-    .catch(() => null)
-  const forecast = daily
-    ? await pmByArticle(brand.code, {
-        from: filters?.dateFrom ?? null,
-        to: filters?.dateTo ?? null,
-        daily,
-        // FORECAST sales for every day - 2 Dec 2026, on request. Until then a
-        // past day was sized from its own actual sales and a future day was
-        // skipped, so this "forecast" for a finished month knew its volume.
-        salesLevel: 'forecast',
-      }).catch((err) => {
-        console.warn(`  [pm-pa-method] ${brand.code}: ${String(err.message).slice(0, 110)}`)
-        return null
-      })
-    : null
-
-  /*
-   * Second choice, and still a FORECAST: Power BI's own
-   * [Component_Forecast_Qty] under the same stop-at-PA rule. It serves the
-   * five brands whose sales this app cannot read from Snowflake, so every
-   * brand now reports a quantity of the right kind instead of five reporting
-   * actual sales or nothing at all.
-   */
-  const viaPowerBi = forecast?.size
-    ? null
-    : await level1ForecastByArticle(brand.code, {
-        from: filters?.dateFrom ?? null,
-        to: filters?.dateTo ?? null,
-      })
-
-  const byArticle = forecast?.size ? forecast : viaPowerBi
-  const basis = forecast?.size ? 'forecast' : viaPowerBi?.size ? 'forecast-powerbi' : 'none'
+  const forecast = await pmForecastByArticle(brand.code, {
+    from: filters?.dateFrom ?? null,
+    to: filters?.dateTo ?? null,
+  })
+  const byArticle = forecast?.size ? forecast : null
+  const basis = byArticle ? 'forecast' : 'none'
 
   if (!byArticle?.size) {
     console.warn(
@@ -3415,12 +3541,48 @@ async function withPaScopeForecast(rows, brand, filters, grain = {}) {
 }
 
 /**
+ * PM THEORETICAL beside consumption, on Stock Article and the production pages -
+ * 2 Dec 2026, on request. The very figure Variance Analysis (PM Historical
+ * Reconciliation) shows - `level1ByArticle`: actual till sales x the recipe,
+ * stopped at PA, catering out, captured MC recipes on proven days - so the
+ * forecast, the theoretical and the consumption can be read as one chain:
+ * forecast vs theoretical is the forecast's own error, theoretical vs
+ * consumption is the store's variance.
+ *
+ * One row per article per brand, like the forecast and consumption beside it;
+ * blank on a branch or day split, which is finer than consumption is known.
+ * A failed read leaves the column blank - never another brand's or Power BI's
+ * figure - exactly as Variance Analysis treats it.
+ */
+async function withPmTheoretical(rows, brand, filters, grain = {}, { includeCatering = false, allLevels = false } = {}) {
+  // A branch filter too (2 Dec 2026): PM theoretical is a brand figure, and beside
+  // one branch's forecast and consumption it would read as that branch's.
+  if (grain.location || grain.date || filters?.locations?.length) return rows.map((r) => ({ ...r, PM_Theoretical: null }))
+  const byArticle = await level1ByArticle(brand.code, {
+    from: filters?.dateFrom ?? null,
+    to: filters?.dateTo ?? null,
+    // Stock Article (2 Dec 2026): catering counted, as its consumption is - and
+    // every recipe level, through PA articles, as its consumption now is.
+    includeCatering,
+    allLevels,
+  }).catch(() => null)
+  if (!byArticle?.size) return rows.map((r) => ({ ...r, PM_Theoretical: null }))
+  const claimed = new Set()
+  return rows.map((r) => {
+    const article = canonArticle(r['Item No.'])
+    if (!article || claimed.has(article) || !byArticle.has(article)) return { ...r, PM_Theoretical: null }
+    claimed.add(article)
+    return { ...r, PM_Theoretical: byArticle.get(article) }
+  })
+}
+
+/**
  * Stock Article's RAW Level-1 PM forecast, stamped once per article per brand
  * as `PM_Forecast_L1` - 1 Dec 2026. Brand level only, like the consumption it
  * is compared with, so a branch or day split leaves it blank.
  */
 async function withRawL1Forecast(rows, brand, filters, grain = {}, { wait = false } = {}) {
-  if (grain.location || grain.date) return rows.map((r) => ({ ...r, PM_Forecast_L1: null }))
+  if (grain.date) return rows.map((r) => ({ ...r, PM_Forecast_L1: null }))
   /*
    * Not allowed to hold the page. A cold build reads Snowflake and MC and
    * takes 40-130s a brand (measured 1 Dec 2026), so after 20s the rows go out
@@ -3441,6 +3603,17 @@ async function withRawL1Forecast(rows, brand, filters, grain = {}, { wait = fals
   if (byArticle === PENDING) return rows.map((r) => ({ ...r, PM_Forecast_L1: null, PM_Forecast_L1_Pending: true }))
   if (!byArticle?.size) return rows.map((r) => ({ ...r, PM_Forecast_L1: null }))
   /*
+   * THE LOCATION FILTER - 2 Dec 2026 (reported: one branch picked, Product mix
+   * showed that branch and PM Forecast (store) still showed the whole brand).
+   * Only the picked branches' forecasts count, summed per article.
+   */
+  const picked = filters?.locations?.length ? new Set(filters.locations.map((l) => toFoodics(brand.code, l))) : null
+  const branches = picked
+    ? new Map([...(byArticle.byBranch ?? [])].filter(([, b]) => picked.has(toFoodics(brand.code, b.loc))))
+    : byArticle.byBranch
+  if (grain.location) return stampRawL1ByBranch(rows, brand, branches)
+  if (picked) return stampRawL1Picked(rows, branches)
+  /*
    * PM_Forecast_L1 is the forecast from forecast sales and recipes ALONE
    * (2 Dec 2026). The usage adjustment rides beside it - its factor and the
    * adjusted figure - and is null where it could not be measured, so it can
@@ -3460,6 +3633,83 @@ async function withRawL1Forecast(rows, brand, filters, grain = {}, { wait = fals
       PM_Usage_Factor: u?.factor ?? null,
     }
   })
+}
+
+/**
+ * PM Forecast (store) BY BRANCH - 2 Dec 2026, on request.
+ *
+ * One figure per article per branch, on that article's first row at that
+ * branch (matched on the forecast's own outlet code, `toFoodics`). A branch
+ * the forecast covers but the Product mix has no row for - and BBT and YELO,
+ * whose Product mix carries no branch at all - gets a row of its own, copied
+ * from the article's descriptive columns with every quantity left empty, so a
+ * branch's forecast is never lost for want of a row to sit on. An article the
+ * page has no row for anywhere is left out, as at brand level.
+ */
+/** The picked branches summed per article, stamped once per article like the brand figure. */
+function stampRawL1Picked(rows, branches) {
+  const none = { PM_Forecast_L1: null, PM_Forecast_L1_Adj: null, PM_Usage_Factor: null }
+  const sum = new Map() // article -> { qty, adj, allAdj }
+  for (const [, { forecast, usage }] of branches ?? []) {
+    for (const [a, q] of forecast) {
+      const h = sum.get(a) ?? { qty: 0, adj: 0, allAdj: true }
+      h.qty += q
+      const adj = usage?.get(a)?.adjusted
+      if (adj === null || adj === undefined) h.allAdj = false
+      else h.adj += adj
+      sum.set(a, h)
+    }
+  }
+  const claimed = new Set()
+  return rows.map((r) => {
+    const article = canonArticle(r['Item No.'])
+    const h = article ? sum.get(article) : undefined
+    if (!h || claimed.has(article)) return { ...r, ...none }
+    claimed.add(article)
+    // Adjusted only where every picked branch has a factor, so it never mixes adjusted and raw.
+    const adj = h.allAdj ? h.adj : null
+    return { ...r, PM_Forecast_L1: h.qty, PM_Forecast_L1_Adj: adj, PM_Usage_Factor: adj === null || !h.qty ? null : adj / h.qty }
+  })
+}
+
+const DESCRIPTIVE = ['CHAINID', 'Source', 'Recipe Group', 'Item', 'Node Type', 'Category', 'BU', 'Item No.', 'WH_Rounded', 'Pack_Size', 'Pack_Unit']
+function stampRawL1ByBranch(rows, brand, byBranch) {
+  const none = { PM_Forecast_L1: null, PM_Forecast_L1_Adj: null, PM_Usage_Factor: null }
+  if (!byBranch?.size) return rows.map((r) => ({ ...r, ...none }))
+  const locKey = (v) => toFoodics(brand.code, v)
+  const want = new Map() // `article|loc` -> { qty, usage }
+  for (const [, { loc, forecast, usage }] of byBranch) {
+    const l = locKey(loc)
+    for (const [a, q] of forecast) want.set(`${a}|${l}`, { qty: q, usage: usage?.get(a) })
+  }
+  const template = new Map()
+  const placed = new Set()
+  const out = rows.map((r) => {
+    const article = canonArticle(r['Item No.'])
+    if (article && !template.has(article)) template.set(article, r)
+    const loc = String(r.LocationID ?? '').trim()
+    const k = `${article}|${loc ? locKey(loc) : ''}`
+    const w = article && loc ? want.get(k) : undefined
+    if (!w || placed.has(k)) return { ...r, ...none }
+    placed.add(k)
+    return { ...r, PM_Forecast_L1: w.qty, PM_Forecast_L1_Adj: w.usage?.adjusted ?? null, PM_Usage_Factor: w.usage?.factor ?? null }
+  })
+  for (const [k, w] of want) {
+    if (placed.has(k)) continue
+    const cut = k.lastIndexOf('|')
+    const t = template.get(k.slice(0, cut))
+    if (!t) continue
+    const row = {}
+    for (const c of DESCRIPTIVE) if (c in t) row[c] = t[c]
+    out.push({
+      ...row,
+      LocationID: k.slice(cut + 1),
+      PM_Forecast_L1: w.qty,
+      PM_Forecast_L1_Adj: w.usage?.adjusted ?? null,
+      PM_Usage_Factor: w.usage?.factor ?? null,
+    })
+  }
+  return out
 }
 
 /**
@@ -3754,10 +4004,7 @@ async function withResponsibility(rows, filters, user) {
      * Inbound. Failing it leaves the column reading as it did before 28 Nov,
      * which is a smaller wrong answer than an unfiltered or empty page.
      */
-    // `receiptsByArticle` is only in the uncommitted inbound-direction work; the
-    // committed responsibility.js does not export it. No receipts is the case the
-    // comment above allows for. (1 Dec 2026 hotfix)
-    null,
+    receiptsByArticle().catch(() => null),
   ])
   /*
    * ANY missing lookup is a degraded classification, not just all three.
@@ -3849,12 +4096,12 @@ async function withResponsibility(rows, filters, user) {
    * a few steps earlier in this pipeline - so this joins it rather than asking
    * Power BI a second time.
    */
-  /*
-   * Hotfix 1 Dec 2026: `legFor` ships with the uncommitted inbound-direction work
-   * and the committed responsibility.js does not export it. No legs is the
-   * "could not tell" case below, so rows go through on the unfiltered path.
-   */
-  const legs = null
+  const legs = oneSide
+    ? await channelsForWindow(filters?.dateFrom ?? null, filters?.dateTo ?? null).catch((err) => {
+        console.warn(`  [direction] legs unavailable: ${String(err.message).slice(0, 90)}`)
+        return null
+      })
+    : null
 
   const out = []
   for (const r of rows) {
@@ -5166,6 +5413,7 @@ export async function componentLevel(req, res) {
   if (pageDenied(req, res, COMPONENT_PAGES)) return
   const g = guardMany(req, res)
   if (!g) return
+  // Recorded for the replay warmer by its wrapper (responseCache.js).
   const grain = grainOf(req)
   const omit = omitsOf(req)
   /*
@@ -5323,6 +5571,27 @@ export async function componentLevel(req, res) {
   // Once, for every brand, before the fan-out — not once per brand inside it.
   const mtdAll = grain.date ? null : await liveOutboundToDate(g.parts)
 
+  /*
+   * NEGATIVE-CONSUMPTION EXCLUSION, read-only - 2 Dec 2026, on request. Which
+   * brand + article + month pairs have negative consumption in at least one
+   * branch, so the page can offer Product mix Cons. Acc% without them. Only on
+   * the pages that show that score (Stock Article, the production pages) and
+   * never on a day or branch split, where the score is blank anyway. Nothing
+   * changes on the rows unless the reader switches the page's filter; see
+   * insights/negativeConsumption.js.
+   */
+  const negFlags =
+    (sourcesAsked?.length || wantRawL1) && !grain.date && !grain.location
+      ? await negativeConsumptionFlags({
+          from: g.parts[0]?.f?.dateFrom ?? null,
+          to: g.parts[0]?.f?.dateTo ?? null,
+          brands: g.parts.map((p) => p.brand.code),
+        }).catch((err) => {
+          console.warn(`  [negative-consumption] unavailable: ${String(err.message).slice(0, 90)}`)
+          return null
+        })
+      : null
+
   const results = await g.fanOut(async ({ ds, f, brand }) => {
     const rows = await data.componentLevel(f, ds, grain)
 
@@ -5452,15 +5721,37 @@ export async function componentLevel(req, res) {
      * Power BI read behind it. The read is cached per brand per month and is
      * shared with Variance Analysis, which already asks the same question.
      */
-    const withPaScope0 = sourcesAsked?.length
-      ? await withPaScopeForecast(withOutbound, brand, f, grain)
-      : withOutbound
+    /*
+     * Not built since 2 Dec 2026: the production pages now show what Stock
+     * Article shows (Forecast qty against the complete consumption), on
+     * request, so PM Forecast (PA) has no column. `withPaScopeForecast` kept.
+     */
+    const withPaScope0 = withOutbound
     /*
      * Stock Article's RAW Level-1 PM forecast - 1 Dec 2026. Only when the page
      * asks (`rawL1`), so Production, Procurement and the integration route do
      * not pay for it. See insights/rawL1Forecast.js.
      */
-    const withPaScope = wantRawL1 ? await withRawL1Forecast(withPaScope0, brand, f, grain, { wait: Boolean(req.replay) }) : withPaScope0
+    /*
+     * PM Forecast (store) is no longer built for Stock Article - 2 Dec 2026,
+     * on request: the page keeps one forecast, Forecast qty (measured Aug-Oct
+     * 2026 against store consumption: 74.6% vs 74.2% on the seven Power BI
+     * brands, identical on BBT and YP). `withRawL1Forecast` is kept, unused.
+     * `wantRawL1` still marks a Stock Article request for the rules below.
+     */
+    const withPaScope1 = withPaScope0
+    // PM theoretical beside consumption - 2 Dec 2026. Only on the pages that
+    // show it (Stock Article, the production pages), not Procurement.
+    // Not for Stock Article since 2 Dec 2026 (column removed on request; Actual
+    // qty carries the same figure there) - the production pages keep it.
+    // Not built for the production pages either since 2 Dec 2026 (column removed there too).
+    const withPaScope2 = withPaScope1
+    // The forecast the negative-consumption rule sets aside, per brand (2 Dec 2026).
+    const withPaScope = negFlags
+      ? await stampNegativeForecast(withPaScope2, brand.code, negFlags, (span) =>
+          data.componentLevel({ ...f, dateFrom: span.from, dateTo: span.to }, ds, grain)
+        )
+      : withPaScope2
 
     /*
      * Only stamped when the table is actually split by brand: carrying it
@@ -5634,7 +5925,7 @@ export async function componentLevel(req, res) {
           seesStockDetail(req.user)
         )),
         window
-      ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped }), window),
+      ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window),
     })
 
   // Components are shared recipes, so the same item in two brands is genuinely
@@ -5674,7 +5965,7 @@ export async function componentLevel(req, res) {
         seesStockDetail(req.user)
       )),
       window
-    ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped }), window),
+    ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window),
   })
 }
 

@@ -112,7 +112,7 @@ const daxDate = (iso) => {
 }
 
 /**
- * article -> the cost centres a SUPPLIER delivered it to, in the window.
+ * article -> [{ cc, qty, channel }] - every supplier receipt in the window.
  *
  * One read of `fact_grn_line`, aggregated in the model to article x receiving
  * location - about 3,000 rows over six months, measured 18 Nov 2026. It is the
@@ -123,24 +123,21 @@ const daxDate = (iso) => {
  * Cached on the window, so it is fetched once per process per month rather than
  * per request - the same treatment `productionSourceByArticle` gets.
  *
- * IT THROWS ON FAILURE RATHER THAN ANSWERING EMPTY - fixed 21 Nov 2026.
+ * SPLIT OUT OF `purchasesByArticle` ON 28 NOV 2026, unchanged in what it reads.
  *
- * The read used to catch its own error and return null, which this function
- * then turned into an empty Map. That is a successfully resolved answer as far
- * as `cached` is concerned, so the emptiness was STORED for the whole window:
- * one throttled minute and every article a site buys direct - TOMATO FRESH,
- * DILL LEAVES FRESH and the rest - silently stopped being that site's business
- * and moved to Others, for a month, with nothing on screen to say so.
- *
- * Throwing keeps the cache empty and lets the caller tell "nobody buys direct"
- * from "we could not ask", which is the distinction the whole guard rests on.
+ * Two callers now want this one read and they want different slices of it:
+ * `purchasesByArticle` keeps the deliveries that bypass the warehouse, which is
+ * what decides page membership, and `receiptsByArticle` keeps the warehouse's
+ * own deliveries as well, which is what the direction column needs. Asking
+ * Power BI twice for the same six months to answer both would be the easy
+ * mistake - so the read is cached once and each caller filters it.
  */
-export async function purchasesByArticle({ now = new Date() } = {}) {
+async function grnByArticle({ now = new Date() } = {}) {
   const w = config.warehouse
   if (!w?.datasetId || !w?.workspaceId) return new Map()
   const { from, to } = window6(now)
 
-  return cached(`responsibility:purchases:${from}:${to}`, async () => {
+  return cached(`responsibility:grn:${from}:${to}`, async () => {
     const mapping = await warehouseToCostCentre().catch(() => null)
     const rows = await executeQuery(
       `EVALUATE
@@ -172,18 +169,110 @@ SUMMARIZECOLUMNS(
       // Transaction Type column surfaces it as Needs Review instead.
       if (!cc) continue
       /*
-       * The SAME test the Transaction Type column applies, so the two can never
-       * disagree about what a Purchase is. It excludes deliveries into the
-       * warehouse itself, which are ordinary purchasing rather than a direct
-       * supply, and negative lines, which are returns.
+       * Classified HERE, by the SAME test the Transaction Type column applies,
+       * so no caller can disagree with that column about what a receipt is.
+       * The two slices below are taken off this one verdict.
        */
-      if (classifyInbound({ costCentre: cc, qty: Number(val(r, 'LastQty')) || 0 }) !== CHANNEL.DIRECT)
-        continue
-      if (!out.has(article)) out.set(article, new Set())
-      out.get(article).add(pathLabel(cc))
+      const qty = Number(val(r, 'LastQty')) || 0
+      if (!out.has(article)) out.set(article, [])
+      out.get(article).push({ cc, qty, channel: classifyInbound({ costCentre: cc, qty }) })
     }
 
+    console.log(`  [responsibility] GRN ${from}..${to}: ${out.size} articles`)
+    return out
+  })
+}
+
+/**
+ * article -> the cost centres a SUPPLIER delivered it to, in the window.
+ *
+ * The warehouse's own deliveries are EXCLUDED, which is what makes this the
+ * membership test: `classifyInbound` calls a delivery into the warehouse
+ * ordinary purchasing rather than a direct supply, and only the deliveries that
+ * bypass the warehouse say a department buys for itself.
+ *
+ * Unchanged in meaning since 18 Nov 2026; it now takes its rows from
+ * `grnByArticle` instead of reading Power BI itself. It still throws rather
+ * than answering empty - see the note that follows, which is the whole reason
+ * the read is not allowed to swallow its own error.
+ *
+ * IT THROWS ON FAILURE RATHER THAN ANSWERING EMPTY - fixed 21 Nov 2026.
+ *
+ * The read used to catch its own error and return null, which this function
+ * then turned into an empty Map. That is a successfully resolved answer as far
+ * as `cached` is concerned, so the emptiness was STORED for the whole window:
+ * one throttled minute and every article a site buys direct - TOMATO FRESH,
+ * DILL LEAVES FRESH and the rest - silently stopped being that site's business
+ * and moved to Others, for a month, with nothing on screen to say so.
+ *
+ * Throwing keeps the cache empty and lets the caller tell "nobody buys direct"
+ * from "we could not ask", which is the distinction the whole guard rests on.
+ */
+export async function purchasesByArticle({ now = new Date() } = {}) {
+  const { from, to } = window6(now)
+  const grn = await grnByArticle({ now })
+
+  return cached(`responsibility:purchases:${from}:${to}`, async () => {
+    const out = new Map()
+    for (const [article, receipts] of grn) {
+      for (const { cc, channel } of receipts) {
+        if (channel !== CHANNEL.DIRECT) continue
+        if (!out.has(article)) out.set(article, new Set())
+        out.get(article).add(pathLabel(cc))
+      }
+    }
     console.log(`  [responsibility] purchases ${from}..${to}: ${out.size} articles`)
+    return out
+  })
+}
+
+/**
+ * article -> the cost centres a supplier delivered it INTO, warehouse included.
+ *
+ * Added 28 Nov 2026, for the Inbound side of the direction column.
+ *
+ * WHY THIS IS NOT `purchasesByArticle`. That function answers "does this
+ * department buy for itself", and it deliberately drops the warehouse's own
+ * deliveries because buying into the warehouse is what the warehouse does and
+ * says nothing about who is responsible. The direction column asks a different
+ * question - "did stock arrive at this page's site" - and for Stock Article a
+ * supplier delivery is the commonest way it ever does.
+ *
+ * WHY IT IS NOT `transfersByArticle` EITHER. That reads `fact_outbound_line`,
+ * where both ends are cost centres. A supplier is not a cost centre and has no
+ * row there; the goods enter the business through `fact_grn_line`. The
+ * direction column read only the transfer table, which is exactly why
+ * `Supplier → Warehouse` never counted as Inbound.
+ *
+ * KEPT OUT OF `departmentsForRow` ON PURPOSE. This changes what a direction
+ * cell says; it must not change which rows are on a page. A supplier delivery
+ * into the warehouse is not new evidence of responsibility - `whSupplied`
+ * already decides that - and routing it through membership would quietly move
+ * articles between pages under cover of a column change.
+ *
+ * Returns, zero lines and unresolvable cost centres are all excluded, by the
+ * verdict `grnByArticle` already recorded. The sign is re-tested rather than
+ * inferred from the verdict.
+ */
+export async function receiptsByArticle({ now = new Date() } = {}) {
+  const { from, to } = window6(now)
+  const grn = await grnByArticle({ now })
+
+  return cached(`responsibility:receipts:${from}:${to}`, async () => {
+    const out = new Map()
+    for (const [article, receipts] of grn) {
+      for (const { cc, qty, channel } of receipts) {
+        if (!(qty > 0)) continue
+        // A Purchase, or the warehouse receipt that is left deliberately
+        // unnamed in the Transaction Type column. Nothing else: `REVIEW` means
+        // the cost centre could not be resolved, and a null that is not the
+        // warehouse means the cost centre is excluded.
+        if (channel !== CHANNEL.DIRECT && !(channel === null && isWarehouse(cc))) continue
+        if (!out.has(article)) out.set(article, new Set())
+        out.get(article).add(cc)
+      }
+    }
+    console.log(`  [responsibility] receipts ${from}..${to}: ${out.size} articles`)
     return out
   })
 }
@@ -277,6 +366,22 @@ const movedInto = (moves, dept) => (moves ?? []).some((m) => isFacility(m.to, de
 const movedOutOf = (moves, dept) => (moves ?? []).some((m) => isFacility(m.from, dept))
 
 /**
+ * Did a SUPPLIER deliver straight into this department's facility?
+ *
+ * The second way stock arrives, and until 28 Nov 2026 the direction column
+ * could not see it at all - see `receiptsByArticle` for why the transfer table
+ * has no row for a supplier. There is no outbound counterpart: goods leaving
+ * for a supplier are recorded as a negative GRN line, which `grnByArticle`
+ * classifies as a return and this never sees.
+ */
+const deliveredInto = (receipts, article, dept) => {
+  const got = receipts?.get(norm(article))
+  if (!got?.size) return false
+  for (const cc of got) if (isFacility(cc, dept)) return true
+  return false
+}
+
+/**
  * Who this facility received from, or sent to.
  *
  * `direction` is 'in' or 'out'. Returns the OTHER end of each movement the
@@ -286,12 +391,19 @@ const movedOutOf = (moves, dept) => (moves ?? []).some((m) => isFacility(m.from,
  * Spelled with `pathLabel`, so the warehouse reads "Central Warehouse" here
  * exactly as it does in the Path column rather than "MAIN WAREHOUSE".
  */
-export function counterpartiesFor(article, dept, transfers, direction) {
+export function counterpartiesFor(article, dept, transfers, direction, receipts = null) {
   if (!dept || dept === DEPARTMENT.OTHERS) return []
-  const moves = transfers?.get(norm(article))
-  if (!moves?.length) return []
   const out = new Map()
-  for (const m of moves) {
+  /*
+   * The supplier is a counterparty like any other, and on Stock Article it is
+   * usually the only inbound one. Named "Supplier" rather than by company,
+   * because `fact_grn_line` is aggregated to article x receiving location here
+   * and the vendor is not in the result - the Path column has said "Supplier"
+   * in the same situation since 21 Oct, so the two agree.
+   */
+  if (direction === 'in' && deliveredInto(receipts, article, dept)) out.set('SUPPLIER', 'Supplier')
+  const moves = transfers?.get(norm(article))
+  for (const m of moves ?? []) {
     const mine = direction === 'in' ? m.to : m.from
     const theirs = direction === 'in' ? m.from : m.to
     if (!isFacility(mine, dept) || !theirs) continue
@@ -312,16 +424,67 @@ export function counterpartiesFor(article, dept, transfers, direction) {
  *
  * `Others` has no facility, so it has no direction either.
  */
-export function transferTypeFor(article, dept, transfers) {
+export function transferTypeFor(article, dept, transfers, receipts = null) {
   if (!dept || dept === DEPARTMENT.OTHERS) return null
   const moves = transfers?.get(norm(article))
-  if (!moves?.length) return null
+  /*
+   * A SUPPLIER DELIVERY IS INBOUND - 28 Nov 2026, on request.
+   *
+   * The stated rule for Stock Article is "inbound when the warehouse is the
+   * destination, example Supplier → Warehouse", and that example was the one
+   * case the column could not see: it read the transfer table alone, where a
+   * supplier has no row. An article the warehouse buys and issues read
+   * Outbound, which is a true half of a sentence.
+   */
+  const bought = deliveredInto(receipts, article, dept)
+  if (!moves?.length && !bought) return null
   const out = movedOutOf(moves, dept)
-  const into = movedInto(moves, dept)
+  const into = movedInto(moves, dept) || bought
   if (out && into) return `${DIRECTION.IN} + ${DIRECTION.OUT}`
   if (into) return DIRECTION.IN
   if (out) return DIRECTION.OUT
   return null
+}
+
+/**
+ * The latest movement on ONE side of this department's facility.
+ *
+ * ADDED 28 NOV 2026, on request: "when inbound filtered, show all articles
+ * transferred inbound... show only inbound path and inbound transaction type."
+ *
+ * Until today an Inbound selection kept the row and left every cell alone, so
+ * an article the warehouse buys in and issues out read `Inbound + Outbound`,
+ * `Central Warehouse → SS` and `Issue to Store` - three cells about the
+ * OUTBOUND half, on a row the reader had asked to see the inbound half of.
+ *
+ * `legs` are `channelsForWindow`'s, so this answers over the READER'S date
+ * range rather than the fixed six months the rest of this file uses. That is
+ * deliberate and it is the point: a reader asking "what came in" is asking
+ * about the dates on screen. Page MEMBERSHIP is untouched by it - that still
+ * rests on the six months, so narrowing a direction never moves an article
+ * between pages.
+ *
+ * Returns null where the facility had no movement on that side, which is how
+ * the caller knows to drop the row.
+ */
+export function legFor(legs, dept, direction) {
+  if (!dept || dept === DEPARTMENT.OTHERS) return null
+  const end = direction === DIRECTION.IN ? 'to' : 'from'
+  let best = null
+  for (const l of legs ?? []) {
+    if (!isFacility(l?.[end], dept)) continue
+    /*
+     * A Swish -> Swish movement is recorded once per end, and only the end
+     * that IS this facility carries the channel this side should show:
+     * `Central Warehouse → CKU/CPU` is Internal TRF OUT at the warehouse and
+     * Internal TRF IN at the kitchen, from the one movement.
+     */
+    if (l.at && !isFacility(l.at, dept)) continue
+    const newer =
+      !best || l.date > best.date || (l.date === best.date && (l.stamp ?? '') > (best.stamp ?? ''))
+    if (newer) best = l
+  }
+  return best
 }
 
 /**

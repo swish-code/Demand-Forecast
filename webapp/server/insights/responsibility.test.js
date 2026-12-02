@@ -1,7 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { DEPARTMENT, departmentsForRow, pathsForDepartment, rowBelongs } from './responsibility.js'
+import {
+  DEPARTMENT,
+  counterpartiesFor,
+  departmentsForRow,
+  legFor,
+  pathsForDepartment,
+  rowBelongs,
+  transferTypeFor,
+} from './responsibility.js'
 import { SOURCE } from './productionSource.js'
 
 /*
@@ -254,10 +262,224 @@ test('a failed purchase read is never cached as "nobody buys direct"', () => {
    * Others for a month.
    */
   const src = strip(readFileSync(new URL('./responsibility.js', import.meta.url), 'utf8'))
-  const body = src.slice(src.indexOf('export async function purchasesByArticle'))
+  // The read moved into `grnByArticle` on 28 Nov 2026 so `receiptsByArticle`
+  // could take a different slice of the same rows. The rule follows the read.
+  const body = src.slice(src.indexOf('async function grnByArticle'))
   assert.ok(
     !/purchases unavailable/.test(body),
     'the read must throw rather than resolve to an empty map'
+  )
+  assert.ok(
+    /async function grnByArticle/.test(src) &&
+      src.split('executeQuery(').length - 1 === 2,
+    'one GRN read and one transfer read - the two slices must not ask twice'
+  )
+})
+
+/* ------------------------------------- the direction column, 28 Nov 2026 - */
+
+/*
+ * The stated rule, per page: inbound when the page's own site is the
+ * DESTINATION, outbound when it is the SOURCE. The one example that did not
+ * work was Stock Article's own - `Supplier → Warehouse` - because the column
+ * read the transfer table alone and a supplier has no row there.
+ */
+
+const movesOf = (...pairs) => new Map([['A1', pairs]])
+const gotOf = (...ccs) => new Map([['A1', new Set(ccs)]])
+
+test('a supplier delivery into the warehouse reads Inbound on Stock Article', () => {
+  assert.equal(
+    transferTypeFor('A1', DEPARTMENT.WAREHOUSE, new Map(), gotOf('MAIN WAREHOUSE')),
+    'Inbound'
+  )
+  // Both spellings are the same place, which `isWarehouse` already knows.
+  assert.equal(
+    transferTypeFor('A1', DEPARTMENT.WAREHOUSE, new Map(), gotOf('Central Warehouse')),
+    'Inbound'
+  )
+})
+
+test('an article the warehouse buys AND issues reads both, not Outbound alone', () => {
+  /*
+   * THE REPORTED SHAPE. Before today the receipt was invisible, so the
+   * commonest article on the page - bought in, issued out - read Outbound: a
+   * true half of a sentence.
+   */
+  const moves = movesOf({ from: 'Central Warehouse', to: 'BBT' })
+  assert.equal(transferTypeFor('A1', DEPARTMENT.WAREHOUSE, moves), 'Outbound')
+  assert.equal(
+    transferTypeFor('A1', DEPARTMENT.WAREHOUSE, moves, gotOf('MAIN WAREHOUSE')),
+    'Inbound + Outbound'
+  )
+})
+
+test('a delivery into one site is not inbound at another', () => {
+  const got = gotOf('CKU/CPU')
+  assert.equal(transferTypeFor('A1', DEPARTMENT.CK, new Map(), got), 'Inbound')
+  assert.equal(transferTypeFor('A1', DEPARTMENT.BAKERY, new Map(), got), null)
+  assert.equal(transferTypeFor('A1', DEPARTMENT.WAREHOUSE, new Map(), got), null)
+})
+
+test('the transfer directions are unchanged where no supplier is involved', () => {
+  // The three pages' rules 2 and 3, which were already right and must stay so.
+  const into = movesOf({ from: 'Central Warehouse', to: 'CKU/CPU' })
+  const outOf = movesOf({ from: 'SWISH BAKERY', to: 'BBT' })
+  assert.equal(transferTypeFor('A1', DEPARTMENT.CK, into, null), 'Inbound')
+  assert.equal(transferTypeFor('A1', DEPARTMENT.BAKERY, outOf, new Map()), 'Outbound')
+  assert.equal(transferTypeFor('A1', DEPARTMENT.CK, outOf), null)
+})
+
+test('Others has no facility, so it never has a direction', () => {
+  assert.equal(
+    transferTypeFor('A1', DEPARTMENT.OTHERS, movesOf({ from: 'X', to: 'Y' }), gotOf('MAIN WAREHOUSE')),
+    null
+  )
+})
+
+test('an unknown receipt map leaves the column exactly as it was', () => {
+  // `receiptsByArticle` failing must degrade the cell, not empty the page.
+  const moves = movesOf({ from: 'Central Warehouse', to: 'BBT' })
+  assert.equal(transferTypeFor('A1', DEPARTMENT.WAREHOUSE, moves, null), 'Outbound')
+  assert.equal(transferTypeFor('A2', DEPARTMENT.WAREHOUSE, moves, null), null)
+})
+
+test('the supplier is named in Inbound From, and only on the inbound side', () => {
+  const moves = movesOf({ from: 'Central Warehouse', to: 'BBT' })
+  const got = gotOf('MAIN WAREHOUSE')
+  assert.deepEqual(counterpartiesFor('A1', DEPARTMENT.WAREHOUSE, moves, 'in', got), ['Supplier'])
+  assert.deepEqual(counterpartiesFor('A1', DEPARTMENT.WAREHOUSE, moves, 'out', got), ['BBT'])
+})
+
+test('an article with a receipt and no transfer at all still names the supplier', () => {
+  // It used to return [] before looking, because it bailed on the empty
+  // transfer list - which is precisely the row this change exists for.
+  assert.deepEqual(
+    counterpartiesFor('A1', DEPARTMENT.WAREHOUSE, new Map(), 'in', gotOf('Central Warehouse')),
+    ['Supplier']
+  )
+})
+
+/* ------------------- one direction selected shows one side, 28 Nov 2026 - */
+
+/*
+ * The reported row: Transfer Type "Inbound + Outbound", Inbound From
+ * "Supplier", Outbound To "SS", Transaction Type "Issue to Store", Path
+ * "Central Warehouse → SS" - with Inbound selected. Three of those five cells
+ * are about the outbound half the reader had just filtered away.
+ */
+
+const RECEIPT = {
+  date: '2026-11-03',
+  stamp: '2026-11-03T08:00:00',
+  from: 'Supplier',
+  to: 'MAIN WAREHOUSE',
+  at: null,
+  channel: null,
+  path: 'Supplier → Central Warehouse',
+}
+const ISSUE = {
+  date: '2026-11-20',
+  stamp: '2026-11-20T09:00:00',
+  from: 'Central Warehouse',
+  to: 'SS',
+  // Null on every one-ended pairing - see the Swish -> Swish test below.
+  at: null,
+  channel: 'Issue to Store',
+  path: 'Central Warehouse → SS',
+}
+
+test('Inbound picks the delivery in, even though the issue out is later', () => {
+  const got = legFor([RECEIPT, ISSUE], DEPARTMENT.WAREHOUSE, 'Inbound')
+  assert.equal(got?.path, 'Supplier → Central Warehouse')
+  // Blank by the 31 Oct 2026 choice, and the cell must show that rather than
+  // borrowing the outbound movement's words.
+  assert.equal(got?.channel, null)
+})
+
+test('Outbound picks the issue out, even though it is not the only movement', () => {
+  const got = legFor([RECEIPT, ISSUE], DEPARTMENT.WAREHOUSE, 'Outbound')
+  assert.equal(got?.path, 'Central Warehouse → SS')
+  assert.equal(got?.channel, 'Issue to Store')
+})
+
+test('no movement on the asked side returns null, which drops the row', () => {
+  assert.equal(legFor([ISSUE], DEPARTMENT.WAREHOUSE, 'Inbound'), null)
+  assert.equal(legFor([RECEIPT], DEPARTMENT.WAREHOUSE, 'Outbound'), null)
+  assert.equal(legFor([], DEPARTMENT.WAREHOUSE, 'Inbound'), null)
+  assert.equal(legFor(null, DEPARTMENT.WAREHOUSE, 'Inbound'), null)
+  assert.equal(legFor(undefined, DEPARTMENT.WAREHOUSE, 'Outbound'), null)
+})
+
+test('the latest leg on the side wins, by date then by the clock', () => {
+  const older = { ...RECEIPT, date: '2026-11-01', path: 'older' }
+  const sameDay = { ...RECEIPT, stamp: '2026-11-03T17:00:00', path: 'later that day' }
+  assert.equal(legFor([older, RECEIPT, sameDay], DEPARTMENT.WAREHOUSE, 'Inbound').path, 'later that day')
+  assert.equal(legFor([sameDay, RECEIPT, older], DEPARTMENT.WAREHOUSE, 'Inbound').path, 'later that day')
+})
+
+test('a Swish to Swish movement gives each end its OWN channel', () => {
+  /*
+   * ONE movement, recorded twice - Internal TRF IN at the destination and
+   * Internal TRF OUT at the source. Matching on the ends alone would let the
+   * warehouse's outbound cell show the kitchen's IN stamp.
+   */
+  const both = [
+    { date: '2026-11-10', stamp: 'a', from: 'Central Warehouse', to: 'CKU/CPU', at: 'CKU/CPU', channel: 'Internal TRF IN', path: 'Central Warehouse → CKU/CPU' },
+    { date: '2026-11-10', stamp: 'a', from: 'Central Warehouse', to: 'CKU/CPU', at: 'Central Warehouse', channel: 'Internal TRF OUT', path: 'Central Warehouse → CKU/CPU' },
+  ]
+  assert.equal(legFor(both, DEPARTMENT.WAREHOUSE, 'Outbound')?.channel, 'Internal TRF OUT')
+  assert.equal(legFor(both, DEPARTMENT.CK, 'Inbound')?.channel, 'Internal TRF IN')
+  assert.equal(legFor(both, DEPARTMENT.WAREHOUSE, 'Inbound'), null)
+  assert.equal(legFor(both, DEPARTMENT.CK, 'Outbound'), null)
+})
+
+test('a brand returning stock is Inbound at the warehouse, in its own words', () => {
+  // No channel by the 31 Oct choice, but the goods really did arrive, and the
+  // path says so in the wording the unfiltered column already uses.
+  const back = {
+    date: '2026-11-22', stamp: null, from: 'SS', to: 'Central Warehouse', at: null,
+    channel: null, path: 'Returned to Central Warehouse',
+  }
+  assert.equal(legFor([back], DEPARTMENT.WAREHOUSE, 'Inbound')?.path, 'Returned to Central Warehouse')
+  assert.equal(legFor([back], DEPARTMENT.WAREHOUSE, 'Outbound'), null)
+})
+
+test('another facility’s legs are never this page’s direction', () => {
+  const kitchen = {
+    date: '2026-11-15', stamp: null, from: 'CKU/CPU', to: 'SWISH BAKERY', at: 'SWISH BAKERY',
+    channel: 'Internal TRF IN', path: 'CKU/CPU → SWISH BAKERY',
+  }
+  // Swish -> Swish, so `at` is set and the bakery's IN stamp is the one it gets.
+  assert.equal(legFor([kitchen], DEPARTMENT.WAREHOUSE, 'Inbound'), null)
+  assert.equal(legFor([kitchen], DEPARTMENT.WAREHOUSE, 'Outbound'), null)
+  assert.equal(legFor([kitchen], DEPARTMENT.BAKERY, 'Inbound')?.channel, 'Internal TRF IN')
+})
+
+test('Others has no facility, so no leg is ever on its side', () => {
+  assert.equal(legFor([RECEIPT, ISSUE], DEPARTMENT.OTHERS, 'Inbound'), null)
+  assert.equal(legFor([RECEIPT, ISSUE], null, 'Inbound'), null)
+})
+
+test('one direction rebuilds the row; both directions leave it alone', () => {
+  /*
+   * Pinned at the source: the rule is four cells wide and spread across one
+   * push, so a future edit could drop one of them without a unit test noticing.
+   */
+  const code = strip(api)
+  assert.ok(
+    /askedDirections\?\.size === 1 && DIRECTIONS\.includes/.test(code),
+    'exactly one direction - both selected is the whole picture again'
+  )
+  assert.ok(/if \(!leg\) continue/.test(code), 'no leg on that side means the row goes')
+  assert.ok(/const Path = leg[\s\S]{0,40}\? leg\.path/.test(code), 'the Path is that leg’s path')
+  assert.ok(
+    /leg \? \{ 'Transaction Type': leg\.channel \}/.test(code),
+    'and the Transaction Type is that leg’s channel'
+  )
+  assert.ok(
+    /const wantIn = !oneSide \|\| oneSide === DIRECTION\.IN/.test(code),
+    'the opposite counterparty column is emptied, not left to contradict the rest'
   )
 })
 

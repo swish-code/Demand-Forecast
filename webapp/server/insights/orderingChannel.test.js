@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   CHANNEL,
   classifyInbound,
@@ -762,4 +763,44 @@ test('an undated or channel-less event is ignored, not crashed on', () => {
   assert.equal(formatChannels(held), 'Internal TRF IN')
   assert.equal(formatChannels(latestChannels([])), null)
   assert.equal(formatChannels(latestChannels(null)), null)
+})
+
+/* --------------------- the warehouse receipt's path, 28 Nov 2026 - */
+
+test('a delivery into the warehouse still has NO transaction type', () => {
+  /*
+   * The 31 Oct 2026 choice, re-pinned because today's change is next to it:
+   * "Warehouse Receipt" was offered as a value and declined, so the cell stays
+   * blank. Only the PATH was added; this rule must not have moved with it.
+   */
+  assert.equal(classifyInbound({ costCentre: 'MAIN WAREHOUSE', qty: 40 }), null)
+  assert.equal(classifyInbound({ costCentre: 'Central Warehouse', qty: 40 }), null)
+  // And it is still a Purchase everywhere else, brands included.
+  assert.equal(classifyInbound({ costCentre: 'BBT', qty: 40 }), CHANNEL.DIRECT)
+})
+
+test('the blank transaction type no longer costs the receipt its path', () => {
+  /*
+   * `channelsForWindow` used to `continue` on a null channel, so the warehouse
+   * receipt produced no path either and the Path column showed the movement
+   * BEFORE it - the stock had just arrived and the cell said it went out.
+   *
+   * Pinned at the source because the path is built inside a Power BI read.
+   * The arrow matters: `pathsForDepartment` reads it to tell a leg from a
+   * remark, and this is a leg the warehouse owns.
+   */
+  const src = readFileSync(new URL('../powerbi/orderingChannel.js', import.meta.url), 'utf8')
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+  assert.ok(
+    /if \(!channel\) \{[\s\S]{0,400}qty > 0 && isWarehouse\(cc\)/.test(code),
+    'a null channel must still be offered as a warehouse receipt'
+  )
+  assert.ok(
+    /const note = `Supplier → \$\{pathLabel\(cc\)\}`/.test(code),
+    'and it must carry an arrow, pointing the way the goods travelled'
+  )
+  assert.ok(
+    /const noteDown =/.test(code) && code.split('noteDown(').length - 1 === 2,
+    'one place appends to the dated list, called by both the receipt and the notes'
+  )
 })

@@ -250,8 +250,50 @@ SUMMARIZECOLUMNS(
        * empty cell with the reason it is empty; no rule about which movements
        * count has changed.
        */
-      /** Dated notes about movements that produced no path, per article. */
+      /*
+       * FROM 28 NOV 2026 this list also carries one REAL path: the supplier
+       * delivery into the warehouse. See the inbound loop below for why it has
+       * to travel here rather than through `add`.
+       */
+      /** Dated movements that produced no transaction type, per article. */
       const notes = new Map()
+      const noteDown = (article, entry) => {
+        if (!article || !entry?.note) return
+        if (!notes.has(article)) notes.set(article, [])
+        notes.get(article).push(entry)
+      }
+
+      /*
+       * EVERY MOVEMENT, KEPT WHOLE - 28 Nov 2026, for the direction filter.
+       *
+       * The three outputs above all collapse the window to one answer: the
+       * latest movement's channels, its path, and the set of brands reached.
+       * None of them can say "show me the INBOUND one", because by the time
+       * the collapse has happened the losing movements are gone and the
+       * surviving one has lost its two ends.
+       *
+       * So each movement is also kept as a leg - its date, its clock, both
+       * ends, and the channel and path it produced. `channels`, `paths` and
+       * `issuedTo` are untouched; a reader who has asked for no direction sees
+       * exactly what they saw yesterday.
+       *
+       * `at` is the end this leg SPEAKS FOR, and only the Swish -> Swish case
+       * needs it: that one movement is recorded twice, once as Internal TRF IN
+       * at its destination and once as Internal TRF OUT at its source, so the
+       * side being asked about decides which of the two is the right answer.
+       * Everything else leaves it null and is matched on its ends alone.
+       *
+       * Rows that produce neither a channel nor a note are not legs: an
+       * unmapped receiving location and an excluded cost centre are both cases
+       * where we cannot say what happened, and a direction filter must not
+       * answer from them.
+       */
+      const legs = new Map()
+      const addLeg = (article, leg) => {
+        if (!article || !leg?.date || !leg.from || !leg.to) return
+        if (!legs.has(article)) legs.set(article, [])
+        legs.get(article).push(leg)
+      }
 
       const noteFor = (from, to) => {
         const a = String(from ?? '').trim()
@@ -319,18 +361,66 @@ SUMMARIZECOLUMNS(
          */
         const qty = Number(val(r, 'LastQty')) || 0
         const channel = classifyInbound({ costCentre: cc, qty })
-        if (!channel) continue
+        const stamp = String(val(r, 'LastStamp') ?? '') || null
+        if (!channel) {
+          /*
+           * A SUPPLIER DELIVERY INTO THE WAREHOUSE NOW HAS A PATH - 28 Nov
+           * 2026, on request.
+           *
+           * `classifyInbound` returns null for it deliberately: on 31 Oct 2026
+           * a "Warehouse Receipt" transaction type was offered and declined, so
+           * ordinary purchasing into the warehouse leaves the Transaction Type
+           * cell blank. That decision is untouched here.
+           *
+           * But a null channel used to end the row's life entirely - the
+           * receipt never reached `add`, so it produced no path either, and the
+           * Path column showed the movement BEFORE it. The stock arriving is
+           * the most visible thing that happened to the article, and the column
+           * said it went somewhere else.
+           *
+           * So it travels with the notes, which is the existing route for "this
+           * really happened, it just has no transaction type". Unlike the
+           * notes, it carries an arrow, which is what `pathsForDepartment`
+           * reads to tell a leg from a remark - and this IS a leg: it belongs
+           * to the warehouse and to nobody else.
+           *
+           * `classifyInbound` has already rejected an excluded cost centre, an
+           * unknown one and a return, so the only null left to catch is the
+           * warehouse one. The sign is re-tested anyway rather than inferred.
+           */
+          if (qty > 0 && isWarehouse(cc)) {
+            const note = `Supplier → ${pathLabel(cc)}`
+            noteDown(article, { date, stamp, note })
+            addLeg(article, { date, stamp, from: 'Supplier', to: cc, at: null, channel: null, path: note })
+          }
+          continue
+        }
         /*
          * A GRN carries no originating cost centre - the goods came from
          * outside - so the far end of the path is named "Supplier" rather than
          * left blank, and the arrow points the way the goods travelled.
          */
         const where2 = pathLabel(cc)
-        const path =
-          channel === CHANNEL.RETURN_IN ? `${where2} → Supplier` : `Supplier → ${where2}`
-        add(article, date, channel, channel === CHANNEL.REVIEW ? null : path, {
-          stamp: String(val(r, 'LastStamp') ?? '') || null,
-        })
+        const back = channel === CHANNEL.RETURN_IN
+        const path = back ? `${where2} → Supplier` : `Supplier → ${where2}`
+        add(article, date, channel, channel === CHANNEL.REVIEW ? null : path, { stamp })
+        /*
+         * A review row names no end we can stand behind - that is what Needs
+         * Review MEANS here - so it is not a leg. A return travels outwards
+         * even though the inbound table recorded it, and the leg points the
+         * way the goods went.
+         */
+        if (channel !== CHANNEL.REVIEW) {
+          addLeg(article, {
+            date,
+            stamp,
+            from: back ? cc : 'Supplier',
+            to: back ? 'Supplier' : cc,
+            at: null,
+            channel,
+            path,
+          })
+        }
       }
 
       for (const r of transfers ?? []) {
@@ -353,9 +443,23 @@ SUMMARIZECOLUMNS(
            * column silently showed an OLDER movement's path instead.
            */
           const note = noteFor(source, destination)
+          noteDown(article, { date, stamp: lastStamp, note })
+          /*
+           * A same-site move and a return to Swish are both real arrivals or
+           * departures, so they are legs even though neither has a channel.
+           * The leg carries the note as its path, so the directional view
+           * never invents wording the ordinary view does not use.
+           */
           if (note) {
-            if (!notes.has(article)) notes.set(article, [])
-            notes.get(article).push({ date, stamp: lastStamp, note })
+            addLeg(article, {
+              date,
+              stamp: lastStamp,
+              from: source,
+              to: destination,
+              at: null,
+              channel: null,
+              path: note,
+            })
           }
           continue
         }
@@ -366,6 +470,23 @@ SUMMARIZECOLUMNS(
          */
         for (const leg of moved) {
           add(article, date, leg.channel, leg.path, { stamp: lastStamp })
+          addLeg(article, {
+            date,
+            stamp: lastStamp,
+            from: source,
+            to: destination,
+            /*
+             * SET ONLY FOR THE TWO-ENDED CASE, which is the only one that
+             * needs it. Every other pairing names the DESTINATION as its cost
+             * centre - an Issue to Store is stamped at the brand - so carrying
+             * it here would make the warehouse's own outbound leg look like
+             * somebody else's and the row would vanish from an Outbound
+             * selection. Caught by a test on 28 Nov 2026, writing this.
+             */
+            at: moved.length > 1 ? leg.costCentre : null,
+            channel: leg.channel,
+            path: leg.path,
+          })
           // A Swish cost centre sending stock to a brand IS the direct
           // transfer Transfer Status asks about - same test, named once.
           if (leg.channel === CHANNEL.ISSUE) noteIssue(article, leg.costCentre)
@@ -381,7 +502,12 @@ SUMMARIZECOLUMNS(
        * answer even where "how is it moving now" does not.
        */
       const out = new Map()
-      const seen = new Set([...events.keys(), ...issuedTo.keys(), ...notes.keys()])
+      const seen = new Set([
+        ...events.keys(),
+        ...issuedTo.keys(),
+        ...notes.keys(),
+        ...legs.keys(),
+      ])
       for (const article of seen) {
         const got = latestMovement(events.get(article) ?? [])
         let { paths } = got
@@ -408,7 +534,12 @@ SUMMARIZECOLUMNS(
           paths = [note.note]
         }
 
-        out.set(article, { channels, paths, issuedTo: issuedTo.get(article) ?? new Set() })
+        out.set(article, {
+          channels,
+          paths,
+          issuedTo: issuedTo.get(article) ?? new Set(),
+          legs: legs.get(article) ?? [],
+        })
       }
       return out
     },

@@ -53,11 +53,16 @@ function assertComplete(rows, what) {
  * Read in slices of 1,500 PLUs so neither the query text nor its answer grows
  * without bound.
  */
-export function level1LinesFor(brand, plus) {
+/*
+ * `allLevels` - 2 Dec 2026, on request (Stock Article): every line of the
+ * recipe, through PA articles into what they are made of - the depth Product
+ * mix Forecast/Actual Qty use. Without it, the stop-at-PA rule above.
+ */
+export function level1LinesFor(brand, plus, { allLevels = false } = {}) {
   const list = [...plus].map((p) => String(p).trim()).filter(Boolean).sort()
   return cached(
     // "branchpa", not "branchl1": lines cached under the old rule must not be served for the new one.
-    `branchpa:${brand.code}:${fingerprint(list)}`,
+    `${allLevels ? 'branchall' : 'branchpa'}:${brand.code}:${fingerprint(list)}`,
     async () => {
       if (!list.length) return []
       const slices = []
@@ -88,7 +93,7 @@ SELECTCOLUMNS(
         const article = canonArticle(val(r, 'art'))
         const qty = Number(val(r, 'qty')) || 0
         if (!article || !qty) continue
-        if (!countsTowardPm(place(val(r, 'path')))) continue
+        if (!allLevels && !countsTowardPm(place(val(r, 'path')))) continue
         out.push({
           plu: String(val(r, 'plu') ?? '').trim(),
           article,

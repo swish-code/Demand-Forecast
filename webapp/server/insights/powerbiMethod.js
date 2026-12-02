@@ -81,6 +81,7 @@ export const SALES_DATA = 'AIRBYTE_FOODICS.AIRBYTE_FOODICS.ALL_ORDERS_FINAL_V2'
  *
  * 1. TRUE RENAMES - a Foodics outlet MC's KST MAP calls something else:
  *      BBT  YRD <-> VIB
+ *      SLC  YRD <-> VIB    MC "Slice Vibes"; October 31,502 = 31,502 units
  *      YP   MOD <-> DFC    one physical outlet, confirmed 30 Nov 2026
  *      YP   FHL <-> FAH    MC "Yelo Fahaheel"; 7 of 7 days exact
  *    Foodics is canonical, so these are INVERTED on the till side.
@@ -110,6 +111,7 @@ const CLEAN_LOCATION = new Map([
 /** Foodics outlets that MC/KST renames; inverted so Foodics stays canonical. */
 const TRUE_RENAMES = new Map([
   ['BBT', new Map([['VIB', 'YRD']])],
+  ['SLC', new Map([['VIB', 'YRD']])],
   ['YP', new Map([['DFC', 'MOD'], ['FAH', 'FHL']])],
 ])
 
@@ -478,7 +480,10 @@ export function roundedForecastQty(rate, orders) {
  *
  * Returns Map(plu -> units), or null when the branch-day table cannot be read.
  */
-export async function forecastMenuQty(brandCode, { from, to, daily, select, salesLevel = 'actual' } = {}) {
+export async function forecastMenuQtyKeyed(
+  brandCode,
+  { from, to, daily, select, byLocation = false, byDate = false, salesLevel = 'actual', includeCatering = false } = {}
+) {
   const brand = brandOf(brandCode)
   if (!brand) return null
   const f = String(from ?? '').slice(0, 10)
@@ -572,7 +577,8 @@ export async function forecastMenuQty(brandCode, { from, to, daily, select, sale
       loc = toFoodics(brand.code, r.branch)
       locOf.set(r.branch, loc)
     }
-    if (!loc || catering.has(loc)) continue
+    // `includeCatering` (2 Dec 2026): the local Product Mix build keeps catering, as Power BI's does.
+    if (!loc || (!includeCatering && catering.has(loc))) continue
     let plu = pluOf.get(r.plu)
     if (plu === undefined) {
       plu = canonPlu(r.plu)
@@ -672,7 +678,21 @@ export async function forecastMenuQty(brandCode, { from, to, daily, select, sale
         /* `> 0`, not truthiness: a fractional 0.2 is a real forecast and must
          * accumulate. Only null (no rate) and zero are skipped. */
         if (n === null || !(n > 0)) continue
-        out.set(plu, (out.get(plu) ?? 0) + n)
+        /*
+         * The key carries only what the caller asked for. The PA forecast
+         * wants one figure per PLU for the whole window; the Products and
+         * Overview pages want it per outlet, and per day when the table is
+         * split by date. Same arithmetic either way - only the bucket differs,
+         * so the two pages can never drift onto different methods.
+         */
+        const key = byLocation
+          ? byDate
+            ? `${loc}|${plu}|${D}`
+            : `${loc}|${plu}`
+          : byDate
+            ? `${plu}|${D}`
+            : plu
+        out.set(key, (out.get(key) ?? 0) + n)
       }
     }
   }
@@ -748,6 +768,17 @@ SUMMARIZECOLUMNS(
     },
     { seconds: t < today ? 6 * 3600 : 3600 }
   )
+}
+
+/**
+ * The same forecast, one figure per PLU for the whole window.
+ *
+ * Kept as its own name because every existing caller means this, and because
+ * `pmByArticle` multiplies it by recipe quantities where an outlet or a day
+ * would be meaningless.
+ */
+export async function forecastMenuQty(brandCode, opts = {}) {
+  return forecastMenuQtyKeyed(brandCode, { ...opts, byLocation: false, byDate: false })
 }
 
 /**
