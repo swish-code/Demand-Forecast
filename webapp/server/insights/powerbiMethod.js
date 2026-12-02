@@ -367,6 +367,75 @@ export function incidenceRate(qty, orders, loc, item, on) {
   return blended
 }
 
+/*
+ * `incidenceRate`, over day-indexed arrays - 2 Dec 2026.
+ *
+ * Exactly the same arithmetic, term for term and in the same order, so the
+ * result is the same to the last bit (checked on all nine brands, October
+ * 2026). What changes is how a day is found: `incidenceRate` builds a date
+ * string through a Date for each of ~40 look-backs and then a string key for
+ * each Map lookup. Called once per outlet x PLU x day, that was 217 of the
+ * 219 seconds Yelo's October forecast took - measured with a CPU profile, the
+ * date helper alone 107s - while the Snowflake read under it took 1.6s.
+ *
+ *   qs, os   Float64Array: units of this PLU at this outlet, and orders at the
+ *            outlet, per day index; a day with none is 0, as `?? 0` gave
+ *   i        the index of the forecast day
+ */
+const WEIGHTS = Array.from({ length: WINDOW + 1 }, (_, k) => Math.exp(-DECAY * k))
+/** How many days before the first forecast day the rate looks back. */
+export const LOOKBACK = Math.max(WINDOW, 14, SHORT)
+
+export function incidenceRateAt(qs, os, i) {
+  let wNum = 0
+  let wDen = 0
+  let daysSold = 0
+  for (let k = 1; k <= WINDOW; k += 1) {
+    const w = WEIGHTS[k]
+    const dayQty = qs[i - k]
+    wNum += dayQty * w
+    wDen += os[i - k] * w
+    if (dayQty > 0) daysSold += 1
+  }
+  const rollingRate = wDen > 0 ? wNum / wDen : null
+
+  const rateOn = (j) => {
+    const den = os[j]
+    return den > 0 ? qs[j] / den : null
+  }
+  const week1 = rateOn(i - 7)
+  const week2 = rateOn(i - 14)
+
+  let weekdayRate = null
+  if (week1 !== null && week2 !== null) weekdayRate = week1 * W1 + week2 * W2
+  else if (week1 !== null) weekdayRate = week1
+  else if (week2 !== null) weekdayRate = week2
+
+  const sellFreq = daysSold / WINDOW
+  const weekdayWeight = sellFreq >= SELL_FREQ_PIVOT ? WEEKDAY_WEIGHT_HIGH : WEEKDAY_WEIGHT_LOW
+  let blended = null
+  if (rollingRate !== null || weekdayRate !== null) {
+    blended =
+      weekdayRate !== null && rollingRate !== null
+        ? rollingRate * (1 - weekdayWeight) + weekdayRate * weekdayWeight
+        : rollingRate !== null
+          ? rollingRate
+          : weekdayRate
+  }
+
+  let s7q = 0
+  let s7o = 0
+  for (let k = 1; k <= SHORT; k += 1) {
+    s7q += qs[i - k]
+    s7o += os[i - k]
+  }
+  const last7 = s7o > 0 ? s7q / s7o : null
+  if (last7 !== null && blended !== null && blended !== 0) {
+    if (Math.abs(last7 - blended) / Math.abs(blended) > SHORT_TRIGGER) return last7
+  }
+  return blended
+}
+
 /**
  * `[Incidence Rate Final] * [Forecast_Orders]`, WITHOUT the model's ROUND.
  *
@@ -424,21 +493,74 @@ export async function forecastMenuQty(brandCode, { from, to, daily, select } = {
 
   const catering = new Set(CATERING_BRANCHES.map((b) => String(b).toUpperCase()))
 
-  /* numerator and denominator, from the till lines */
-  const qty = new Map()
-  const orders = new Map()
-  const seenOrders = new Map()
+  /** Yield to the event loop so a long forecast cannot starve the server. */
+  const breathe = () => new Promise((resolve) => setImmediate(resolve))
+  let lastBreath = Date.now()
+  /** Every 50ms of work, let the server answer whoever is waiting. */
+  const maybeBreathe = async () => {
+    if (Date.now() - lastBreath > 50) {
+      await breathe()
+      lastBreath = Date.now()
+    }
+  }
+
+  /*
+   * The history the rate reads, as arrays by day index - see `incidenceRateAt`.
+   * Index 0 is LOOKBACK days before the first forecast day; nothing earlier is
+   * ever read.
+   */
+  const days = datesBetween(addDays(f, -LOOKBACK), t)
+  const dayIndex = new Map(days.map((d, i) => [d, i]))
+  const zeros = new Float64Array(days.length)
+
+  /*
+   * The numerator, from the till lines, in ONE pass - 2 Dec 2026.
+   *
+   * This was three: a Map keyed "loc|plu|day" (a string built per line), a PLU
+   * list per outlet read back out of its keys, and the day arrays parsed out of
+   * them again. On Yelo's 680,000 lines that was a single synchronous stretch
+   * of up to 16 seconds in which the server answered nobody (CPU profile,
+   * 2 Dec). Now each line goes straight into its outlet's PLU array, with the
+   * branch and PLU codes normalised once per distinct code rather than once
+   * per line, and the loop gives way every 50ms.
+   *
+   * Same figures: a day's units are added in the same line order, from zero,
+   * so every sum is the one the Map produced; and the outlets and their PLUs
+   * keep first-seen order, which is the order the forecast below walks them.
+   */
+  const locOf = new Map()
+  const pluOf = new Map()
+  const plusByLoc = new Map() // loc -> Set(plu), first-seen order
+  const qtySeries = new Map() // loc -> Map(plu -> Float64Array)
+  let n = 0
   for (const r of daily ?? []) {
+    if ((++n & 4095) === 0) await maybeBreathe()
     /* `foldSales` hands back KST codes; bring them to canonical Foodics. */
-    const loc = toFoodics(brand.code, r.branch)
+    let loc = locOf.get(r.branch)
+    if (loc === undefined) {
+      loc = toFoodics(brand.code, r.branch)
+      locOf.set(r.branch, loc)
+    }
     if (!loc || catering.has(loc)) continue
-    const plu = canonPlu(r.plu)
+    let plu = pluOf.get(r.plu)
+    if (plu === undefined) {
+      plu = canonPlu(r.plu)
+      pluOf.set(r.plu, plu)
+    }
     const day = String(r.day).slice(0, 10)
     if (!plu || !DAY.test(day)) continue
-    const k = `${loc}|${plu}|${day}`
-    qty.set(k, (qty.get(k) ?? 0) + (Number(r.q) || 0))
-    seenOrders.set(`${loc}|${day}`, true)
+    let set = plusByLoc.get(loc)
+    if (!set) plusByLoc.set(loc, (set = new Set()))
+    set.add(plu)
+    const i = dayIndex.get(day)
+    if (i === undefined) continue
+    let byPlu = qtySeries.get(loc)
+    if (!byPlu) qtySeries.set(loc, (byPlu = new Map()))
+    let arr = byPlu.get(plu)
+    if (!arr) byPlu.set(plu, (arr = new Float64Array(days.length)))
+    arr[i] += Number(r.q) || 0
   }
+  const orders = new Map()
   /*
    * The incidence denominator comes from the TILL LINES, not from the AOV
    * order count - see `ordersByBranchDay` for why the two differ and why
@@ -469,26 +591,29 @@ export async function forecastMenuQty(brandCode, { from, to, daily, select } = {
    * range - and `breathe()` below hands the event loop back between outlets so
    * other requests are served while this runs.
    */
-  const plusByLoc = new Map()
-  for (const k of qty.keys()) {
-    const cut = k.indexOf('|')
-    const loc = k.slice(0, cut)
-    const plu = k.slice(cut + 1, k.indexOf('|', cut + 1))
-    let set = plusByLoc.get(loc)
-    if (!set) {
-      set = new Set()
-      plusByLoc.set(loc, set)
-    }
-    set.add(plu)
+  const orderSeries = new Map() // loc -> Float64Array
+  for (const [k, v] of orders) {
+    const c = k.indexOf('|')
+    const i = dayIndex.get(k.slice(c + 1))
+    if (i === undefined) continue
+    const loc = k.slice(0, c)
+    let arr = orderSeries.get(loc)
+    if (!arr) orderSeries.set(loc, (arr = new Float64Array(days.length)))
+    arr[i] = v
   }
-
-  /** Yield to the event loop so a long forecast cannot starve the server. */
-  const breathe = () => new Promise((resolve) => setImmediate(resolve))
 
   const out = new Map()
   for (const [loc, locPlus] of plusByLoc) {
     await breathe()
+    lastBreath = Date.now()
+    const os = orderSeries.get(loc) ?? zeros
+    const qsOf = qtySeries.get(loc)
     for (const D of target) {
+      // Every 50ms of work, let the server answer whoever is waiting.
+      if (Date.now() - lastBreath > 50) {
+        await breathe()
+        lastBreath = Date.now()
+      }
       const held = byKey.get(`${loc}|${D}`)
       /* `Total_Sales = MAX('FORECAST (2)'[Totalsale])`, which for a past date
        * is that branch-day's own NET. A day the branch did not trade has no
@@ -498,8 +623,9 @@ export async function forecastMenuQty(brandCode, { from, to, daily, select } = {
       const aov = aovFor(byKey, loc, D)
       if (!aov) continue
       const forecastOrders = totalSales / aov
+      const di = dayIndex.get(D)
       for (const plu of locPlus) {
-        const rate = incidenceRate(qty, orders, loc, plu, D)
+        const rate = incidenceRateAt(qsOf?.get(plu) ?? zeros, os, di)
         if (rate === null || !(rate > 0)) continue
         const n = forecastQty(rate, forecastOrders)
         /* `> 0`, not truthiness: a fractional 0.2 is a real forecast and must

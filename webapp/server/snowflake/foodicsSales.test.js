@@ -117,3 +117,17 @@ test("BBT's YRD and Yelo's MOD are filed under MC's VIB and DFC", () => {
   assert.equal(foldSales([{ LOC: 'MOD', SKU: '20303', T: 'OPTION', Q: 1 }], 'YP').lines[0].branch, 'DFC')
   assert.equal(foldSales([{ LOC: 'SBH', SKU: '1', T: 'PRODUCT', Q: 1 }], 'YP').lines[0].branch, 'SBS')
 })
+
+test('a window is read as the calendar months it touches', async () => {
+  const { monthsOf } = await import('./foodicsSales.js')
+  assert.deepEqual(monthsOf('2026-08-17', '2026-10-31'), [
+    ['2026-08-01', '2026-08-31'],
+    ['2026-09-01', '2026-09-30'],
+    ['2026-10-01', '2026-10-31'],
+  ])
+  assert.deepEqual(monthsOf('2026-12-20', '2027-01-05'), [
+    ['2026-12-01', '2026-12-31'],
+    ['2027-01-01', '2027-01-31'],
+  ])
+  assert.deepEqual(monthsOf('2028-02-10', '2028-02-11'), [['2028-02-01', '2028-02-29']])
+})

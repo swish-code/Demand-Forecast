@@ -152,11 +152,33 @@ function closedCounts() {
  *   rows   [{ month, brand, branch, kstName, article, name, consumption|null, potential }]
  *   closed months with a closed count;  open: potentialCos's open-month state
  */
+/*
+ * Remembered against its inputs - 2 Dec 2026. A nine-brand Stock Article
+ * build asks for consumption per brand and again for the usage factor's month,
+ * 18-27 calls, and each rebuilt this list of every month x outlet x article
+ * from scratch; with the folding behind it that was up to seven seconds in
+ * which the server answered nobody (CPU profile). The list only changes when
+ * MC's counts, the outlet map or the month in progress do.
+ */
+let placedMemo = null
+
 async function placedRows({ settled = false } = {}) {
   const [counts, map, live] = await Promise.all([closedCounts(), kstMap(), settled ? mcPotentialCosSettled() : mcPotentialCos()])
+  const key = [counts, map, live?.byBranch, live?.branchNames, live?.names, live?.open?.status, live?.open?.month, live?.open?.through]
+  if (placedMemo && placedMemo.key.every((v, i) => v === key[i])) return placedMemo.value
+  const value = await buildPlacedRows(counts, map, live)
+  placedMemo = { key, value }
+  return value
+}
+
+const giveWay = () => new Promise((resolve) => setImmediate(resolve))
+
+async function buildPlacedRows(counts, map, live) {
   const rows = []
+  let n = 0
   const closedSet = new Set(counts.months)
   for (const h of counts.records.values()) {
+    if ((++n & 16383) === 0) await giveWay()
     // Counts in a month MC has not closed (stock only, no theoretical) say
     // nothing about that month's consumption yet; they are left out.
     if (!closedSet.has(h.month)) continue
@@ -191,8 +213,17 @@ async function placedRows({ settled = false } = {}) {
       })
     }
   }
+  // Row positions by month, so a window reads its own months only - in the
+  // original order, which keeps every sum exactly as the full scan made it.
+  const byMonth = new Map()
+  rows.forEach((r, i) => {
+    const list = byMonth.get(r.month)
+    if (list) list.push(i)
+    else byMonth.set(r.month, [i])
+  })
   return {
     rows,
+    byMonth,
     closed: counts.months,
     open: live?.open ?? null,
     openMonth: open && !counts.months.includes(open) ? open : null,
@@ -242,8 +273,11 @@ export async function mcConsumptionByArticle({ from, to, brands = null, includeU
     map.set(k, h)
   }
 
-  for (const r of placed.rows) {
-    if (!inWindow.has(r.month)) continue
+  const picked = []
+  for (const m of inWindow) for (const i of placed.byMonth.get(m) ?? []) picked.push(i)
+  picked.sort((a, b) => a - b)
+  for (const i of picked) {
+    const r = placed.rows[i]
     const cons = r.consumption
     if (!r.article) {
       unidentified.consumption += cons ?? 0

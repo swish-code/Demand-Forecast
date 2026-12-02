@@ -314,10 +314,11 @@ let releaseLock = () => {}
  * sets DATABASE_URL and goes through openPg instead.
  */
 async function openPglite() {
-  const { PGlite } = await import('@electric-sql/pglite')
   const dir = path.join(DATA_DIR, 'pg')
   fs.mkdirSync(dir, { recursive: true })
   await claimDirectory(dir)
+  if (process.env.PGLITE_WORKER !== '0') return openPgliteWorker(dir)
+  const { PGlite } = await import('@electric-sql/pglite')
 
   /*
    * One retry, then a plain explanation.
@@ -397,6 +398,90 @@ async function openPglite() {
     async close() {
       await lite.close()
       releaseLock()
+    },
+  }
+}
+
+/**
+ * The same engine on a worker thread - see pgliteWorker.js for why (its disk
+ * reads are synchronous, and in this thread they froze the server). Same
+ * directory, same lock, same open-and-retry, same one-statement-at-a-time
+ * order, same close on shutdown; PGLITE_WORKER=0 goes back to the in-thread
+ * engine above.
+ */
+async function openPgliteWorker(dir) {
+  const { Worker } = await import('node:worker_threads')
+  const worker = new Worker(new URL('./pgliteWorker.js', import.meta.url))
+  worker.unref() // as the in-thread engine: it never keeps the process alive
+  const pending = new Map()
+  let seq = 0
+  let dead = null
+  const fail = (err) => {
+    dead = err
+    for (const { reject } of pending.values()) reject(err)
+    pending.clear()
+  }
+  worker.on('message', ({ id, ok, result, error }) => {
+    const p = pending.get(id)
+    if (!p) return
+    pending.delete(id)
+    if (ok) p.resolve(result)
+    else p.reject(Object.assign(new Error(error.message), error))
+  })
+  worker.on('error', (err) => fail(err))
+  worker.on('exit', (code) => fail(new Error(`the local database thread stopped (exit ${code})`)))
+  const call = (op, payload = {}) => {
+    if (dead) return Promise.reject(dead)
+    return new Promise((resolve, reject) => {
+      const id = ++seq
+      pending.set(id, { resolve, reject })
+      worker.postMessage({ id, op, ...payload })
+    })
+  }
+
+  try {
+    await call('open', { dir })
+  } catch (first) {
+    await new Promise((r) => setTimeout(r, 1500))
+    try {
+      await call('open', { dir })
+    } catch (err) {
+      await worker.terminate().catch(() => {})
+      throw new Error(
+        `the local database at ${dir} could not be opened (${err.message}). ` +
+          'It allows one process at a time — check whether another copy of the app is running ' +
+          'against the same DATA_DIR. Set DATABASE_URL to use a real PostgreSQL server instead.'
+      )
+    }
+  }
+
+  // One statement at a time, in order - the same chain as the in-thread engine.
+  let chain = Promise.resolve()
+  const serial = (work) => {
+    const run = chain.then(work, work)
+    chain = run.then(
+      () => undefined,
+      () => undefined
+    )
+    return run
+  }
+
+  return {
+    kind: 'pglite',
+    async query(sql, params = []) {
+      const res = await serial(() => call('query', { sql: toPositional(sql), params }))
+      return { rows: res.rows ?? [], rowCount: res.affectedRows ?? (res.rows?.length ?? 0) }
+    },
+    async script(sql) {
+      await serial(() => call('exec', { sql }))
+    },
+    async close() {
+      try {
+        await serial(() => call('close'))
+      } finally {
+        await worker.terminate().catch(() => {})
+        releaseLock()
+      }
     },
   }
 }
@@ -483,15 +568,27 @@ export const describeConnection = () => {
 
 /* ------------------------------------------------------------ the API --- */
 
+/*
+ * Told about every read, so the cache can tell which of its entries depend on
+ * this database (see `markCopyRead` in cache.js). A hook rather than an
+ * import, because cache.js already sits above this module.
+ */
+let readHook = null
+export const onRead = (fn) => {
+  readHook = fn
+}
+
 export const db = {
   /** One row, or undefined. */
   async get(sql, ...params) {
+    readHook?.()
     const { rows } = await (await connect()).query(sql, params.flat())
     return rows[0]
   },
 
   /** Every row. */
   async all(sql, ...params) {
+    readHook?.()
     const { rows } = await (await connect()).query(sql, params.flat())
     return rows
   },

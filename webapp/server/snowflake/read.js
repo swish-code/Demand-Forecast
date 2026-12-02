@@ -32,6 +32,9 @@
  */
 import fs from 'node:fs'
 import snowflakeSdk from 'snowflake-sdk'
+import { cacheLifetime } from '../cache.js'
+import { note, timed } from '../perf.js'
+import { throughDisk } from '../powerbi/diskCache.js'
 
 const snowflake = snowflakeSdk.default ?? snowflakeSdk
 snowflake.configure({ logLevel: 'ERROR' })
@@ -83,7 +86,17 @@ function getPool() {
     } else {
       opts.password = env('SNOWFLAKE_PASSWORD')
     }
-    pool = snowflake.createPool(opts, { max: 3, min: 0, evictionRunIntervalMillis: 60_000 })
+    /*
+     * Eight connections, from 1 Dec 2026 (was three). Stock Article's store
+     * forecast reads daily sales for nine brands at once; at three they queued
+     * one batch behind another - perf.log showed 27 reads costing 1,780s, most
+     * of it waiting for a connection rather than for Snowflake.
+     */
+    pool = snowflake.createPool(opts, {
+      max: Number(process.env.SNOWFLAKE_READ_POOL) || 8,
+      min: 0,
+      evictionRunIntervalMillis: 60_000,
+    })
   }
   return pool
 }
@@ -118,8 +131,24 @@ export function isSingleSelect(sql) {
  */
 export async function sfSelect(sql, binds = []) {
   if (!isSingleSelect(sql)) throw new Error('Snowflake reads are a single SELECT only')
-  return getPool().use(async (conn) => {
-    await exec(conn, 'USE SECONDARY ROLES NONE')
-    return exec(conn, sql, binds)
-  })
+  /*
+   * Kept on disk across restarts for the lifetime of the cached() lookup that
+   * asked - see powerbi/diskCache.js - and timed, because until 1 Dec 2026 the
+   * perf ledger could not see Snowflake at all: a 300-second `miss:sfsalesday`
+   * said which lookup was slow and nothing about whether Snowflake or the
+   * three-connection pool in front of it was the reason.
+   */
+  return throughDisk(
+    'snowflake',
+    `${readRole()}\u0000${sql}\u0000${JSON.stringify(binds)}`,
+    cacheLifetime(),
+    () =>
+      timed('snowflake', () =>
+        getPool().use(async (conn) => {
+          await exec(conn, 'USE SECONDARY ROLES NONE')
+          return exec(conn, sql, binds)
+        })
+      ),
+    { onHit: () => note('snowflake-disk', 0) }
+  )
 }

@@ -55,6 +55,24 @@ test('never lets more than N through inside any sixty seconds', async () => {
   }
 })
 
+test('background callers leave the reserve for readers', async () => {
+  const c = fakeClock()
+  const rl = createRateLimiter(5, c)
+  // Background may use 5 - 2 = 3 of the minute...
+  await rl.take(2)
+  await rl.take(2)
+  await rl.take(2)
+  assert.equal(c.slept.length, 0)
+  // ...and a reader still gets straight in on top of that.
+  await rl.take(0)
+  await rl.take(0)
+  assert.equal(c.slept.length, 0)
+  assert.equal(rl.size(), 5)
+  // A fourth background call has to wait for the window to move.
+  await rl.take(2)
+  assert.ok(c.now() >= 60_000, `released at ${c.now()}`)
+})
+
 test('concurrent callers share the allowance', async () => {
   const c = fakeClock()
   const rl = createRateLimiter(4, c)

@@ -29,7 +29,7 @@
  * on the outlet name, and catering's theoretical (CAT) is left out as it is
  * everywhere on the page.
  */
-import { cached } from '../cache.js'
+import { cached, withLifetime } from '../cache.js'
 import { mcSelect, mcOracleConfigured } from './oracle.js'
 import { CATERING_BRANCHES, canonArticle } from '../powerbi/consumption.js'
 import { kstMap, kstKey } from '../insights/theoreticalDrivers.js'
@@ -231,7 +231,9 @@ function openMonthState(closed) {
   if (!open || open.month !== month) open = { month, status: 'loading' }
   const stale = !open.at || Date.now() - open.at > OPEN_TTL_MS
   if (stale && !open.promise) {
-    open.promise = readOpenMonth(month)
+    // Inside a lifetime, so these eight reads (about a minute each) are kept
+    // on disk for the hour and a restart does not send MC through them again.
+    open.promise = withLifetime(OPEN_TTL_MS, () => readOpenMonth(month))
       .then((v) => {
         open = { month, status: 'ready', value: v.out, through: v.through, at: Date.now() }
       })

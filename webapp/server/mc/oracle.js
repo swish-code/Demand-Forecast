@@ -11,6 +11,9 @@
  * the outlets' own stock counts down.
  */
 import { config, missingMcOracle } from '../config.js'
+import { cacheLifetime } from '../cache.js'
+import { note, timed } from '../perf.js'
+import { throughDisk } from '../powerbi/diskCache.js'
 
 let poolPromise = null
 
@@ -89,6 +92,22 @@ export const mcOracleConfigured = () => missingMcOracle().length === 0
 export async function mcSelect(sql, binds = {}) {
   if (!/^\s*(select|with)\b/i.test(sql)) throw new Error('MC reads are SELECT only')
   if (!mcOracleConfigured()) throw new Error(`MC Oracle is not configured: ${missingMcOracle().join(', ')}`)
+  /*
+   * Kept across restarts like the Power BI and Snowflake reads (see
+   * powerbi/diskCache.js), and timed so the perf ledger shows Oracle by name.
+   * Answers carrying dates are never kept - JSON would hand them back as
+   * strings.
+   */
+  return throughDisk(
+    'oracle',
+    `${sql}\u0000${JSON.stringify(binds)}`,
+    cacheLifetime(),
+    () => timed('oracle', () => runSelect(sql, binds)),
+    { onHit: () => note('oracle-disk', 0) }
+  )
+}
+
+async function runSelect(sql, binds) {
   const oracledb = await driver()
   const p = await pool()
   const conn = await p.getConnection()

@@ -1,0 +1,265 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { DATA_DIR } from './db/driver.js'
+import { ttlForWindow } from './cache.js'
+import { outsideRequest, tag } from './perf.js'
+import { recordAsk } from './replayWarm.js'
+
+/**
+ * Finished page answers, kept and served straight away - 2 Dec 2026.
+ *
+ * WHY
+ *
+ * Asked for: every page and filter inside ten seconds. Measured over 25 Nov -
+ * 2 Dec, Stock Article took over ten seconds on 182 of 212 loads (median 101s),
+ * and the reason is not one slow query: a nine-brand load is 100-odd Power BI
+ * queries, a dozen Snowflake reads and MC's till history, against an allowance
+ * of a hundred Power BI queries a minute. The lookups under it are cached, but
+ * a restart, an expiry or one changed filter sends the whole page back through
+ * them, and the reader waits for the slowest.
+ *
+ * So the ANSWER is kept as well - the JSON the route sent - keyed on exactly
+ * who asked (user, role, access scope) and exactly what they asked (route,
+ * body, query). The same question again is answered from it at once.
+ *
+ * HOW CURRENT IT STAYS
+ *
+ * An answer older than a couple of minutes (ten for a finished window) is
+ * still served, and the route runs again BEHIND it, through the same cached
+ * lookups, to replace it. So a reader sees what the page showed one refresh
+ * ago - the same staleness `cached` already allows its own entries - and the
+ * next reader sees the refreshed one. Nothing older than `maxStale` is ever
+ * served: ten minutes for a window reaching today, a day for a finished one.
+ *
+ *   The Refresh button clears these (POST /cache/clear) - it means "now".
+ *   An answer still building (Stock Article's "building..." column) is not
+ *   kept, so the page's re-poll gets the finished one.
+ *   Only a 200 is kept. A brand that fails fails the whole request, so a
+ *   partial answer is never stored as if it were whole.
+ *
+ * Kept on disk too (DATA_DIR/response-cache), so a restart - 309 of them in a
+ * week of development - does not cost anybody a cold page.
+ */
+
+const DIR = () => path.join(DATA_DIR, 'response-cache')
+const ENABLED = process.env.RESPONSE_CACHE !== '0'
+/** Bodies held parsed in memory; the rest are read back from disk. */
+const MEMORY_ENTRIES = 16
+const MAX_BYTES = 120 * 1024 * 1024
+const PRUNE_AFTER_MS = 2 * 86_400_000
+
+const MIN = 60_000
+const HOUR = 3_600_000
+
+/** How long an answer is served as is, and how long at most, for this request. */
+export function policyFor(req) {
+  const src = req.method === 'POST' ? req.body : req.query
+  const settled = ttlForWindow(src?.dateTo) !== null
+  return settled
+    ? { revalidateMs: 10 * MIN, maxStaleMs: 24 * HOUR }
+    : { revalidateMs: 2 * MIN, maxStaleMs: 10 * MIN }
+}
+
+/** Set and Map as sorted arrays, so the same scope always serialises the same. */
+function stable(_k, v) {
+  if (v instanceof Set) return [...v].map(String).sort()
+  if (v instanceof Map) return [...v.entries()].map(([a, b]) => [String(a), b]).sort((x, y) => (x[0] < y[0] ? -1 : 1))
+  return v
+}
+
+export function keyOf(route, req) {
+  const u = req.user ?? {}
+  const text = JSON.stringify(
+    [route, req.method, u.id, u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, req.body ?? {}, req.query ?? {}],
+    stable
+  )
+  return crypto.createHash('sha256').update(text).digest('hex')
+}
+
+/** An answer that is still being built is not one to keep. */
+export function worthKeeping(status, text) {
+  return status === 200 && !text.includes('"PM_Forecast_L1_Pending":true')
+}
+
+/* ------------------------------------------------------------------------ */
+
+const memory = new Map() // key -> { at, body }
+const inflight = new Set()
+let prepared = null
+let generation = 0
+
+function prepare() {
+  if (!prepared) {
+    prepared = (async () => {
+      await fs.promises.mkdir(DIR(), { recursive: true })
+      const cutoff = Date.now() - PRUNE_AFTER_MS
+      for (const name of await fs.promises.readdir(DIR()).catch(() => [])) {
+        const file = path.join(DIR(), name)
+        try {
+          const st = await fs.promises.stat(file)
+          if (name.endsWith('.tmp') || st.mtimeMs < cutoff) await fs.promises.unlink(file)
+        } catch {
+          /* gone already */
+        }
+      }
+    })().catch(() => {})
+  }
+  return prepared
+}
+
+function remember(key, entry) {
+  memory.delete(key)
+  memory.set(key, entry)
+  while (memory.size > MEMORY_ENTRIES) memory.delete(memory.keys().next().value)
+}
+
+async function read(key) {
+  const held = memory.get(key)
+  if (held) return held
+  await prepare()
+  try {
+    const entry = JSON.parse(await fs.promises.readFile(path.join(DIR(), `${key}.json`), 'utf8'))
+    if (!entry || typeof entry.at !== 'number' || !('body' in entry)) return null
+    remember(key, entry)
+    return entry
+  } catch {
+    return null
+  }
+}
+
+async function write(key, body, text) {
+  const gen = generation
+  const entry = { at: Date.now(), body }
+  remember(key, entry)
+  if (text.length > MAX_BYTES) return
+  await prepare()
+  if (gen !== generation) return // cleared while this was being built
+  const file = path.join(DIR(), `${key}.json`)
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+  try {
+    await fs.promises.writeFile(tmp, `{"at":${entry.at},"body":${text}}`, 'utf8')
+    await fs.promises.rename(tmp, file)
+    // A clear that landed while this was being written must win.
+    if (gen !== generation) await fs.promises.unlink(file).catch(() => {})
+  } catch {
+    fs.promises.unlink(tmp).catch(() => {})
+  }
+}
+
+/** Forget every kept answer - the Refresh button. */
+export async function clearResponses() {
+  generation += 1
+  memory.clear()
+  await prepare()
+  for (const name of await fs.promises.readdir(DIR()).catch(() => [])) {
+    await fs.promises.unlink(path.join(DIR(), name)).catch(() => {})
+  }
+}
+
+/** Run the route, keeping what it sends. Resolves when it has answered. */
+async function runAndKeep(handler, req, res, key) {
+  const json = res.json.bind(res)
+  const gen = generation
+  res.json = (body) => {
+    try {
+      const status = res.statusCode ?? 200
+      const text = JSON.stringify(body)
+      if (gen === generation && worthKeeping(status, text)) write(key, body, text).catch(() => {})
+    } catch {
+      /* not serialisable: send it, keep nothing */
+    }
+    return json(body)
+  }
+  await handler(req, res)
+}
+
+/** The route again, behind the reader, as background work. */
+function refreshBehind(handler, req, key) {
+  if (inflight.has(key)) return
+  inflight.add(key)
+  const copy = {
+    replay: true,
+    method: req.method,
+    body: req.body,
+    query: req.query,
+    headers: {},
+    originalUrl: req.originalUrl,
+    path: req.path,
+    user: req.user,
+    scope: req.scope,
+  }
+  const res = {
+    statusCode: 200,
+    locals: {},
+    headersSent: false,
+    status(c) {
+      this.statusCode = c
+      return this
+    },
+    json() {
+      return this
+    },
+    set() {
+      return this
+    },
+    setHeader() {},
+    getHeader() {},
+    type() {
+      return this
+    },
+    send() {
+      return this
+    },
+  }
+  outsideRequest(() => {
+    setImmediate(() => {
+      runAndKeep(handler, copy, res, key)
+        .catch((err) => console.warn(`  [response-cache] refresh failed: ${String(err?.message).slice(0, 120)}`))
+        .finally(() => inflight.delete(key))
+    })
+  })
+}
+
+/** What was asked, briefly, for the timing log: window, split and filter counts. */
+export function askSummary(req) {
+  const src = (req.method === 'POST' ? req.body : req.query) ?? {}
+  const parts = []
+  if (src.dateFrom || src.dateTo) parts.push(`${src.dateFrom ?? ''}..${src.dateTo ?? ''}`)
+  const grain = Array.isArray(src.grain) ? src.grain : src.grain ? [src.grain] : []
+  if (grain.length) parts.push(`by ${grain.join('+')}`)
+  for (const k of ['locations', 'products', 'articles', 'categories']) {
+    if (Array.isArray(src[k]) && src[k].length) parts.push(`${k}:${src[k].length}`)
+  }
+  return parts.join(' ') || null
+}
+
+/** Every route wrapped here, by name - what the replay warmer runs. */
+export const rememberedRoutes = {}
+
+/**
+ * Wrap a read-only route. `req.refreshResponse` (set by the replay warmer)
+ * runs it and keeps the answer without serving a kept one.
+ */
+export function remembered(route, handler) {
+  const wrapped = async (req, res) => {
+    recordAsk(route, req)
+    tag('ask', askSummary(req))
+    if (!ENABLED || !req.user) return handler(req, res)
+    const key = keyOf(route, req)
+    if (!req.refreshResponse) {
+      const held = await read(key)
+      const age = held ? Date.now() - held.at : Infinity
+      const { revalidateMs, maxStaleMs } = policyFor(req)
+      if (held && age < maxStaleMs) {
+        if (age > revalidateMs) refreshBehind(handler, req, key)
+        tag('served', `kept ${Math.round(age / 1000)}s`)
+        res.setHeader?.('X-Data-As-Of', new Date(held.at).toISOString())
+        return res.json(held.body)
+      }
+    }
+    return runAndKeep(handler, req, res, key)
+  }
+  rememberedRoutes[route] = wrapped
+  return wrapped
+}

@@ -1,7 +1,55 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { config } from './config.js'
 import { note, timed } from './perf.js'
+import { onRead } from './db/driver.js'
 
 const store = new Map()
+
+/*
+ * How long the lookup currently being computed may be held - 1 Dec 2026.
+ *
+ * Set around every producer `cached` runs, and read by the Power BI client so
+ * it can keep the raw answer on disk for exactly that long (see
+ * powerbi/diskCache.js). The lifetime is the caller's decision - two minutes
+ * for a live window, an hour for a finished one - and this is how it reaches
+ * the layer underneath without threading a parameter through every lookup.
+ * A nested `cached` sets its own, so the innermost lookup's lifetime applies
+ * to the queries it makes.
+ */
+const lifetime = new AsyncLocalStorage()
+
+/** Milliseconds, or null outside any cached lookup. */
+export const cacheLifetime = () => lifetime.getStore()?.ttl ?? null
+
+const frame = (ttl) => ({ ttl, copy: false, parent: lifetime.getStore() ?? null })
+
+/**
+ * Run `fn` as if inside a cached lookup of `ms` lifetime, for a producer that
+ * keeps its own state instead of using `cached` (MC's month in progress), so
+ * its reads still survive a restart.
+ */
+export const withLifetime = (ms, fn) => lifetime.run(frame(ms), fn)
+
+/*
+ * WHICH ENTRIES READ THE LOCAL COPY - 2 Dec 2026.
+ *
+ * The copy is re-extracted every hour, and until now each extract ended in
+ * `clearCache()`: EVERY entry dropped, the Power BI, MC and Snowflake answers
+ * that never touched the copy included. That is why a finished window's
+ * one-hour lifetime never actually ran out - the hourly extract emptied it
+ * first - and why every hour every page went back to a cold build (Stock
+ * Article: three to eight minutes).
+ *
+ * So each lookup now records whether it read the copy - the database driver
+ * calls `markCopyRead` on every read - and passes that up to every lookup it
+ * is nested in, including through a cache hit on an entry that did. An
+ * extract drops exactly those (`clearCopyDependents`). Anything that cannot
+ * be shown not to have read it is treated as having read it.
+ */
+export function markCopyRead() {
+  for (let s = lifetime.getStore(); s && !s.copy; s = s.parent) s.copy = true
+}
+onRead(markCopyRead)
 
 /*
  * What a key is ABOUT, for the timing ledger.
@@ -44,9 +92,10 @@ function refresh(key, fn, ttl) {
   // Promise.resolve, not fn().then: some producers are synchronous now that the
   // local copy answers straight out of SQLite, and calling .then on an array
   // throws.
-  const promise = timed(labelFor(key), () => Promise.resolve().then(fn)).then(
+  const ctx = frame(ttl)
+  const promise = timed(labelFor(key), () => lifetime.run(ctx, () => Promise.resolve().then(fn))).then(
     (value) => {
-      store.set(key, { value, settled: value, hasSettled: true, expires: Date.now() + ttl })
+      store.set(key, { value, settled: value, hasSettled: true, expires: Date.now() + ttl, copy: ctx.copy })
       return value
     },
     (err) => {
@@ -84,6 +133,8 @@ export async function cached(key, fn, { seconds = null } = {}) {
 
   if (hit && hit.expires > now) {
     note('cache', 0)
+    if (hit.copy) markCopyRead()
+    if (hit.refreshing) return afterJoin(key, hit.value)
     return hit.value
   }
 
@@ -102,18 +153,43 @@ export async function cached(key, fn, { seconds = null } = {}) {
       refresh(key, fn, ttl).catch(() => {})
     }
     note('cache-stale', 0)
+    if (hit.copy) markCopyRead()
     return hit.settled
   }
 
   // Nothing usable to fall back on, so share one in-flight promise rather than
   // issuing a second identical query.
-  if (hit?.refreshing) return hit.value
+  if (hit?.refreshing) return afterJoin(key, hit.value)
 
   return refresh(key, fn, ttl)
 }
 
+/** Joining another caller's computation: learn whether it read the copy once it has. */
+function afterJoin(key, promise) {
+  return Promise.resolve(promise).then((v) => {
+    if (store.get(key)?.copy !== false) markCopyRead()
+    return v
+  })
+}
+
+/** Everything - the Refresh button, and tests. */
 export function clearCache() {
   store.clear()
+}
+
+/**
+ * Only what read the local copy - after an extract changed it. Anything still
+ * on its first computation is dropped too, since it cannot yet say.
+ */
+export function clearCopyDependents() {
+  let dropped = 0
+  for (const [key, e] of store) {
+    if (e.copy !== false || !e.hasSettled) {
+      store.delete(key)
+      dropped += 1
+    }
+  }
+  return dropped
 }
 
 /**

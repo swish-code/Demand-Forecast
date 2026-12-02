@@ -1,5 +1,6 @@
 import { config } from '../config.js'
 import { executeQuery } from './client.js'
+import { cached, SETTLED_TTL } from '../cache.js'
 
 /**
  * What actually left a warehouse and arrived at a brand's shops.
@@ -276,20 +277,33 @@ SUMMARIZECOLUMNS(
  * ordering gloves recognises 104900015. One query for the lot, because the list
  * is a few thousand rows and does not change between requests.
  */
+/*
+ * Cached for an hour - 1 Dec 2026. It was not cached at all, so the comment
+ * above was true and the code did not act on it: Stock Article called this once
+ * per brand through `siteOnlyRows`, nine bulk reads of the same list on every
+ * load, and perf.log showed them queueing ahead of everything else the page
+ * needed. Inside `cached` the raw answer is also kept on disk across restarts.
+ */
 export async function articleNames() {
   if (!isConfigured()) return new Map()
-  const rows = await executeQuery(
-    `EVALUATE SUMMARIZECOLUMNS(fact_outbound_line[Article No.], fact_outbound_line[Article], fact_outbound_line[Base Unit])`,
-    config.warehouse.datasetId,
-    { bulk: true, workspace: config.warehouse.workspaceId }
+  return cached(
+    'wh-article-names',
+    async () => {
+      const rows = await executeQuery(
+        `EVALUATE SUMMARIZECOLUMNS(fact_outbound_line[Article No.], fact_outbound_line[Article], fact_outbound_line[Base Unit])`,
+        config.warehouse.datasetId,
+        { bulk: true, workspace: config.warehouse.workspaceId }
+      )
+      const out = new Map()
+      for (const r of rows) {
+        const no = String(r['Article No.'] ?? '').trim()
+        if (!no || out.has(no)) continue
+        out.set(no, { name: String(r.Article ?? '').trim(), unit: String(r['Base Unit'] ?? '').trim() })
+      }
+      return out
+    },
+    { seconds: SETTLED_TTL }
   )
-  const out = new Map()
-  for (const r of rows) {
-    const no = String(r['Article No.'] ?? '').trim()
-    if (!no || out.has(no)) continue
-    out.set(no, { name: String(r.Article ?? '').trim(), unit: String(r['Base Unit'] ?? '').trim() })
-  }
-  return out
 }
 
 /**

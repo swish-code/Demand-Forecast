@@ -210,3 +210,32 @@ test('forecast quantities are NOT rounded - small daily values accumulate', asyn
   assert.equal(rounded, 0, 'the old rule threw all five days away')
   assert.equal(forecastQty(null, 100), null, 'a missing rate is still not a zero')
 })
+
+test('the day-indexed rate is bit-for-bit the Map-based rate', async () => {
+  const { incidenceRate, incidenceRateAt, addDays, datesBetween, LOOKBACK } = await import('./powerbiMethod.js')
+  const from = '2026-10-01'
+  const days = datesBetween(addDays(from, -LOOKBACK), '2026-10-31')
+  let seed = 7
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+  for (let trial = 0; trial < 200; trial++) {
+    const qty = new Map()
+    const orders = new Map()
+    const qs = new Float64Array(days.length)
+    const os = new Float64Array(days.length)
+    days.forEach((d, i) => {
+      if (rnd() < 0.6) {
+        const o = Math.floor(rnd() * 400)
+        orders.set(`L|${d}`, o)
+        os[i] = o
+      }
+      if (rnd() < 0.4) {
+        const q = rnd() < 0.1 ? 0.5 : Math.floor(rnd() * 30)
+        qty.set(`L|P|${d}`, q)
+        qs[i] = q
+      }
+    })
+    for (let i = LOOKBACK; i < days.length; i++) {
+      assert.equal(incidenceRateAt(qs, os, i), incidenceRate(qty, orders, 'L', 'P', days[i]), `${trial} ${days[i]}`)
+    }
+  }
+})

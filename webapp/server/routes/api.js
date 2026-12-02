@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { data } from '../data/index.js'
 import { DATA_DIR } from '../db/driver.js'
+import { remembered, clearResponses } from '../responseCache.js'
 import { pg } from '../db/accounts.js'
 import { buildContext, explain, trustNote } from '../insights/context.js'
 import {
@@ -158,6 +159,9 @@ export const api = Router()
 
 /** Wrap a handler so thrown errors reach the Express error middleware. */
 const handle = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next)
+
+/** A read-only route whose answers are kept and served again - see responseCache.js. */
+const handleKept = (route, fn) => handle(remembered(route, fn))
 
 
 // Health is deliberately public so a monitor can reach it without credentials;
@@ -1588,7 +1592,7 @@ api.get('/brands', requireAuth, handle(async (req, res) => {
  * is its own DAX query, so the summary page asking for the four it uses instead
  * of all nine is the single biggest saving on a page load.
  */
-api.all('/slicers', handle(async (req, res) => {
+api.all('/slicers', handleKept('slicers', async (req, res) => {
   const g = guardMany(req, res)
   if (!g) return
 
@@ -1686,7 +1690,7 @@ export function previousWindow(f) {
   return { ...f, dateFrom: iso(prevFrom), dateTo: iso(prevTo) }
 }
 
-api.all('/summary', handle(async (req, res) => {
+api.all('/summary', handleKept('summary', async (req, res) => {
   if (pageDenied(req, res, 'summary')) return
   const g = guardMany(req, res)
   if (!g) return
@@ -1891,7 +1895,7 @@ api.all('/summary', handle(async (req, res) => {
   })
 }))
 
-api.all('/product-level', handle(async (req, res) => {
+api.all('/product-level', handleKept('product-level', async (req, res) => {
   if (pageDenied(req, res, 'product')) return
   const g = guardMany(req, res)
   if (!g) return
@@ -4256,7 +4260,7 @@ function withRecipeKind(rows, filters) {
  * enough — rather than diagnosing the forecast, so it belongs to whoever can
  * see the warehouse pages at all.
  */
-api.all('/soh-trend', handle(async (req, res) => {
+api.all('/soh-trend', handleKept('soh-trend', async (req, res) => {
   if (pageDenied(req, res, 'warehouse')) return
   const g = guardMany(req, res)
   if (!g) return
@@ -4270,7 +4274,7 @@ api.all('/soh-trend', handle(async (req, res) => {
  * On the warehouse pages because it is the warehouse forecast's denominator —
  * every WH figure is the constant times this number.
  */
-api.all('/sales-runrate', handle(async (req, res) => {
+api.all('/sales-runrate', handleKept('sales-runrate', async (req, res) => {
   if (pageDenied(req, res, 'warehouse')) return
   const g = guardMany(req, res)
   if (!g) return
@@ -4287,7 +4291,7 @@ api.all('/sales-runrate', handle(async (req, res) => {
  * `scopedFilters` to its branches, so the answer cannot reach past the grant.
  * See insights/branchVariance.js for how each side is built.
  */
-api.all('/consumption/branch-monthly', handle(async (req, res) => {
+api.all('/consumption/branch-monthly', handleKept('consumption/branch-monthly', async (req, res) => {
   if (pageDenied(req, res, 'consumption')) return
   const g = guardMany(req, res)
   if (!g) return
@@ -4299,7 +4303,7 @@ api.all('/consumption/branch-monthly', handle(async (req, res) => {
  * Why PM and MC theoretical differ, read live from MC's Oracle - 24 Nov 2026.
  * See insights/theoreticalDrivers.js. Same page grant as the table it sits in.
  */
-api.all('/consumption/theoretical-drivers', handle(async (req, res) => {
+api.all('/consumption/theoretical-drivers', handleKept('consumption/theoretical-drivers', async (req, res) => {
   if (pageDenied(req, res, 'consumption')) return
   const g = guardMany(req, res)
   if (!g) return
@@ -4307,7 +4311,7 @@ api.all('/consumption/theoretical-drivers', handle(async (req, res) => {
   res.json(await theoreticalDrivers(g.parts, months))
 }))
 
-api.all('/warehouse-diagnostics', handle(async (req, res) => {
+api.all('/warehouse-diagnostics', handleKept('warehouse-diagnostics', async (req, res) => {
   if (req.user?.role !== 'admin') {
     res.status(403).json({ error: 'This analysis is available to administrators.' })
     return
@@ -4318,7 +4322,7 @@ api.all('/warehouse-diagnostics', handle(async (req, res) => {
 }))
 
 
-api.all('/warehouse-trend', handle(async (req, res) => {
+api.all('/warehouse-trend', handleKept('warehouse-trend', async (req, res) => {
   // The rail hides the tab; this refuses the request, which is what a bookmark
   // or a typed URL actually reaches.
   if (pageDenied(req, res, 'warehouse')) return
@@ -4475,7 +4479,7 @@ async function salesByDay(parts) {
  * there is not: every PREP step has a blank `Item No.`, and those are exactly
  * the rows somebody is most likely to be asking this question about.
  */
-api.all('/article-usage', handle(async (req, res) => {
+api.all('/article-usage', handleKept('article-usage', async (req, res) => {
   if (pageDenied(req, res, COMPONENT_PAGES)) return
   const g = guardMany(req, res)
   if (!g) return
@@ -5650,7 +5654,7 @@ export async function componentLevel(req, res) {
   })
 }
 
-api.all('/component-level', handle(componentLevel))
+api.all('/component-level', handleKept('component-level', componentLevel))
 
 /**
  * The production plan's measures across however many brands were asked for.
@@ -5691,7 +5695,7 @@ function mergePlanKpis(list) {
  * for it would ship several thousand article rows to draw a single card, so the
  * measures are fetched on their own.
  */
-api.all('/production-plan/kpis', handle(async (req, res) => {
+api.all('/production-plan/kpis', handleKept('production-plan/kpis', async (req, res) => {
   if (pageDenied(req, res, 'production')) return
   const g = guardMany(req, res)
   if (!g) return
@@ -5700,7 +5704,7 @@ api.all('/production-plan/kpis', handle(async (req, res) => {
   res.json({ kpis: mergePlanKpis(results) })
 }))
 
-api.all('/production-plan', handle(async (req, res) => {
+api.all('/production-plan', handleKept('production-plan', async (req, res) => {
   if (pageDenied(req, res, 'production')) return
   const g = guardMany(req, res)
   if (!g) return
@@ -5737,7 +5741,7 @@ const CONTEXT_DAYS = 30
 /** Only the calendar is needed here — an empty list skips every option query. */
 const DATE_ONLY = []
 
-api.all('/context', handle(async (req, res) => {
+api.all('/context', handleKept('context', async (req, res) => {
   if (pageDenied(req, res, 'summary')) return
   const g = guardMany(req, res)
   if (!g) return
@@ -5778,15 +5782,17 @@ api.all('/context', handle(async (req, res) => {
   res.json({ ...ctx, explanation: explain(ctx), trustNote: trustNote(ctx) })
 }))
 
-api.post('/cache/clear', (req, res) => {
+api.post('/cache/clear', handle(async (req, res) => {
   clearCache()
+  // The kept page answers too: Refresh means the figures as of now.
+  await clearResponses()
   // Refresh in the corner means "give me the current numbers", so it pulls the
   // recent days into the local copy as well. Deliberately not awaited: it is
   // nine queries against a capacity that may be throttling, and the page should
   // not sit on a spinner for it. The next request picks up whatever landed.
   refreshRecentAll()
   res.json({ ok: true, refreshing: true })
-})
+}))
 
 /** What the local copy holds, for the admin panel. */
 /*

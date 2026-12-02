@@ -1,5 +1,7 @@
-import { note, tag, timed } from '../perf.js'
+import { inRequest, note, tag, timed } from '../perf.js'
 import { config } from '../config.js'
+import { cacheLifetime } from '../cache.js'
+import { createDiskCache, keyFor } from './diskCache.js'
 import { getAccessToken } from './auth.js'
 import { HttpError } from './errors.js'
 
@@ -180,7 +182,21 @@ const MIN_IN_FLIGHT = 2
 let limit = MAX_IN_FLIGHT
 let inFlight = 0
 let cleanRun = 0
+/*
+ * Two queues, and the first always goes first - 1 Dec 2026.
+ *
+ * `waiting` is for queries a person is waiting on (made inside an API request);
+ * `background` is for the prewarm and the boot and nightly jobs. They used to
+ * share one first-come queue, and every boot starts those jobs twenty seconds
+ * in - which, with the dev server restarting every few minutes, is exactly when
+ * somebody is reloading the page. A warmer exists to save a reader time; it
+ * must not be the thing the reader queues behind.
+ *
+ * Background work is not starved for long: it gets every slot nobody is
+ * waiting for, and a page's queries finish in bursts.
+ */
 const waiting = []
+const background = []
 
 function throttled() {
   limit = Math.max(MIN_IN_FLIGHT, Math.floor(limit / 2))
@@ -198,24 +214,55 @@ function succeeded() {
   }
 }
 
-function acquire() {
-  if (inFlight < limit) {
-    inFlight++
-    return Promise.resolve()
-  }
-  return new Promise((resolve) => waiting.push(resolve))
+/*
+ * At most this many slots for background work, however many are free - 1 Dec
+ * 2026. Ordering the queue was not enough: the boot jobs are bulk extracts,
+ * and eight of them in flight slowed the CAPACITY itself, so a reader's query
+ * that got a slot straight away still took thirty seconds to answer.
+ */
+const BACKGROUND_SLOTS = Math.max(1, Number(process.env.PBI_BACKGROUND_SLOTS) || 2)
+let backgroundInFlight = 0
+
+/** A slot handed out: count it, and remember whose it was. */
+function grant(foreground) {
+  inFlight++
+  if (!foreground) backgroundInFlight++
 }
 
-function release() {
-  // Only hand the slot on if the gate has not narrowed underneath us.
-  if (inFlight <= limit && waiting.length) {
-    waiting.shift()()
-    return
+function acquire(foreground = inRequest()) {
+  // A background job does not jump in while a reader's query is queued, even
+  // if a slot is momentarily free - that slot is about to be theirs.
+  const free = inFlight < limit
+  if (foreground ? free : free && !waiting.length && backgroundInFlight < BACKGROUND_SLOTS) {
+    grant(foreground)
+    return Promise.resolve()
   }
+  return new Promise((resolve) => (foreground ? waiting : background).push(resolve))
+}
+
+/**
+ * The next caller to hand a slot to: readers first, then background work if it
+ * is under its share. Null when nobody eligible is waiting.
+ */
+function nextWaiter() {
+  if (waiting.length) return { resolve: waiting.shift(), foreground: true }
+  if (background.length && backgroundInFlight < BACKGROUND_SLOTS) {
+    return { resolve: background.shift(), foreground: false }
+  }
+  return null
+}
+
+/** Give back a slot held by a foreground or background caller. */
+function release(foreground) {
   inFlight--
-  if (inFlight < limit && waiting.length) {
-    inFlight++
-    waiting.shift()()
+  if (!foreground) backgroundInFlight--
+  // Hand slots on while the gate - which may have narrowed underneath us - has
+  // room and somebody eligible is waiting.
+  while (inFlight < limit) {
+    const next = nextWaiter()
+    if (!next) break
+    grant(next.foreground)
+    next.resolve()
   }
 }
 
@@ -253,11 +300,17 @@ const MAX_PER_MINUTE = Number(process.env.PBI_MAX_PER_MINUTE) || 100
 export function createRateLimiter(maxPerMinute, { now = Date.now, wait = sleep, windowMs = 60_000 } = {}) {
   const sent = []
   return {
-    async take() {
+    /*
+     * `reserve` is how much of the allowance this caller must leave untouched -
+     * background work passes BACKGROUND_RESERVE, so a burst of warming cannot
+     * spend the whole minute and leave a reader's first query paced behind it.
+     */
+    async take(reserve = 0) {
+      const cap = Math.max(1, maxPerMinute - reserve)
       for (;;) {
         const t = now()
         while (sent.length && t - sent[0] >= windowMs) sent.shift()
-        if (sent.length < maxPerMinute) {
+        if (sent.length < cap) {
           sent.push(t)
           return
         }
@@ -272,16 +325,71 @@ export function createRateLimiter(maxPerMinute, { now = Date.now, wait = sleep, 
 
 const perMinute = createRateLimiter(MAX_PER_MINUTE)
 
+/**
+ * How many of each minute's requests background work may not touch - so a
+ * reader arriving mid-warm always has some allowance to start with.
+ */
+const BACKGROUND_RESERVE = Math.min(
+  MAX_PER_MINUTE - 1,
+  Number(process.env.PBI_INTERACTIVE_RESERVE ?? 30)
+)
+
+/** One per process, like the gate - see diskCache.js. */
+const disk = createDiskCache()
+
 /** For diagnostics: what the gate has settled on. */
 export const concurrency = () => ({
   limit,
   inFlight,
   waiting: waiting.length,
+  waitingBackground: background.length,
   sentLastMinute: perMinute.size(),
   maxPerMinute: MAX_PER_MINUTE,
 })
 
 export async function executeQuery(dax, datasetId, { bulk = false, workspace = null } = {}) {
+  /*
+   * The answer the previous process already got, if it is still in date.
+   *
+   * Checked before the gate and the pacing, because the whole saving is not
+   * having to queue: a cold page after a restart re-asked sixty-odd questions
+   * through a hundred-a-minute allowance. Only queries made inside a cached()
+   * lookup have a lifetime, and only those are read or written here.
+   */
+  const lifetimeMs = cacheLifetime()
+  const diskKey = lifetimeMs ? keyFor(dax, datasetId, workspace) : null
+  if (diskKey) {
+    const held = await disk.read(diskKey, lifetimeMs)
+    if (held) {
+      note('pbi-disk', 0)
+      return held
+    }
+  }
+  const foreground = inRequest()
+  /*
+   * A reader's query with no cached() lookup around it: paid on every request
+   * and never kept anywhere. Named by its caller in the perf ledger, because on
+   * 1 Dec 2026 a warm Stock Article load still sent nine of these per request
+   * and nothing said where from.
+   */
+  if (foreground && !lifetimeMs) note(`pbi-uncached:${callerOf(new Error().stack)}`, 0)
+  const rows = await ask(dax, datasetId, { bulk, workspace, foreground })
+  // Not awaited: the reader should not wait on a disk write.
+  if (diskKey) disk.write(diskKey, rows, lifetimeMs).catch(() => {})
+  return rows
+}
+
+/** `file:line` of the first frame outside this module - for the perf ledger. */
+function callerOf(stack) {
+  for (const line of String(stack ?? '').split('\n').slice(1)) {
+    if (line.includes('powerbi/client.js') || line.includes('node:')) continue
+    const m = /server\/(.+?):(\d+):\d+\)?\s*$/.exec(line.replace(/\\/g, '/'))
+    if (m) return `${m[1]}:${m[2]}`
+  }
+  return 'unknown'
+}
+
+async function ask(dax, datasetId, { bulk, workspace, foreground }) {
   /*
    * Waiting for a slot is work, and it was invisible.
    *
@@ -296,7 +404,7 @@ export async function executeQuery(dax, datasetId, { bulk = false, workspace = n
    * `pbi 112x58000ms · pbi-wait 112x61000ms · pbi-429 7`, which says plainly
    * that more time went to queueing than to querying.
    */
-  await timed('pbi-wait', acquire)
+  await timed('pbi-wait', () => acquire(foreground))
   /*
    * Whether this call is currently occupying a slot.
    *
@@ -322,7 +430,7 @@ export async function executeQuery(dax, datasetId, { bulk = false, workspace = n
         // retry budget below - a query that waited its turn must not then give
         // up early on the first refusal.
         const pacedFrom = Date.now()
-        await timed('pbi-rate', perMinute.take)
+        await timed('pbi-rate', () => perMinute.take(foreground ? 0 : BACKGROUND_RESERVE))
         paced += Date.now() - pacedFrom
         const rows = await runQuery(dax, datasetId, bulk, workspace)
         succeeded()
@@ -390,9 +498,9 @@ export async function executeQuery(dax, datasetId, { bulk = false, workspace = n
          * more honest, because the gate now measures real pressure.
          */
         holding = false
-        release()
+        release(foreground)
         await sleep(wait)
-        await timed('pbi-wait', acquire)
+        await timed('pbi-wait', () => acquire(foreground))
         holding = true
       }
     }
@@ -401,7 +509,7 @@ export async function executeQuery(dax, datasetId, { bulk = false, workspace = n
     // is a request that spent its life behind a gate that had collapsed, which
     // is a different diagnosis from the same request reporting `gate 8`.
     tag('gate', limit)
-    if (holding) release()
+    if (holding) release(foreground)
   }
 }
 
@@ -499,4 +607,11 @@ function describeError(status, json) {
     return `Power BI throttled the request (429). It should clear on its own — press Retry. Raise CACHE_TTL or lower PBI_MAX_CONCURRENCY in .env if it keeps happening. Detail: ${detail}`
   }
   return `Power BI query failed (${status}): ${detail}`
+}
+
+/** Test seam: the gate itself, without the network. */
+export const _gateForTest = {
+  acquire,
+  release,
+  state: () => ({ inFlight, backgroundInFlight, limit, waiting: waiting.length, background: background.length }),
 }

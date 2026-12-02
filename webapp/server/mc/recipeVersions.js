@@ -304,6 +304,8 @@ async function readSignature() {
   return [h[0]?.T, p[0]?.N, p[0]?.H, x[0]?.N, x[0]?.H, l[0]?.N, l[0]?.H].join('|')
 }
 
+const giveWay = () => new Promise((resolve) => setImmediate(resolve))
+
 async function readMc(since) {
   const [rexRaw, edges, tree, prod, saves] = await Promise.all([
     mcSelect(
@@ -331,8 +333,16 @@ async function readMc(since) {
     edges.map((e) => ({ parent: e.REZ_ID, child: e.REZ_NR, ge: e.GE }))
   )
   if (dropped) console.log(`  [mc-recipes] ${dropped} explosion rows under sub-recipe lines with 0 base units left out, as MC posts them`)
+  /*
+   * The loops below give way to other requests every few thousand rows - 2 Dec
+   * 2026: run in one go, folding and hashing MC's whole explosion held the
+   * server for up to six seconds (CPU profile). The work and its order are
+   * unchanged.
+   */
+  let n = 0
   const lines = new Map()
   for (const r of rex) {
+    if ((++n & 8191) === 0) await giveWay()
     const id = String(r.REZ_ID)
     const art = canonArticle(r.ART_NUMMER)
     if (!art) continue
@@ -344,6 +354,7 @@ async function readMc(since) {
   for (const r of rexRaw) if (!lines.has(String(r.REZ_ID))) lines.set(String(r.REZ_ID), new Map())
   const recipes = new Map()
   for (const [id, m] of lines) {
+    if ((++n & 2047) === 0) await giveWay()
     const body = canonLines(m)
     recipes.set(id, { hash: hashOf(body), body })
   }
@@ -357,6 +368,7 @@ async function readMc(since) {
   const products = new Map()
   const changed = new Map()
   for (const p of prod) {
+    if ((++n & 4095) === 0) await giveWay()
     const rez = p.REZ_NR && String(p.REZ_NR) !== '0' ? String(p.REZ_NR) : null
     const body = {
       kst: String(p.KST_ID ?? ''),

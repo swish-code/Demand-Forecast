@@ -22,11 +22,16 @@ import { startCostingAlertSchedule } from './costing/alerts.js'
 import { startDigestSchedule } from './insights/digest.js'
 import { startMailSchedule } from './mail/runner.js'
 import { startPrewarm } from './warm.js'
+import { startReplayWarm } from './replayWarm.js'
+import { rememberedRoutes } from './responseCache.js'
+import { profileIfAsked } from './cpuProfile.js'
+import { loadScope } from './auth/middleware.js'
 import { startCubeSchedule, cubeState } from './cube/schedule.js'
 import { loadCoverage } from './cube/query.js'
 import { loadSalesPlans, salesPlans } from './insights/salesPlan.js'
 import { ensurePlanShape } from './cube/planShape.js'
 import { ensurePlanSource } from './cube/planSource.js'
+import { pg } from './db/accounts.js'
 
 /**
  * Give every saved plan the seasonal shape it needs, once, at boot.
@@ -101,6 +106,7 @@ const clientDist = path.join(__dirname, '..', 'client', 'dist')
  * no tables would fail in a way that looks like a bug rather than like a boot
  * still in progress.
  */
+await profileIfAsked().catch(() => false)
 await initDatabase()
 await loadOpenAlerts()
 // Plans first: `loadCoverage` widens each brand's calendar to cover a planned
@@ -472,6 +478,19 @@ const server = app.listen(config.port, async () => {
 
     if (startPrewarm()) {
       console.log('  Cache prewarm on — the pages the copy does not cover are fetched between requests')
+    }
+    // The Stock Article / Procurement requests people actually made, replayed
+    // as them before their answers expire - see replayWarm.js.
+    if (
+      !config.demoMode &&
+      startReplayWarm({
+        handlers: rememberedRoutes,
+        findUser: (id) =>
+          pg.get('SELECT id, email, name, role, status, department FROM users WHERE id = ?', [id]),
+        loadScope,
+      })
+    ) {
+      console.log('  Replay warm on — recently opened Stock Article views are kept ready')
     }
     console.log('')
   }

@@ -144,8 +144,19 @@ async function fromCopyOrLive(what, fromCopy, fromLive) {
  * hour and leaves everything touching today on the short default. See its own
  * note for why that is honest rather than merely faster.
  */
-const call = (name, f, ds, run, extra) =>
-  cached(`${ds || 'demo'}:${keyOf(name, f, extra)}`, run, { seconds: ttlForWindow(f?.dateTo) })
+const call = (name, f, ds, run, extra, { minSeconds = 0 } = {}) =>
+  cached(`${ds || 'demo'}:${keyOf(name, f, extra)}`, run, {
+    seconds: Math.max(ttlForWindow(f?.dateTo) ?? config.cacheTtl, minSeconds) || null,
+  })
+
+/*
+ * The slicers' option lists - branches, products, categories - are held half
+ * an hour even for a window reaching today (2 Dec 2026). They change when a
+ * product is launched, not while someone watches, and on the two-minute
+ * default every page of every reader re-asked them: 1,109 misses in a day,
+ * the slowest queued 137 seconds behind Stock Article's Power BI work.
+ */
+const SLICER_MIN_SECONDS = 1800
 
 export const data = {
   mode: config.demoMode ? 'demo' : 'powerbi',
@@ -184,7 +195,8 @@ export const data = {
         // Local values win where present; everything else is as the model gave it.
         return { ...live, ...local }
       },
-      need ? [...need].sort().join(',') : 'all'
+      need ? [...need].sort().join(',') : 'all',
+      { minSeconds: SLICER_MIN_SECONDS }
     ),
   // Derived from the copy the same way /summary derives them, so the two pages
   // cannot show different totals for the same window.

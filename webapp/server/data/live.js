@@ -54,7 +54,13 @@ export function isTypeMismatch(err) {
  * later is covered without anybody noticing it had to be.
  */
 export async function componentLevelRows(filters, datasetId, grain) {
-  const bulk = { bulk: heavy(grain) }
+  /*
+   * Always the bulk time limit - 1 Dec 2026. A month's recipe explosion for a
+   * brand is a big query even at month grain: on 1 Dec, with the capacity
+   * busy, ten of them averaged 31 seconds and Stock Article failed with "did
+   * not answer within 25s. Tried 2 times." for an answer that was on its way.
+   */
+  const bulk = { bulk: true }
   try {
     return await executeQuery(dax.componentLevelQuery(filters, grain), datasetId, bulk)
   } catch (err) {

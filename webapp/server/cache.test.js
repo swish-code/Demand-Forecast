@@ -87,3 +87,47 @@ test('the stale-while-revalidate window is still in force', () => {
   assert.ok(/const STALE_WINDOWS = \d+/.test(src))
   assert.ok(/note\('cache-stale', 0\)/.test(src), 'a stale serve must still be counted')
 })
+
+/*
+ * The lifetime reaches the layer underneath - 1 Dec 2026.
+ *
+ * The Power BI client keeps a raw answer on disk for exactly as long as the
+ * lookup that asked for it may be held (powerbi/diskCache.js). If this stops
+ * reaching it, nothing is persisted and restarts go back to costing a minute.
+ */
+test('a cached lookup tells the code inside it how long its answer may live', async () => {
+  const { cached, cacheLifetime } = await import('./cache.js')
+  assert.equal(cacheLifetime(), null, 'nothing outside a lookup')
+  let seen = 'unset'
+  await cached(`lifetime-test:${Math.random()}`, async () => {
+    await Promise.resolve()
+    seen = cacheLifetime()
+    return 1
+  }, { seconds: 600 })
+  assert.equal(seen, 600_000)
+
+  let inner = 'unset'
+  await cached(`lifetime-outer:${Math.random()}`, () =>
+    cached(`lifetime-inner:${Math.random()}`, async () => {
+      inner = cacheLifetime()
+      return 1
+    }, { seconds: 60 }), { seconds: 3600 })
+  assert.equal(inner, 60_000, 'the innermost lookup decides')
+})
+
+test('an extract drops only the lookups that read the copy - directly, nested, or through a hit', async () => {
+  const { cached, markCopyRead, clearCopyDependents } = await import('./cache.js')
+  let runs = { copy: 0, upstream: 0, outer: 0, later: 0 }
+  const copyLookup = () => cached('t-copy', async () => (runs.copy++, markCopyRead(), 1), { seconds: 60 })
+  const upstream = () => cached('t-upstream', async () => (runs.upstream++, 2), { seconds: 60 })
+  const outer = () => cached('t-outer', async () => (runs.outer++, (await copyLookup()) + (await upstream())), { seconds: 60 })
+  // Computed after the copy lookup is already held: it only ever HITS it.
+  const later = () => cached('t-later', async () => (runs.later++, await copyLookup()), { seconds: 60 })
+  await outer()
+  await later()
+  clearCopyDependents()
+  await outer()
+  await later()
+  await upstream()
+  assert.deepEqual(runs, { copy: 2, upstream: 1, outer: 2, later: 2 })
+})

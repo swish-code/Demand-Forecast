@@ -179,10 +179,18 @@ export const salesFromSnowflake = (code) => SNOWFLAKE_SALES.has(String(code ?? '
 
 /** One PLU written one way: "0102" and "102" are the same id. */
 export function canonPlu(v) {
+  // Remembered per raw value: the BigInt round trip, run once per till line,
+  // was a measurable share of the server's longest freezes (CPU profile, 2 Dec
+  // 2026), and a brand has a few thousand distinct codes against a million lines.
+  const hit = canonSeen.get(v)
+  if (hit !== undefined) return hit
   const s = String(v ?? '').trim()
-  if (!s) return ''
-  return /^\d+$/.test(s) ? String(BigInt(s)) : s
+  const out = !s ? '' : /^\d+$/.test(s) ? String(BigInt(s)) : s
+  if (canonSeen.size > 200_000) canonSeen.clear()
+  canonSeen.set(v, out)
+  return out
 }
+const canonSeen = new Map()
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 const nextDay = (iso) => new Date(Date.parse(`${iso}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
@@ -297,6 +305,60 @@ export function snowflakeSalesDaily(code, from, to) {
   const f = String(from ?? '').slice(0, 10)
   const t = String(to ?? '').slice(0, 10)
   if (!DAY.test(f) || !DAY.test(t) || t < f) throw new Error(`Bad window ${from}..${to}`)
+  /*
+   * Read a calendar month at a time, and keep each month - 1 Dec 2026.
+   *
+   * Every caller asks for a window reaching 45+ days back, so two windows a
+   * month apart overlap by most of their length, and each was a separate read
+   * of 10-20 MB. Stock Article's store forecast builds October AND September
+   * (the usage factor's month) for nine brands: eighteen reads of two and a
+   * half months each, through a three-connection pool, which is what kept its
+   * column on "building..." for ten minutes and more.
+   *
+   * Whole months are fetched and the days outside [from, to] dropped. A day's
+   * lines are folded from that day's rows alone (`foldSales` per day, below),
+   * so a window assembled from months is exactly the window read at once.
+   */
+  return Promise.all(monthsOf(f, t).map(([mf, mt]) => salesDailyMonth(brand, schema, mf, mt))).then(
+    async (parts) => {
+      // Joined in pieces, giving way between them: three months are 700,000
+      // lines for Yelo, and doing it in one go held the server.
+      const out = []
+      let n = 0
+      for (const part of parts) {
+        for (const r of part) {
+          if (r.day >= f && r.day <= t) out.push(r)
+          if ((++n & 65535) === 0) await giveWay()
+        }
+      }
+      return out
+    }
+  )
+}
+
+/** Let the server answer whoever is waiting before carrying on. */
+const giveWay = () => new Promise((resolve) => setImmediate(resolve))
+
+/** [first, last] of every calendar month [from, to] touches. */
+export function monthsOf(from, to) {
+  const out = []
+  let [y, m] = from.split('-').map(Number)
+  const [ty, tm] = to.split('-').map(Number)
+  while (y < ty || (y === ty && m <= tm)) {
+    const mm = String(m).padStart(2, '0')
+    const last = new Date(Date.UTC(y, m, 0)).getUTCDate()
+    out.push([`${y}-${mm}-01`, `${y}-${mm}-${String(last).padStart(2, '0')}`])
+    m += 1
+    if (m > 12) {
+      m = 1
+      y += 1
+    }
+  }
+  return out
+}
+
+/** One brand's daily sales for one calendar month [f, t], cached by month. */
+function salesDailyMonth(brand, schema, f, t) {
   return cached(
     `sfsalesday:${brand}:${f}:${t}`,
     async () => {
@@ -322,7 +384,10 @@ export function snowflakeSalesDaily(code, from, to) {
         byDay.set(r.D, list)
       }
       const out = []
-      for (const [day, list] of byDay) for (const l of foldSales(list, brand).lines) out.push({ day, ...l })
+      for (const [day, list] of byDay) {
+        for (const l of foldSales(list, brand).lines) out.push({ day, ...l })
+        await giveWay() // a day at a time, so a month never holds the server
+      }
       return out
     },
     { seconds: ttlFor(t) }

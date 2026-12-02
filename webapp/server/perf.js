@@ -79,6 +79,16 @@ export function note(kind, ms) {
   ledger.kinds.set(kind, held)
 }
 
+/**
+ * Whether this code is running on behalf of an API request, as opposed to a
+ * timer - the prewarm, the boot backfills, the nightly jobs. The Power BI
+ * client uses it to serve the person waiting before the job that is not.
+ */
+export const inRequest = () => Boolean(store.getStore())
+
+/** Run `fn` as background work even when called from inside a request. */
+export const outsideRequest = (fn) => store.exit(fn)
+
 /** Time `fn` and record it. The value passes through untouched. */
 export async function timed(kind, fn) {
   if (!store.getStore()) return fn()
@@ -96,8 +106,47 @@ export function tag(key, value) {
   if (ledger) ledger.meta = { ...ledger.meta, [key]: value }
 }
 
+/*
+ * EVENT-LOOP STALLS - 2 Dec 2026.
+ *
+ * A request that did 13ms of work took 10.9s to answer that morning, and a
+ * sign-in timed out: the process was busy on something synchronous and could
+ * not answer anybody. The per-request ledger cannot see that - nothing it
+ * times is running - so a tick every 100ms measures how late it fires. Each
+ * request's line carries the stalled time inside it (`stall`), and stalls of
+ * two seconds or more go to DATA_DIR/loop-stalls.log with the time they ended.
+ */
+const TICK_MS = 100
+const stalls = [] // { end, ms }
+let lastTick = Date.now()
+if (PERF) {
+  setInterval(() => {
+    const now = Date.now()
+    const late = now - lastTick - TICK_MS
+    lastTick = now
+    if (late < 250) return
+    stalls.push({ end: now, ms: late })
+    if (stalls.length > 500) stalls.shift()
+    if (late >= 2000) {
+      fs.promises
+        .appendFile(path.join(DATA_DIR, 'loop-stalls.log'), `${JSON.stringify({ at: new Date(now).toISOString(), ms: late, pid: process.pid })}
+`)
+        .catch(() => {})
+    }
+  }, TICK_MS).unref?.()
+}
+
+/** Milliseconds the process spent unable to answer anybody between `from` and now. */
+function stalledSince(from) {
+  let ms = 0
+  for (const s of stalls) if (s.end >= from) ms += Math.min(s.ms, s.end - from)
+  return ms
+}
+
 function report(ledger) {
   const total = Date.now() - ledger.started
+  const stall = stalledSince(ledger.started)
+  if (stall) ledger.kinds.set('stall', { n: 1, ms: stall })
   const parts = [...ledger.kinds.entries()]
     .sort((a, b) => b[1].ms - a[1].ms)
     .map(([kind, v]) => (v.ms ? `${kind} ${v.n}x${v.ms}ms` : `${kind} ${v.n}`))

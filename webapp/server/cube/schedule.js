@@ -6,7 +6,7 @@ import { pg } from '../db/accounts.js'
 import { backfillAll, backfillBrand, backfillWide, refreshAllPlans, refreshAllRecent, refreshSalesValues, coverage, rebuildRollup, vacuum, pruneSalesVintages } from './extract.js'
 import { refreshAllOutbound, refreshSiteOutbound, repairOutboundRollup } from './outbound.js'
 import { refreshAllSalesOnly } from './salesOnly.js'
-import { clearCache } from '../cache.js'
+import { clearCache, clearCopyDependents } from '../cache.js'
 import { loadCoverage } from './query.js'
 import { refreshPlanShapes } from './planShape.js'
 import { refreshPlanSources } from './planSource.js'
@@ -124,7 +124,7 @@ async function guarded(label, run) {
     }
 
     // Anything already answered from the old rows is now out of date.
-    clearCache()
+    clearCopyDependents() // only what read the copy - see cache.js
     lastError = null
     last = { label, at: Date.now(), seconds: Math.round((Date.now() - started) / 1000) }
     return result
@@ -578,7 +578,7 @@ async function salesValuesIfEmpty() {
    * the table was empty would keep being served from the cache, blank, after
    * the numbers behind it had arrived.
    */
-  clearCache()
+  clearCopyDependents()
 
   const all = [...results, ...extra]
   const rows = all.reduce((n, r) => n + (r.rows ?? 0), 0)
