@@ -246,6 +246,9 @@ const PAGES = [
      * be a slicer again, which is what `nodeType` is doing back in the list.
      */
     lockResponsibility: 'Central Warehouse',
+    // Prod. type opens on RAW - 2 Dec 2026, on request. A default, not a
+    // lock: the reader can pick another type or clear it. See `defaultNodeTypes`.
+    defaultNodeTypes: ['RAW'],
     /*
      * `product` was removed on 1 Oct 2026, on request.
      *
@@ -558,6 +561,8 @@ const PAGES = [
        * direct. See `responsibility.js`.
        */
       lockResponsibility: 'Central Kitchen / CPU',
+      // Prod. type opens on PA - 2 Dec 2026, on request. A default, not a lock.
+      defaultNodeTypes: ['PA'],
       /*
        * Prep steps are shown here AND on Swish Bakery, deliberately.
        *
@@ -642,6 +647,8 @@ const PAGES = [
        */
       // Pinned by department from 18 Nov 2026 - see the note on Production.
       lockResponsibility: 'Swish Bakery',
+      // Prod. type opens on PA - 2 Dec 2026, on request. A default, not a lock.
+      defaultNodeTypes: ['PA'],
       // Shared with the Production page - see the note there.
       prepShared: true,
       // `lockNodeTypes` removed 18 Nov 2026 - see the note on Production.
@@ -1243,6 +1250,24 @@ export default function App({ session, onSignedOut }) {
     if (pages.length && !pages.some((p) => p.id === tab)) setTab(pages[0].id)
   }, [pages, tab])
 
+  /*
+   * A page's DEFAULT Prod. type - 2 Dec 2026, on request: Stock Article opens
+   * on RAW, Production and Swish Bakery on PA.
+   *
+   * Applied each time the page is opened, then left to the reader. Filter
+   * state is shared across pages, so leaving a page that set one clears it
+   * again - otherwise Stock Article's RAW would follow the reader onto
+   * Warehouse Insights, which has the same slicer and no default of its own.
+   */
+  const defaultedFrom = useRef(null)
+  useEffect(() => {
+    const want = page?.defaultNodeTypes
+    const came = defaultedFrom.current
+    defaultedFrom.current = want?.length ? page.id : null
+    if (want?.length) setFilters((f) => ({ ...f, nodeTypes: want }))
+    else if (came) setFilters((f) => ({ ...f, nodeTypes: [] }))
+  }, [page?.id])
+
   useEffect(() => setInspecting(false), [tab])
   // The rail shows the reports; the guide is reachable from the Overview.
   const navPages = useMemo(() => pages.filter((p) => !p.hidden), [pages])
@@ -1716,6 +1741,7 @@ export default function App({ session, onSignedOut }) {
                 selectedBrands={brandCodes}
                 onBrandChange={setBrandCodes}
                 onNeedOptions={noteListOpened}
+                defaults={{ nodeTypes: page.defaultNodeTypes }}
               />
             </div>
           )}
@@ -1809,6 +1835,7 @@ export default function App({ session, onSignedOut }) {
                 selectedBrands={brandCodes}
                 onBrandChange={setBrandCodes}
                 onNeedOptions={noteListOpened}
+                defaults={{ nodeTypes: page.defaultNodeTypes }}
                 dateLabel={null}
               />
             )}

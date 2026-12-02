@@ -212,7 +212,7 @@ const ALL = [
   ['Location', 'All'],
   ['Product', 'All'],
   ['Article', 'All'],
-  ['Prod. type', 'All'],
+  ['Prod. type', 'RAW'],
   ['Supply', 'Warehouse'],
   ['Status', 'Active'],
   ['Recipe', 'All'],
@@ -360,7 +360,7 @@ const STEPS = [
             <Slicer label="Location" value="All" n="✕" />
             <Slicer label="Product" value="All" n="✕" />
             <Slicer label="Article" value="All" n="✕" />
-            <Slicer label="Prod. type" value="All" />
+            <Slicer label="Prod. type" value="RAW" />
           </>
         }
       />

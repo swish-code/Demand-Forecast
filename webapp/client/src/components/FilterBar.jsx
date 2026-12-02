@@ -211,12 +211,20 @@ export function FilterBar({
   onBrandChange,
   onNeedOptions,
   tools,
+  // A page's own starting selection (Prod. type on Stock Article, Production
+  // and Swish Bakery): Reset returns to it, and holding it is not "applied".
+  defaults = {},
 }) {
   const set = (patch) => setFilters((f) => ({ ...f, ...patch }))
   const visible = SLICERS.filter((s) => show.includes(s.id))
+  const atDefault = (key) => {
+    const v = (filters[key] ?? []).map(String)
+    const d = (defaults?.[key] ?? []).map(String)
+    return v.length === d.length && v.every((x) => d.includes(x))
+  }
 
   const anyApplied =
-    visible.some((s) => (filters[s.key] ?? []).length > 0) ||
+    visible.some((s) => !atDefault(s.key)) ||
     (show.includes('prepStatus') && (filters.prepStatus ?? []).length > 0) ||
     (show.includes('date') &&
       (filters.dateFrom !== filters.defaultFrom || filters.dateTo !== filters.defaultTo))
@@ -230,7 +238,7 @@ export function FilterBar({
       articles: [],
       items: [],
       recipeGroups: [],
-      nodeTypes: [],
+      nodeTypes: defaults?.nodeTypes ?? [],
       categories: [],
       supply: [],
       channels: [],
