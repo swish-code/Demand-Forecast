@@ -14,6 +14,7 @@ import { loadSalesPlans, salesPlans } from '../insights/salesPlan.js'
 import { raise, clear } from '../insights/alerts.js'
 import { buildAllLocalForecasts } from '../insights/localForecast.js'
 import { buildAllYearForecasts } from '../insights/yearForecast.js'
+import { warmRawL1 } from '../insights/rawL1Forecast.js'
 
 /**
  * Keeping the local copy current.
@@ -740,6 +741,11 @@ async function refreshShapesForPlannedYears() {
     // The next-year product forecast the Products page reads for 2027 - see
     // insights/yearForecast.js. Its own task, built on boot if stale.
     detached('year forecast', () => buildAllYearForecasts())
+    // Stock Article's RAW Level-1 PM forecast, built ahead of the page for
+    // the last three months and refreshed every 5 hours, inside its 6-hour
+    // cache - see insights/rawL1Forecast.js.
+    detached('raw l1 forecast', () => warmRawL1())
+    setInterval(() => detached('raw l1 forecast', () => warmRawL1()), 5 * 3_600_000).unref?.()
     setInterval(
       () => detached('recent refresh', refreshRecentAll),
       REFRESH_MINUTES * 60_000

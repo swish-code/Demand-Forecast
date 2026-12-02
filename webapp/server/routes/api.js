@@ -71,6 +71,7 @@ import { narrowToBrands } from '../insights/brandScope.js'
  */
 import { level1ByArticle, level1ByArticleMonth, level1ForecastByArticle } from '../insights/recipeLevel.js'
 import { pmByArticle } from '../insights/powerbiMethod.js'
+import { rawL1ForecastByArticle } from '../insights/rawL1Forecast.js'
 import { snowflakeSalesDaily } from '../snowflake/foodicsSales.js'
 
 /**
@@ -308,10 +309,27 @@ async function withOracleConsumption(
    * (see mc/consumptionLive.js, which reproduced Power BI's August-October
    * figures to the unit, all nine brands, both columns). No fallback to Power
    * BI: when MC cannot be read the page's MC figures are missing and the log
-   * says why.
+   * says why. (The other pages read MC as well from 1 Dec 2026 - see below.)
    */
-  const byArticleRead = fullTable ? mcConsumptionByArticle : oracleConsumptionByArticle
-  const trendRead = fullTable ? mcConsumptionTrend : oracleConsumptionTrend
+  /*
+   * PRODUCTION AND STOCK ARTICLE READ MC TOO - 1 Dec 2026, on request: "make
+   * production page read consumption directly from MC". The same MC reads, so
+   * every page shows the same consumption and a month MC has counted appears
+   * without waiting for the Power BI table to be refreshed. Unlike Variance
+   * Analysis these pages fall back to the Power BI table when MC cannot be read
+   * (not configured here, or down): a figure from the older copy beats a blank
+   * column on a page people order from.
+   */
+  const mcFirst = (mc, pbi, label) => async (args) => {
+    if (fullTable) return mc(args)
+    const v = await mc(args).catch((err) => {
+      console.warn(`  [${label}] MC unavailable, using Power BI: ${String(err.message).slice(0, 90)}`)
+      return null
+    })
+    return v ?? pbi(args)
+  }
+  const byArticleRead = mcFirst(mcConsumptionByArticle, oracleConsumptionByArticle, 'consumption')
+  const trendRead = mcFirst(mcConsumptionTrend, oracleConsumptionTrend, 'consumption-trend')
   const [held, trend, live] = await Promise.all([
     byArticleRead({
       from: filters?.dateFrom ?? null,
@@ -3382,6 +3400,41 @@ async function withPaScopeForecast(rows, brand, filters, grain = {}) {
 }
 
 /**
+ * Stock Article's RAW Level-1 PM forecast, stamped once per article per brand
+ * as `PM_Forecast_L1` - 1 Dec 2026. Brand level only, like the consumption it
+ * is compared with, so a branch or day split leaves it blank.
+ */
+async function withRawL1Forecast(rows, brand, filters, grain = {}, { wait = false } = {}) {
+  if (grain.location || grain.date) return rows.map((r) => ({ ...r, PM_Forecast_L1: null }))
+  /*
+   * Not allowed to hold the page. A cold build reads Snowflake and MC and
+   * takes 40-130s a brand (measured 1 Dec 2026), so after 20s the rows go out
+   * without it and the build finishes into its 6-hour cache for the next load.
+   */
+  const building = rawL1ForecastByArticle(brand.code, {
+    from: filters?.dateFrom ?? null,
+    to: filters?.dateTo ?? null,
+  })
+  const PENDING = Symbol('pending')
+  // A background rebuild (replay, or a kept answer refreshed behind a reader)
+  // has nobody waiting, so it waits for the column - otherwise it could never
+  // leave a whole answer behind for the next reader.
+  const byArticle = wait
+    ? await building
+    : await Promise.race([building, new Promise((resolve) => setTimeout(() => resolve(PENDING), 20_000).unref?.())])
+  // Still building: say so, so the page shows it and asks again shortly.
+  if (byArticle === PENDING) return rows.map((r) => ({ ...r, PM_Forecast_L1: null, PM_Forecast_L1_Pending: true }))
+  if (!byArticle?.size) return rows.map((r) => ({ ...r, PM_Forecast_L1: null }))
+  const claimed = new Set()
+  return rows.map((r) => {
+    const article = canonArticle(r['Item No.'])
+    if (!article || claimed.has(article) || !byArticle.has(article)) return { ...r, PM_Forecast_L1: null }
+    claimed.add(article)
+    return { ...r, PM_Forecast_L1: byArticle.get(article) }
+  })
+}
+
+/**
  * The PA forecast built from site history, beside the recipe explosion.
  *
  * A SECOND forecast, not a replacement: `Component_Forecast_Qty` is untouched
@@ -5102,6 +5155,10 @@ export async function componentLevel(req, res) {
    * skipped.
    */
   const wantSite = !omit.has('site')
+  const wantRawL1 = (() => {
+    const src = req.method === 'POST' ? req.body || {} : req.query || {}
+    return src.rawL1 === true || String(src.rawL1 ?? '') === 'true'
+  })()
 
   /*
    * Which production sources this request is really asking for.
@@ -5367,9 +5424,15 @@ export async function componentLevel(req, res) {
      * Power BI read behind it. The read is cached per brand per month and is
      * shared with Variance Analysis, which already asks the same question.
      */
-    const withPaScope = sourcesAsked?.length
+    const withPaScope0 = sourcesAsked?.length
       ? await withPaScopeForecast(withOutbound, brand, f, grain)
       : withOutbound
+    /*
+     * Stock Article's RAW Level-1 PM forecast - 1 Dec 2026. Only when the page
+     * asks (`rawL1`), so Production, Procurement and the integration route do
+     * not pay for it. See insights/rawL1Forecast.js.
+     */
+    const withPaScope = wantRawL1 ? await withRawL1Forecast(withPaScope0, brand, f, grain, { wait: Boolean(req.replay) }) : withPaScope0
 
     /*
      * Only stamped when the table is actually split by brand: carrying it

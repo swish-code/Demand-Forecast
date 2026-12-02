@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, fmtInt, fmtQty, fmtPct, fmtDate, downloadCsv } from '../api.js'
 import { isFutureWindow } from '../window.js'
 import { useData } from '../useData.js'
@@ -624,6 +624,70 @@ const COLUMNS = [
       ) : (
         fmtQty(v)
       ),
+  },
+  {
+    /*
+     * STOCK ARTICLE ONLY - 1 Dec 2026. The Product mix forecast of RAW articles
+     * at Level 1 (what goes directly to stores), from the server's
+     * `rawL1ForecastByArticle`: Power BI's forecast method over every till PLU
+     * x MC's store recipe. Stamped once per article per brand.
+     */
+    key: 'PM_Forecast_L1',
+    label: 'PM Forecast (store)',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    total: 'sum',
+    renderTotal: fmtQty,
+    hint:
+      'The Product mix forecast of what stores actually receive - RAW articles at Level 1 and PA (prepared) articles - built to be compared with store consumption. Units: Power BI’s forecast method (incidence rate × forecast orders) over every PLU the tills sold. Recipe: MC’s store recipe, the lines MC books against an outlet for each sale (a PLU MC lacks uses the recipe file’s Level 1 RAW and stop-at-PA lines). Then each article’s usage factor from the last counted month - its consumption ÷ its forecast, pulled towards 1.0 for small articles - which carries the store’s yield, waste and off-recipe use; it never sees the month being forecast. No rounding. Brand level only. Filter Prod. type to RAW or PA to read each level.',
+    render: (v, row) =>
+      v === null || v === undefined ? (
+        row?.PM_Forecast_L1_Pending ? (
+          <span className="muted" title="This brand's forecast is still being built (it reads Snowflake and MC). The page refreshes itself until it is in.">
+            building…
+          </span>
+        ) : (
+          <span className="muted" title="Not a RAW Level 1 article, or the forecast could not be built for this window.">
+            –
+          </span>
+        )
+      ) : (
+        fmtQty(v)
+      ),
+  },
+  {
+    /*
+     * STOCK ARTICLE ONLY - 1 Dec 2026, on request: an accuracy between Product
+     * mix Forecast qty and Consumption, in the Shop consumption band. The
+     * production pages drop it (they have Cons_Acc on the stop-at-PA basis).
+     *
+     *   1 - |Forecast qty - Consumption| / MAX(the two)
+     *
+     * Scored per article in `stampSiteAcc` - forecast summed over the
+     * article's recipe rows against its one consumption figure - and shown on
+     * each of the article's rows.
+     */
+    key: 'SA_Cons_Acc',
+    label: 'Consumption Acc%',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    hint:
+      'How close PM Forecast (L1 RAW) came to what the shops actually used: 1 − |Forecast − Consumption| ÷ Consumption, per article. The total is 1 − Σ|Forecast − Consumption| ÷ Σ Consumption over every RAW Level-1 article on the page - total quantities and absolute variance, not an average of percentages. An article with a forecast and no consumption counts as consumption 0. Blank for articles outside RAW Level 1, when no consumption has been counted for the window yet, or when the view is split by day or branch.',
+    render: (v) =>
+      v === null || v === undefined ? (
+        <span
+          className="muted"
+          title="Nothing to score: no consumption on record, both sides are zero, or the view is split by day or by branch, which is finer than consumption is known."
+        >
+          –
+        </span>
+      ) : (
+        fmtPct(v, 1)
+      ),
+    total: (list) => saConsAccTotal(list),
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
   },
   {
     /*
@@ -2497,6 +2561,32 @@ const consAccTotal = (list) => {
   }
   return weight > 0 ? sum / weight : null
 }
+/**
+ * Stock Article's Consumption Acc% footer: the same rule as `consAccTotal`,
+ * scored on the full Product mix Forecast qty instead of the PA basis.
+ */
+const saConsAccTotal = (list) => {
+  /*
+   * 1 - SUM|F - A| / SUM A over the RAW Level-1 articles on screen (1 Dec
+   * 2026, on request: total quantities and absolute variance, not an average
+   * of percentages). F and A sit on the same anchor row per article, so each
+   * article counts once. A forecast with no consumption row counts as A = 0 -
+   * but only once some consumption has been counted for the window, or a month
+   * MC has not counted yet would score every article as a total miss.
+   */
+  const counted = list.some((r) => r.Shop_Consumption !== null && r.Shop_Consumption !== undefined)
+  if (!counted) return null
+  let A = 0
+  let gap = 0
+  for (const r of list) {
+    if (r.PM_Forecast_L1 === null || r.PM_Forecast_L1 === undefined) continue
+    const f = Number(r.PM_Forecast_L1) || 0
+    const a = Number(r.Shop_Consumption) || 0
+    A += a
+    gap += Math.abs(f - a)
+  }
+  return A > 0 ? 1 - gap / A : null
+}
 const siteAcc = (forecast, outbound, bounded = true) => {
   if (forecast === null || forecast === undefined) return null
   if (outbound === null || outbound === undefined) return null
@@ -2566,7 +2656,12 @@ export function ComponentLevel({
     [hiddenCols]
   )
 
-  const request = useMemo(() => ({ ...filters, grain }), [filters, grain])
+  // Stock Article asks for its RAW Level-1 PM forecast (1 Dec 2026); the
+  // production pages do not, so they pay nothing for it.
+  const request = useMemo(
+    () => ({ ...filters, grain, ...(noWarehouse ? {} : { rawL1: true }) }),
+    [filters, grain, noWarehouse]
+  )
 
   const { data, error, loading, reload } = useData(api.componentLevel, request, {
     enabled: ready,
@@ -2577,6 +2672,21 @@ export function ComponentLevel({
   // Already at the requested grain: asking for Branch or Date changes the
   // query, so there is nothing left to fold together here.
   const rows = data?.rows ?? []
+
+  /*
+   * Stock Article: while any brand's PM Forecast (L1 RAW) is still being built
+   * on the server, ask again every 30 seconds until it is in (1 Dec 2026) -
+   * a cold build takes up to two minutes a brand, and the table is not held
+   * for it.
+   */
+  const l1Pending = !noWarehouse && rows.some((r) => r.PM_Forecast_L1_Pending)
+  const reloadRef = useRef(reload)
+  reloadRef.current = reload
+  useEffect(() => {
+    if (!l1Pending || loading) return undefined
+    const t = setTimeout(() => reloadRef.current(), 30_000)
+    return () => clearTimeout(t)
+  }, [l1Pending, loading, data])
 
   const busy = loading || !ready
 
@@ -2955,8 +3065,18 @@ export function ComponentLevel({
   const DIMENSIONS = ['Date', 'LocationID', 'CHAINID', 'Source', 'Recipe Group', 'Item', 'Node Type', 'Category', 'BU', 'Item No.', 'WH_Rounded', 'Pack_Size', 'Pack_Unit']
 
   const visibleDims = useMemo(
-    () => DIMENSIONS.filter((k) => !hiddenCols.includes(k)),
-    [hiddenCols]
+    () =>
+      DIMENSIONS.filter(
+        (k) =>
+          !hiddenCols.includes(k) &&
+          /*
+           * Stock Article does not split by recipe group - 1 Dec 2026, on
+           * request. Consumption and the warehouse figures are per article,
+           * so the rows fold to one per article whatever a saved view says.
+           */
+          !(k === 'Recipe Group' && !noWarehouse)
+      ),
+    [hiddenCols, noWarehouse]
   )
 
   /**
@@ -2998,7 +3118,75 @@ export function ComponentLevel({
    */
   const stampSiteAcc = useCallback(
     (rows) => {
-      if (!noWarehouse) return rows
+      if (!noWarehouse) {
+        /*
+         * CONSUMPTION ON STOCK ARTICLE - 1 Dec 2026, on request.
+         *
+         * This column ONLY. The page's standing instruction not to change is
+         * lifted for `Shop_Consumption` and for nothing else: `Site_Acc` keeps
+         * the pinned behaviour described above, and `PM_Forecast_PA` and
+         * `Cons_Acc` stay filtered out below, so the score and its basis are
+         * untouched here.
+         *
+         * The quantity already arrives - the server stamps `Sys_Consumption`
+         * on every component-level row for both halves of the page set - so
+         * this derives the column rather than fetching anything new.
+         *
+         * THE SAME TWO BLANKING RULES THE PRODUCTION PAGES USE, because they
+         * are properties of the figure and not of the page. Oracle knows
+         * consumption per article per brand per calendar MONTH and no finer:
+         * split by day and there is nothing to apportion, split by branch and
+         * one brand's whole usage would land on whichever branch happens to
+         * hold the anchor row and read as that branch's own.
+         */
+        if (visibleDims.includes('Date') || visibleDims.includes('LocationID'))
+          return rows.map((r) => ({ ...r, Shop_Consumption: null, PM_Forecast_L1: null, SA_Cons_Acc: null }))
+        /*
+         * Anchored on ONE row per article, exactly as the server anchors it,
+         * so the column's `total: 'sum'` counts each article once. Brand joins
+         * the key only when the table is split by brand - two brands' rows for
+         * one article carry two different figures and must not be pooled.
+         */
+        const byBrand = visibleDims.includes('CHAINID')
+        const keyOf = (r) =>
+          `${String(r['Item No.'] ?? '').trim() || String(r.Item ?? '').trim()}${
+            byBrand ? `|${String(r.CHAINID ?? '')}` : ''
+          }`
+        const used = new Map()
+        // PM Forecast (L1 RAW), stamped once per article per brand by the
+        // server; summed per key so a fold across brands adds them.
+        const forecast = new Map()
+        for (const r of rows) {
+          const key = keyOf(r)
+          if (!key) continue
+          if (r.PM_Forecast_L1 !== null && r.PM_Forecast_L1 !== undefined)
+            forecast.set(key, (forecast.get(key) ?? 0) + Number(r.PM_Forecast_L1))
+          if (r.Sys_Consumption === null || r.Sys_Consumption === undefined) continue
+          used.set(key, (used.get(key) ?? 0) + Number(r.Sys_Consumption))
+        }
+        const placed = new Set()
+        return rows.map((r) => {
+          const key = keyOf(r)
+          const total = key ? used.get(key) : undefined
+          const f = key ? forecast.get(key) : undefined
+          /*
+           * Forecast, consumption and score on ONE row per article (reported 1
+           * Dec 2026: a score on a row without its consumption reads as
+           * nonsense). Score: 1 - |F - A| / A, the footer's formula for one
+           * article; blank outside RAW Level 1 or with nothing consumed.
+           */
+          if ((total === undefined && f === undefined) || placed.has(key))
+            return { ...r, Shop_Consumption: null, PM_Forecast_L1: null, SA_Cons_Acc: null }
+          placed.add(key)
+          const score = f === undefined || total === undefined || !(total > 0) ? null : 1 - Math.abs(f - total) / total
+          return {
+            ...r,
+            Shop_Consumption: total ?? null,
+            PM_Forecast_L1: f ?? null,
+            SA_Cons_Acc: score,
+          }
+        })
+      }
       /*
        * Unchanged: a date-split view cannot score any of this.
        *
@@ -3268,6 +3456,16 @@ export function ComponentLevel({
       // Open_PO_Qty is counted once per article - see `__whOnce` above.
       held.Open_PO_Value = add(held.Open_PO_Value, r.Open_PO_Value)
       held.Store_SOH = add(held.Store_SOH, r.Store_SOH)
+      /*
+       * Shop consumption, Stock Article - 1 Dec 2026. Stamped once per article
+       * per brand, so summing counts each brand once; keeping the first row's
+       * value lost every other brand's consumption when Brand is not shown.
+       */
+      if (!noWarehouse) {
+        held.Sys_Consumption = add(held.Sys_Consumption, r.Sys_Consumption)
+        held.PM_Forecast_L1 = add(held.PM_Forecast_L1, r.PM_Forecast_L1)
+        if (r.PM_Forecast_L1_Pending) held.PM_Forecast_L1_Pending = true
+      }
       /*
        * The stock rule's answer, folded for readers who have no quantity.
        *
@@ -3586,31 +3784,54 @@ export function ComponentLevel({
     return counts
   }
 
-  // Counted against what the other band is already showing, so the numbers
+  /*
+   * A third row: CONSUMPTION accuracy - 2 Dec 2026, on request. Stock Article
+   * scores its store forecast against MC consumption (`SA_Cons_Acc`); the
+   * production pages score PM Forecast (PA) against it (`Cons_Acc`). Either
+   * sits on one row per article, so the other rows of an article count as
+   * Not scored, exactly as the column beside it shows them blank.
+   */
+  const consKey = noWarehouse ? 'Cons_Acc' : 'SA_Cons_Acc'
+  const [consBand, setConsBand] = useState(null)
+
+  /** The rows every chosen band admits, leaving out the one being counted. */
+  const narrowBy = (rows, skip) => {
+    let out = rows
+    for (const [picked, key] of [
+      [band, 'WH_Accuracy'],
+      [fcstBand, 'Sales_Accuracy'],
+      [consBand, consKey],
+    ]) {
+      if (!picked || key === skip) continue
+      const b = BANDS.find((x) => x.key === picked)
+      if (b) out = out.filter((r) => inBand(r, b, key))
+    }
+    return out
+  }
+
+  // Counted against what the other bands are already showing, so the numbers
   // describe the rows you would actually get rather than the whole table.
   const bandCounts = useMemo(
-    () => countBands(fcstBand ? grouped.filter((r) => inBand(r, BANDS.find((x) => x.key === fcstBand), 'Sales_Accuracy')) : grouped, 'WH_Accuracy'),
+    () => countBands(narrowBy(grouped, 'WH_Accuracy'), 'WH_Accuracy'),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- BANDS is constant
-    [grouped, fcstBand]
+    [grouped, fcstBand, consBand, consKey]
   )
 
   const fcstBandCounts = useMemo(
-    () => countBands(band ? grouped.filter((r) => inBand(r, BANDS.find((x) => x.key === band), 'WH_Accuracy')) : grouped, 'Sales_Accuracy'),
+    () => countBands(narrowBy(grouped, 'Sales_Accuracy'), 'Sales_Accuracy'),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- BANDS is constant
-    [grouped, band]
+    [grouped, band, consBand, consKey]
   )
 
-  /** What the table shows: the chosen band, or everything. */
+  const consBandCounts = useMemo(
+    () => countBands(narrowBy(grouped, consKey), consKey),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- BANDS is constant
+    [grouped, band, fcstBand, consKey]
+  )
+
+  /** What the table shows: the chosen bands, or everything. */
   const banded = useMemo(() => {
-    let out = grouped
-    if (band) {
-      const b = BANDS.find((x) => x.key === band)
-      if (b) out = out.filter((r) => inBand(r, b, 'WH_Accuracy'))
-    }
-    if (fcstBand) {
-      const b = BANDS.find((x) => x.key === fcstBand)
-      if (b) out = out.filter((r) => inBand(r, b, 'Sales_Accuracy'))
-    }
+    let out = narrowBy(grouped, null)
     /*
      * Only rows that carry a warehouse score can be on either side of this.
      * A recipe line with no WH ACC% at all is neither stock-covered nor
@@ -3625,7 +3846,7 @@ export function ComponentLevel({
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps -- BANDS is constant
-  }, [grouped, band, fcstBand, covered])
+  }, [grouped, band, fcstBand, consBand, consKey, covered])
 
   /*
    * What the table reports it is showing. Declared here rather than beside the
@@ -4122,7 +4343,11 @@ export function ComponentLevel({
        * the recipes, which is a question about the menu rather than about
        * production, and it repeated for every row of an article.
        */
-      list = list.filter((c) => c.key !== 'Sales_Day_Accuracy')
+      // `SA_Cons_Acc` is Stock Article's own (1 Dec 2026); these pages score
+      // consumption with Cons_Acc on the stop-at-PA basis.
+      list = list.filter(
+        (c) => c.key !== 'Sales_Day_Accuracy' && c.key !== 'SA_Cons_Acc' && c.key !== 'PM_Forecast_L1'
+      )
 
       /*
        * The two sections, and their names on THIS page only - 29 Sep 2026.
@@ -4278,11 +4503,44 @@ export function ComponentLevel({
            * a question this page does not ask. Filtered rather than never
            * stamped, so the server keeps one code path for both pages - the
            * same arrangement the four Site_* columns above use.
+           *
+           * CONSUMPTION STAYS FROM 1 DEC 2026, on request - `Shop_Consumption`
+           * is no longer dropped here. The reasoning above still holds for the
+           * other two: the SCORE and the PA forecast it is built on remain the
+           * production pages' own, so this page gains the measured quantity
+           * without gaining a second accuracy column beside the warehouse one.
            */
-          c.key !== 'Shop_Consumption' &&
           c.key !== 'PM_Forecast_PA' &&
-          c.key !== 'Cons_Acc'
+          c.key !== 'Cons_Acc' &&
+          /*
+           * No Recipe group on Stock Article - 1 Dec 2026, on request. Off the
+           * table and out of Build view; the rows fold to one per article
+           * (see `visibleDims`). The production pages keep it.
+           */
+          c.key !== 'Recipe Group'
       )
+
+      /*
+       * Store consumption sits right after the Warehouse band - 1 Dec 2026, on
+       * request ("bring store consumption next to warehouse tab"). It is not in
+       * COLUMN_ORDER, so it would otherwise sort to the far right. Placed here,
+       * on this page only, so the production pages keep their own order.
+       */
+      // With its Consumption Acc% straight after it, the band's two columns.
+      const consumption = ['PM_Forecast_L1', 'Shop_Consumption', 'SA_Cons_Acc']
+        .map((k) => list.find((c) => c.key === k))
+        .filter(Boolean)
+      if (consumption.length) {
+        const rest = list.filter((c) => !consumption.includes(c))
+        // The end of the FIRST run of Warehouse columns - the band on screen.
+        // A few 'wh' columns are not in COLUMN_ORDER and sort to the very end,
+        // so "the last 'wh' column" could be at the far right.
+        let at = rest.findIndex((c) => c.group === 'wh')
+        if (at !== -1) {
+          while (rest[at + 1]?.group === 'wh') at++
+          list = [...rest.slice(0, at + 1), ...consumption, ...rest.slice(at + 1)]
+        }
+      }
 
       /*
        * Actual ACC% is left exactly as Stock Article already had it.
@@ -4751,7 +5009,14 @@ export function ComponentLevel({
                 * used. Production pages only: on Stock Article the warehouse
                 * band already measures the journey these articles take.
                 */
-              ...(noWarehouse ? { shopuse: { label: 'Shop consumption', help: HELP.shopuse } } : {}),
+              /*
+               * On Stock Article too from 1 Dec 2026, on request - the band
+               * carries only `Consumption` there, since the score and its PA
+               * basis stay filtered out, so the heading gives that one column
+               * a home and a collapse control rather than leaving it ungrouped
+               * and therefore permanently on screen.
+               */
+              shopuse: { label: 'Shop consumption', help: HELP.shopuse },
               ...(noWarehouse ? {} : { wh: { label: 'Warehouse', help: HELP.wh } }),
               /*
                 * The two comparisons and their score, given a heading of their
@@ -4855,7 +5120,15 @@ export function ComponentLevel({
             total={grouped.length}
             onPick={(k) => setFcstBand(fcstBand === k ? null : k)}
           />
-          {(band || fcstBand) && (
+          <BandChart
+            label="CONSUMPTION ACC%"
+            bands={BANDS}
+            counts={consBandCounts}
+            active={consBand}
+            total={grouped.length}
+            onPick={(k) => setConsBand(consBand === k ? null : k)}
+          />
+          {(band || fcstBand || consBand) && (
             <span className="bands__note">
               Showing {fmtInt(banded.length)} of {fmtInt(grouped.length)} — the CSV and the totals
               row follow this selection.
