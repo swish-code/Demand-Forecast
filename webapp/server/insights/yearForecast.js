@@ -32,12 +32,31 @@
  * quantity computed on read, so a year costs ~10k x 7 rates and ~12k orders a
  * brand rather than millions of rows. Separate tables: the Local product
  * forecast page keeps reproducing the model exactly.
+ *
+ * WHERE IT IS STORED - SNOWFLAKE, from 2 Dec 2026.
+ *
+ * It used to be this server's own Postgres, which made the forecast a build job
+ * each machine had to run for itself; a machine that had not run it answered
+ * 2027 with a blank page and no error. The store is now shared - see
+ * `insights/yearForecastStore.js` for what moved and why. This file still owns
+ * the METHOD; it no longer owns a database.
  */
-import { pg } from '../db/accounts.js'
 import { config } from '../config.js'
 import { executeQuery } from '../powerbi/client.js'
 import { cached } from '../cache.js'
 import { weekday, aovFrom, ordersFrom } from './localForecast.js'
+import {
+  claimYearBuild,
+  ensureYearTables,
+  releaseOwnStaleLocks,
+  releaseYearBuild,
+  replaceYearForecast,
+  yearCoverage,
+  yearMetaAll,
+  yearStoreConfigured,
+  yearStoreMissing,
+  yearUnitRows,
+} from './yearForecastStore.js'
 
 const DAY = 86_400_000
 const CAP = 100_000 // Power BI's executeQueries row cap; a result this size may be cut short
@@ -117,42 +136,6 @@ export function spineRate({ rows, locDen, anchor, dow, skipWeek1 = false }) {
   const drastic =
     last7Rate !== null && blended !== null && blended !== 0 && Math.abs(last7Rate - blended) / blended > 0.2
   return drastic ? last7Rate : blended
-}
-
-/* ------------------------------------------------------------------ storage */
-
-let ready = null
-function ensureTables() {
-  ready ??= pg
-    .exec(
-      `CREATE TABLE IF NOT EXISTS year_forecast_rate (
-         brand TEXT NOT NULL, location TEXT NOT NULL, plu TEXT NOT NULL,
-         product TEXT NOT NULL DEFAULT '', dow SMALLINT NOT NULL,
-         rate DOUBLE PRECISION NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'model',
-         PRIMARY KEY (brand, location, plu, dow));
-       CREATE TABLE IF NOT EXISTS year_forecast_orders (
-         brand TEXT NOT NULL, location TEXT NOT NULL, date TEXT NOT NULL,
-         total_sales DOUBLE PRECISION NOT NULL DEFAULT 0, aov DOUBLE PRECISION, orders DOUBLE PRECISION,
-         PRIMARY KEY (brand, location, date));
-       CREATE INDEX IF NOT EXISTS idx_yfo_brand_date ON year_forecast_orders(brand, date);
-       CREATE TABLE IF NOT EXISTS year_forecast_meta (
-         brand TEXT PRIMARY KEY, built_at TEXT, model_today TEXT, orders_from TEXT, orders_to TEXT,
-         model_rates INTEGER NOT NULL DEFAULT 0, added_rates INTEGER NOT NULL DEFAULT 0,
-         order_rows INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');`
-    )
-    .catch((err) => {
-      ready = null
-      throw err
-    })
-  return ready
-}
-
-async function insertMany(table, cols, rows, chunk = 400) {
-  for (let i = 0; i < rows.length; i += chunk) {
-    const part = rows.slice(i, i + chunk)
-    const marks = part.map(() => `(${cols.map(() => '?').join(', ')})`).join(', ')
-    await pg.run(`INSERT INTO ${table} (${cols.join(', ')}) VALUES ${marks}`, part.flat())
-  }
 }
 
 /* ------------------------------------------------------------------ build */
@@ -313,51 +296,104 @@ SUMMARIZECOLUMNS('FORECAST (2)'[BRANCH], 'FORECAST (2)'[DATE],
     const ts = Number(val(r, 'ts'))
     if (!loc || !date || !Number.isFinite(ts)) continue
     const aov = aovFrom(aovByLoc.get(loc) ?? [], date)
-    orderRows.push([brand.code, loc, date, ts, aov, aov === null ? null : ordersFrom(ts, aov)])
+    /*
+     * The weekday is STORED, in the same column order as `ORDER_COLS`.
+     *
+     * It is what the rate is keyed by, and writing it here - with the same
+     * `weekday()` the rates use - means the read join is a plain equality
+     * instead of two database engines having to agree about which day of the
+     * week 2027-03-29 is.
+     */
+    orderRows.push([brand.code, loc, date, weekday(date), ts, aov, aov === null ? null : ordersFrom(ts, aov)])
   }
 
   return { brand, today, end, model, added, orderRows }
 }
 
-/** Build one brand: compute it, then replace what is stored for it. */
-export async function buildYearForecast(brandCode) {
-  await ensureTables()
-  const { brand, today, end, model, added, orderRows } = await computeYearForecast(brandCode)
-  const rateRows = []
+/** The stored rate rows for a computed forecast, in `RATE_COLS` order. */
+export function rateRowsFrom(brandCode, model, added) {
+  const rows = []
   for (const [src, map] of [['model', model], ['30-day', added]]) {
     for (const [k, c] of map) {
       const [plu, loc] = k.split('|')
-      for (const [dow, rate] of Object.entries(c.dow)) rateRows.push([brand.code, loc, plu, c.product, Number(dow), rate, src])
+      for (const [dow, rate] of Object.entries(c.dow)) {
+        rows.push([String(brandCode), loc, plu, c.product ?? '', Number(dow), rate, src])
+      }
     }
   }
-  await pg.tx(async () => {
-    await pg.run('DELETE FROM year_forecast_rate WHERE brand = ?', [brand.code])
-    await pg.run('DELETE FROM year_forecast_orders WHERE brand = ?', [brand.code])
-    await insertMany('year_forecast_rate', ['brand', 'location', 'plu', 'product', 'dow', 'rate', 'source'], rateRows)
-    await insertMany('year_forecast_orders', ['brand', 'location', 'date', 'total_sales', 'aov', 'orders'], orderRows)
-    await pg.run(
-      `INSERT INTO year_forecast_meta (brand, built_at, model_today, orders_from, orders_to, model_rates, added_rates, order_rows, note)
-       VALUES (?,?,?,?,?,?,?,?,?)
-       ON CONFLICT (brand) DO UPDATE SET built_at = EXCLUDED.built_at, model_today = EXCLUDED.model_today,
-         orders_from = EXCLUDED.orders_from, orders_to = EXCLUDED.orders_to, model_rates = EXCLUDED.model_rates,
-         added_rates = EXCLUDED.added_rates, order_rows = EXCLUDED.order_rows, note = EXCLUDED.note`,
-      [brand.code, new Date().toISOString(), today, today, end, model.size, added.size, orderRows.length, '']
-    )
+  return rows
+}
+
+/** Build one brand: compute it, then replace what is stored for it in Snowflake. */
+export async function buildYearForecast(brandCode) {
+  const { brand, today, end, model, added, orderRows } = await computeYearForecast(brandCode)
+  const rateRows = rateRowsFrom(brand.code, model, added)
+  await replaceYearForecast({
+    brand: brand.code,
+    rateRows,
+    orderRows,
+    meta: {
+      modelToday: today,
+      ordersFrom: today,
+      ordersTo: end,
+      modelRates: model.size,
+      addedRates: added.size,
+      orderRows: orderRows.length,
+      note: '',
+    },
   })
-  coverage = null
   return { brand: brand.code, today, end, modelCombos: model.size, addedCombos: added.size, orderRows: orderRows.length }
 }
 
-/** Every brand that is missing or older than `maxAgeHours`; one failure does not stop the rest. */
-export async function buildAllYearForecasts({ force = false, maxAgeHours = 20 } = {}) {
-  await ensureTables()
-  const meta = new Map((await pg.all('SELECT brand, built_at FROM year_forecast_meta', [])).map((r) => [r.brand, r.built_at]))
+/**
+ * Every brand that is missing or older than `maxAgeHours`; one failure does not
+ * stop the rest.
+ *
+ * THE STORE IS SHARED NOW, so freshness is read from Snowflake and a brand
+ * another server is already building is skipped rather than built twice. On a
+ * single server that changes nothing; on several it is the difference between
+ * one pass over Power BI and one pass per machine.
+ */
+export async function buildAllYearForecasts({ force = false, maxAgeHours = 20, by = hostLabel() } = {}) {
+  if (!yearStoreConfigured()) {
+    console.warn(`  [year forecast] not built: Snowflake is not configured (${yearStoreMissing().join(', ')})`)
+    return [{ error: `Snowflake is not configured: ${yearStoreMissing().join(', ')}` }]
+  }
+  await ensureYearTables()
+  const started = Date.now()
+  // A claim this machine left behind when it last stopped is ours to drop; see
+  // `releaseOwnStaleLocks`. Never anybody else's.
+  await releaseOwnStaleLocks(HOST, process.pid).catch(() => 0)
+  const meta = new Map((await yearMetaAll()).map((r) => [r.brand, r]))
   const out = []
   for (const b of config.brands ?? []) {
     if (!b.datasetId) continue
-    const at = meta.get(b.code)
-    if (!force && at && Date.now() - Date.parse(at) < maxAgeHours * 3_600_000) continue
+    const m = meta.get(b.code)
+    if (!force && m?.built_at && Date.now() - Date.parse(m.built_at) < maxAgeHours * 3_600_000) continue
+    let claimed = false
     try {
+      claimed = await claimYearBuild(b.code, by)
+      if (!claimed) {
+        console.log(`  [year forecast] ${b.code}: another server is building it (${m?.locked_by ?? 'unknown'})`)
+        out.push({ brand: b.code, skipped: 'locked' })
+        continue
+      }
+      /*
+       * Did somebody else finish this brand while we worked down the list?
+       *
+       * The claim only stops two servers building the SAME brand at the SAME
+       * moment. Nine brands take a quarter of an hour, so server B can easily
+       * reach brand five after server A has already built it and released the
+       * lock - and `force` would otherwise send it to Power BI for a second
+       * copy of an answer that is minutes old. Anything built since this pass
+       * began is this pass's own work, whoever did it.
+       */
+      const fresh = (await yearMetaAll()).find((r) => r.brand === b.code)
+      if (fresh?.built_at && Date.parse(fresh.built_at) >= started) {
+        await releaseYearBuild(b.code).catch(() => {})
+        out.push({ brand: b.code, skipped: 'already built this pass' })
+        continue
+      }
       const built = await buildYearForecast(b.code)
       console.log(
         `  [year forecast] ${b.code}: built to ${built.end} - ${built.modelCombos} item-branch rates, ${built.orderRows} branch-days`
@@ -366,20 +402,65 @@ export async function buildAllYearForecasts({ force = false, maxAgeHours = 20 } 
     } catch (err) {
       console.warn(`  [year forecast] ${b.code}: ${String(err.message).slice(0, 160)}`)
       out.push({ brand: b.code, error: err.message })
+      // A failed build must not hold the claim until it expires - the next
+      // server to come along should be free to try.
+      if (claimed) await releaseYearBuild(b.code).catch(() => {})
     }
   }
   return out
 }
 
+/** This machine, as a build claim names it. */
+const HOST = process.env.HOSTNAME || process.env.COMPUTERNAME || 'server'
+
+/** Who holds a build claim, for the log line on the other server. */
+function hostLabel() {
+  return `${HOST}:${process.pid}`
+}
+
 /* ------------------------------------------------------------------ read */
 
-let coverage = null
+const DATE10 = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * Is this a window THIS forecast owns, so that falling back would be wrong?
+ *
+ * One calendar year, after the year the server is in. The model's own
+ * `Forecast_Product_Table` stops at the end of the current year, so for such a
+ * window Power BI returns an empty table WITH NO ERROR ATTACHED - which is
+ * precisely the silent blank page this module exists to prevent. A window this
+ * returns true for is answered from Snowflake or refused out loud; it is never
+ * quietly handed to a source that cannot answer it.
+ *
+ * Deliberately NOT `isPlannedYearWindow`: that one needs the sales plans to
+ * have loaded, and a forecast's routing must not depend on whether an unrelated
+ * table was read at boot.
+ */
+export function needsYearForecast(f, now = new Date()) {
+  const from = String(f?.dateFrom ?? '').slice(0, 10)
+  const to = String(f?.dateTo ?? '').slice(0, 10)
+  if (!DATE10.test(from) || !DATE10.test(to)) return false
+  const a = Number(from.slice(0, 4))
+  if (a !== Number(to.slice(0, 4))) return false
+  return a > now.getUTCFullYear()
+}
+
+/** The error a covered-but-unbuilt window raises, instead of an empty table. */
+export function yearForecastUnavailable(code, f) {
+  const year = String(f?.dateFrom ?? '').slice(0, 4)
+  const why = yearStoreConfigured()
+    ? 'it has not been built in Snowflake yet'
+    : `Snowflake is not configured (${yearStoreMissing().join(', ')})`
+  return new Error(
+    `The ${year} forecast for ${code} is not available: ${why}. ` +
+      'It is built nightly into the YEAR_FORECAST_* tables and on boot when stale; ' +
+      'Power BI holds nothing past the current year, so there is nothing to fall back to.'
+  )
+}
+
 async function coverageOf(code) {
-  if (!coverage) {
-    await ensureTables()
-    coverage = new Map((await pg.all('SELECT brand, orders_from, orders_to FROM year_forecast_meta', [])).map((r) => [r.brand, r]))
-  }
-  return coverage.get(String(code))
+  const m = await yearCoverage(code)
+  return m ? { orders_from: m.ordersFrom, orders_to: m.ordersTo } : undefined
 }
 
 /**
@@ -387,12 +468,18 @@ async function coverageOf(code) {
  * after the current one (a planned year), wholly inside what was built.
  */
 export async function yearForecastCovers(code, f) {
-  const from = String(f?.dateFrom ?? '').slice(0, 10)
-  const to = String(f?.dateTo ?? '').slice(0, 10)
-  if (!from || !to || from.slice(0, 4) !== to.slice(0, 4)) return false
+  /*
+   * The year test comes FIRST, and it is pure.
+   *
+   * Every request for a current-year window - which is nearly all of them -
+   * must leave here without touching Snowflake at all. That is what keeps the
+   * 2026 pages exactly as they were: this whole module is unreachable for them.
+   */
+  if (!needsYearForecast(f)) return false
+  const from = String(f.dateFrom).slice(0, 10)
+  const to = String(f.dateTo).slice(0, 10)
   const m = await coverageOf(code)
   if (!m?.orders_from || !m?.orders_to) return false
-  if (Number(from.slice(0, 4)) <= Number(String(m.orders_from).slice(0, 4))) return false
   return from >= m.orders_from && to <= m.orders_to
 }
 
@@ -403,23 +490,7 @@ export async function yearForecastCovers(code, f) {
  * product filter matches any of its names.
  */
 export async function yearForecastProductRows(code, f, grain = {}) {
-  const where = ['o.brand = ?', 'o.date >= ?', 'o.date <= ?', 'o.orders IS NOT NULL']
-  const params = [String(code), String(f.dateFrom).slice(0, 10), String(f.dateTo).slice(0, 10)]
-  if (f.locations?.length) {
-    where.push(`o.location IN (${f.locations.map(() => '?').join(', ')})`)
-    params.push(...f.locations.map(String))
-  }
-  const by = ['r.plu', 'r.product', ...(grain.location ? ['o.location'] : []), ...(grain.date ? ['o.date'] : [])]
-  const rows = await pg.all(
-    `SELECT ${by.join(', ')}, SUM(ROUND((r.rate * o.orders)::numeric, 0)) AS qty
-       FROM year_forecast_orders o
-       JOIN year_forecast_rate r
-         ON r.brand = o.brand AND r.location = o.location
-        AND r.dow = EXTRACT(ISODOW FROM o.date::date)
-      WHERE ${where.join(' AND ')}
-      GROUP BY ${by.join(', ')}`,
-    params
-  )
+  const rows = await yearUnitRows(code, f, { grain, withProduct: true })
   const wanted = f.products?.length ? new Set(f.products.map(String)) : null
   const merged = new Map()
   for (const r of rows) {
@@ -448,6 +519,42 @@ export async function yearForecastProductRows(code, f, grain = {}) {
     })
   }
   return out
+}
+
+/* ------------------------------------------------------- overview cards */
+
+/*
+ * The Overview's two time/branch cards, from the same published build as the
+ * Products table - 2 Dec 2026.
+ *
+ * They were the last 2027 readers still asking Power BI, whose product table
+ * ends on 31 December of the current year, so the trend line ran flat at zero
+ * and the branch bars were empty while the Products page beside them showed
+ * four million units. One forecast, read one way, by every card on the page.
+ *
+ * `Actual_Qty` is 0 rather than null because nothing has sold in a future year
+ * and these cards plot a number; the Products page's own 2027 rows have said
+ * the same since the day this module was written.
+ */
+
+/** Overview trend: one row a day, `{ Date, Actual_Qty, Forecast_Qty }`, oldest first. */
+export async function yearForecastTrendRows(code, f) {
+  const units = await yearUnitRows(code, f, { grain: { date: true }, withProduct: false })
+  const byDate = new Map()
+  for (const u of units) byDate.set(u.date, (byDate.get(u.date) ?? 0) + u.qty)
+  return [...byDate]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([date, qty]) => ({ Date: date, Actual_Qty: 0, Forecast_Qty: qty }))
+}
+
+/** Overview by-branch: `{ LocationID, Actual_Qty, Forecast_Qty }`, heaviest first. */
+export async function yearForecastLocationRows(code, f) {
+  const units = await yearUnitRows(code, f, { grain: { location: true }, withProduct: false })
+  const byLoc = new Map()
+  for (const u of units) byLoc.set(u.location, (byLoc.get(u.location) ?? 0) + u.qty)
+  return [...byLoc]
+    .sort((a, b) => b[1] - a[1])
+    .map(([location, qty]) => ({ LocationID: location, Actual_Qty: 0, Forecast_Qty: qty }))
 }
 
 /* ------------------------------------------------------- product mix (articles) */
@@ -553,23 +660,15 @@ export function explodeYearComponents(units, lines, grain = {}) {
 export async function yearForecastComponentRows(code, f, grain = {}) {
   const brand = brandOf(code)
   if (!brand) return []
-  const where = ['o.brand = ?', 'o.date >= ?', 'o.date <= ?', 'o.orders IS NOT NULL']
-  const params = [String(code), String(f.dateFrom).slice(0, 10), String(f.dateTo).slice(0, 10)]
-  if (f.locations?.length) {
-    where.push(`o.location IN (${f.locations.map(() => '?').join(', ')})`)
-    params.push(...f.locations.map(String))
-  }
-  const by = ['r.plu', ...(grain.location ? ['o.location'] : []), ...(grain.date ? ['o.date'] : [])]
-  const units = await pg.all(
-    `SELECT ${by.join(', ')}, SUM(ROUND((r.rate * o.orders)::numeric, 0)) AS qty
-       FROM year_forecast_orders o
-       JOIN year_forecast_rate r
-         ON r.brand = o.brand AND r.location = o.location
-        AND r.dow = EXTRACT(ISODOW FROM o.date::date)
-      WHERE ${where.join(' AND ')}
-      GROUP BY ${by.join(', ')}`,
-    params
-  )
+  /*
+   * `withProduct: false` - one row per PLU, not per PLU and name.
+   *
+   * A PLU sold under two names is one product with one requirement. Grouping by
+   * the name here would send the same PLU through the recipe join twice and
+   * double the article.
+   */
+  // Unrounded, like the 2026 Product Mix - see `rounded` in yearForecastStore.js.
+  const units = await yearUnitRows(code, f, { grain, withProduct: false, rounded: false })
   if (!units.length) return []
   const pick = (vals) => (vals?.length ? new Set(vals.map(String)) : null)
   const items = pick(f.items)
@@ -583,6 +682,6 @@ export async function yearForecastComponentRows(code, f, grain = {}) {
 
 /** What has been built, for the admin page and for checks. */
 export async function yearForecastStatus() {
-  await ensureTables()
-  return pg.all('SELECT * FROM year_forecast_meta ORDER BY brand', [])
+  if (!yearStoreConfigured()) return []
+  return yearMetaAll()
 }

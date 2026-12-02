@@ -73,6 +73,8 @@ import { narrowToBrands } from '../insights/brandScope.js'
 import { level1ByArticle, level1ByArticleMonth, level1ForecastByArticle } from '../insights/recipeLevel.js'
 import { pmByArticle } from '../insights/powerbiMethod.js'
 import { rawL1ForecastByArticle } from '../insights/rawL1Forecast.js'
+import { yearForecastStatus } from '../insights/yearForecast.js'
+import { yearStoreConfigured, yearStoreMissing } from '../insights/yearForecastStore.js'
 import { snowflakeSalesDaily } from '../snowflake/foodicsSales.js'
 
 /**
@@ -5853,3 +5855,25 @@ api.get('/new-store/products', requireAuth, handle(async (req, res) => {
 }))
 
 api.get('/cube', requireRole('admin'), handle(async (req, res) => res.json(await cubeState())))
+
+/*
+ * What the next-year forecast has in Snowflake - 2 Dec 2026.
+ *
+ * Added because its absence was the whole difficulty: when the 2027 forecast
+ * was a per-server build, a machine that had never run it showed Products as 0
+ * and Stock Article's Product Mix as "-", and there was no way to tell that
+ * from a real forecast of nothing without reading the server's startup log. One
+ * row per brand with the window it covers answers it in a glance.
+ */
+api.get(
+  '/year-forecast',
+  requireRole('admin'),
+  handle(async (req, res) => {
+    const brands = await yearForecastStatus().catch((err) => ({ error: String(err.message).slice(0, 200) }))
+    res.json(
+      Array.isArray(brands)
+        ? { configured: yearStoreConfigured(), missing: yearStoreMissing(), brands }
+        : { configured: yearStoreConfigured(), missing: yearStoreMissing(), brands: [], ...brands }
+    )
+  })
+)

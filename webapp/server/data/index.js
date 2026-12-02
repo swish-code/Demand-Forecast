@@ -4,11 +4,50 @@ import * as cube from '../cube/query.js'
 import { deriveKpis } from './merge.js'
 import { raise } from '../insights/alerts.js'
 import { isPlannedYearWindow } from '../insights/salesPlan.js'
-import { yearForecastCovers, yearForecastProductRows, yearForecastComponentRows } from '../insights/yearForecast.js'
+import {
+  needsYearForecast,
+  yearForecastCovers,
+  yearForecastProductRows,
+  yearForecastComponentRows,
+  yearForecastTrendRows,
+  yearForecastLocationRows,
+  yearForecastUnavailable,
+} from '../insights/yearForecast.js'
 import { demoProvider } from './demo.js'
 import { liveProvider } from './live.js'
 
 const provider = config.demoMode ? demoProvider : liveProvider
+
+/**
+ * Should this window be answered from the next-year forecast - and if it must
+ * be, can it?
+ *
+ * Three answers, not two:
+ *
+ *   false  a current-year window. Nothing here applies and nothing changes;
+ *          `needsYearForecast` is pure, so these never reach Snowflake at all.
+ *   true   a future-year window the shared store covers. Answer from it.
+ *   throw  a future-year window the store cannot answer.
+ *
+ * THE THIRD CASE USED TO BE `false`, AND THAT WAS THE BUG. Falling through sent
+ * a 2027 question to Power BI, whose product table ends on 31 Dec of the
+ * current year, and Power BI answered it - with an empty table and no error.
+ * The Products page then showed a forecast of 0 and Stock Article showed "–"
+ * in Product Mix, both of them looking like findings rather than like a missing
+ * build. There is nothing for a future year to fall back TO, so the only honest
+ * answer is to say so.
+ */
+async function yearPath(code, f) {
+  if (!needsYearForecast(f)) return false
+  try {
+    if (await yearForecastCovers(code, f)) return true
+  } catch (err) {
+    const e = yearForecastUnavailable(code, f)
+    e.message += ` (${String(err?.message ?? err).slice(0, 160)})`
+    throw e
+  }
+  throw yearForecastUnavailable(code, f)
+}
 
 /** Stable cache key: same filters in any key order produce the same string. */
 function keyOf(name, filters, extra) {
@@ -216,7 +255,7 @@ export const data = {
        * total the same rows the Products table shows (1 Dec 2026). Nothing has
        * sold yet, so actual is zero, as the planned year already reads.
        */
-      if (!live && (await yearForecastCovers(f.brand, f).catch(() => false))) {
+      if (!live && (await yearPath(f.brand, f))) {
         const rows = await yearForecastProductRows(f.brand, f)
         return deriveKpis(0, rows.reduce((n, r) => n + (Number(r.Forecast_Qty) || 0), 0))
       }
@@ -252,8 +291,17 @@ export const data = {
       'trend',
       f,
       ds,
-      () =>
-        !live && cube.canAnswer(f.brand, f)
+      async () =>
+        /*
+         * A planned year comes from the same published build the Products
+         * table reads - see insights/yearForecast.js. Before 2 Dec 2026 this
+         * card asked Power BI, whose product table ends on 31 Dec of the
+         * current year, so 2027 drew a flat line at zero next to a Products
+         * page showing millions of units.
+         */
+        !live && (await yearPath(f.brand, f))
+          ? yearForecastTrendRows(f.brand, f)
+          : !live && cube.canAnswer(f.brand, f)
           ? fromCopyOrLive('trend', () => cube.trend(f.brand, f), () => provider.trend(f, ds))
           : provider.trend(f, ds),
       live ? 'live' : undefined
@@ -276,8 +324,11 @@ export const data = {
     ),
 
   byLocation: (f, ds) =>
-    call('byLocation', f, ds, () =>
-      cube.canAnswer(f.brand, f)
+    call('byLocation', f, ds, async () =>
+      // The same published build as the trend card beside it.
+      (await yearPath(f.brand, f))
+        ? yearForecastLocationRows(f.brand, f)
+        : cube.canAnswer(f.brand, f)
         ? fromCopyOrLive('byLocation', () => cube.byLocation(f.brand, f), () => provider.byLocation(f, ds))
         : provider.byLocation(f, ds)
     ),
@@ -310,7 +361,7 @@ export const data = {
          * product table holds nothing past 2026, which is why these windows
          * came back blank.
          */
-        (await yearForecastCovers(f.brand, f).catch(() => false))
+        (await yearPath(f.brand, f))
           ? yearForecastProductRows(f.brand, f, grain)
           : !grain.date && !grain.location && cube.canAnswerArticles(f.brand, f)
           ? fromCopyOrLive(
@@ -336,7 +387,7 @@ export const data = {
          * page's 2027 units. Checked the same day on 2-31 Dec 2026: identical to
          * the model's measure on every article row of all nine brands.
          */
-        (await yearForecastCovers(f.brand, f).catch(() => false))
+        (await yearPath(f.brand, f))
           ? yearForecastComponentRows(f.brand, f, grain)
           :
         /*

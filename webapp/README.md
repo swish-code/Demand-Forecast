@@ -98,6 +98,31 @@ port 7005 as a single process.
 `.env` holds a live client secret and is gitignored — keep it that way, and
 rotate the secret if it ever gets committed or shared.
 
+## The next-year product forecast lives in Snowflake
+
+`YEAR_FORECAST_RATE`, `YEAR_FORECAST_ORDERS` and `YEAR_FORECAST_META`, in
+`SNOWFLAKE_DATABASE.SNOWFLAKE_SCHEMA`, created on first use by the same service
+user as the costing tables.
+
+They hold the forecast for the year after the current one — the one the Power BI
+models do not reach, because `Forecast_Product_Table` stops on 31 December. The
+Products page and Stock Article's **Product Mix** column read them for any
+window wholly inside that year, and read nothing else: Power BI has no rows
+there, so a window these cannot answer raises an error rather than falling back
+to a source that would return an empty table with no error attached.
+
+**This used to be each server's own Postgres, and that was the fault behind
+"2027 shows 0" on a deployment where the code was up to date.** The forecast was
+a build job every machine had to run for itself, against seven Power BI datasets
+a brand; a machine where that had not finished answered 2027 with a blank page
+and no explanation. It is one shared store now, so one build fills every server.
+
+It is built on boot when more than 20 hours stale and again in the nightly pass,
+and a claim in `YEAR_FORECAST_META` keeps two servers from building the same
+brand at once. `GET /api/year-forecast` (admin) shows, per brand, the window
+covered and when it was last built — which is how to tell a real forecast of
+nothing from a build that never ran.
+
 ## Service principal access — done
 
 The app signs in as the app registration whose **display name is

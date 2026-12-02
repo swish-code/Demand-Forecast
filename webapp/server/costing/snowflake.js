@@ -148,9 +148,53 @@ export function execOn(conn, sqlText, binds = []) {
   })
 }
 
+/* ------------------------------------------- a blocked write must not queue */
+
+/*
+ * A BLOCKED WRITE MUST FAIL IN TWO MINUTES, NOT IN AN HOUR - 2 Dec 2026.
+ *
+ * Measured that day on this account: one `syncAccess` was killed between its
+ * MERGE and its COMMIT (a `node --watch` restart), leaving the transaction open
+ * and holding the write lock on APP_USER_ACCESS. Every later sync then BLOCKED
+ * on that lock - ten failed after exactly 3,600,000 ms and seven were still
+ * waiting - and each of those left ITS OWN transaction open too. One
+ * interrupted sync had frozen the mirror for ten hours and turned a single
+ * stuck lock into seventeen.
+ *
+ * LOCK_TIMEOUT defaults to 43,200 seconds - twelve hours - which is why a queue
+ * formed instead of an error. At 120 a blocked write gives up long before the
+ * next attempt, so nothing piles up and the failure says what it was. Every
+ * write in this app is small and uncontended; none legitimately waits two
+ * minutes for a lock. ABORT_DETACHED_QUERY is the other half: it lets Snowflake
+ * abandon a statement whose client has gone rather than run it for nobody.
+ *
+ * SET PER CONNECTION, NOT IN THE CONNECTION OPTIONS. The driver's
+ * `sessionParameters` option was tried first and silently did nothing - checked
+ * with SHOW PARAMETERS, LOCK_TIMEOUT was still 43,200 - so it is an explicit
+ * ALTER SESSION on each pooled connection the first time this app uses it, and
+ * always OUTSIDE a transaction.
+ */
+const tuned = new WeakSet()
+const lockTimeout = () => Number(process.env.SNOWFLAKE_LOCK_TIMEOUT) || 120
+
+async function tune(conn) {
+  if (tuned.has(conn)) return
+  tuned.add(conn)
+  // A number, not a string: `lockTimeout()` coerces, so nothing a reader
+  // supplies can reach the statement text.
+  await execOn(conn, `ALTER SESSION SET LOCK_TIMEOUT = ${lockTimeout()}, ABORT_DETACHED_QUERY = TRUE`).catch(() => {
+    // Not fatal - the app worked without this for a year. Let it be retried on
+    // the next use of the connection rather than failing the caller's query.
+    tuned.delete(conn)
+  })
+}
+
 /** One statement on a pooled connection. */
 export async function query(sqlText, binds = []) {
-  return getPool().use(async (conn) => (await execOn(conn, sqlText, binds)).rows)
+  return getPool().use(async (conn) => {
+    await tune(conn)
+    return (await execOn(conn, sqlText, binds)).rows
+  })
 }
 
 /**
@@ -160,8 +204,12 @@ export async function query(sqlText, binds = []) {
  * transaction back, so an UPDATE is never kept without its audit row.
  */
 export async function transaction(work) {
+  installShutdownRollback()
   return getPool().use(async (conn) => {
+    // Outside the transaction: ALTER SESSION belongs before BEGIN, never in it.
+    await tune(conn)
     await execOn(conn, 'BEGIN')
+    inFlight.add(conn)
     try {
       const out = await work((sql, binds) => execOn(conn, sql, binds))
       await execOn(conn, 'COMMIT')
@@ -169,8 +217,57 @@ export async function transaction(work) {
     } catch (err) {
       await execOn(conn, 'ROLLBACK').catch(() => {})
       throw err
+    } finally {
+      inFlight.delete(conn)
     }
   })
+}
+
+/* ------------------------------------------------- shutdown, without leaks */
+
+/*
+ * ROLL BACK WHAT IS STILL OPEN WHEN THE PROCESS IS ASKED TO STOP.
+ *
+ * A transaction that neither commits nor rolls back keeps its locks until
+ * Snowflake reaps the session, which can be hours - see the note on
+ * LOCK_TIMEOUT above for what that cost on 2 Dec 2026. Nothing can be done
+ * about SIGKILL or a power cut, but the common case by far is an ORDERLY stop:
+ * `node --watch` restarting on a file save, a deploy, Ctrl-C. Those send a
+ * signal first, and a signal is enough time to say ROLLBACK.
+ */
+const inFlight = new Set()
+
+/** Roll back every transaction this process still has open. Best effort. */
+export async function rollbackInFlight(ms = 2000) {
+  const open = [...inFlight]
+  if (!open.length) return 0
+  inFlight.clear()
+  await Promise.race([
+    Promise.all(open.map((conn) => execOn(conn, 'ROLLBACK').catch(() => {}))),
+    new Promise((r) => setTimeout(r, ms)),
+  ])
+  return open.length
+}
+
+let shutdownInstalled = false
+function installShutdownRollback() {
+  if (shutdownInstalled) return
+  shutdownInstalled = true
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    const handler = () => {
+      rollbackInFlight().finally(() => {
+        /*
+         * Remove ONLY our own listener and re-raise, rather than calling
+         * process.exit(). Exiting here would cut short any other shutdown this
+         * app grows later; re-raising hands the signal back to whatever else is
+         * listening, or to Node's default if nothing is.
+         */
+        process.removeListener(sig, handler)
+        process.kill(process.pid, sig)
+      })
+    }
+    process.on(sig, handler)
+  }
 }
 
 /** For the health line on the page: can we reach it, and as whom. */
