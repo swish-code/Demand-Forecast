@@ -247,7 +247,7 @@ test('the copy is preferred over the derived figure, in both sizing paths', () =
  */
 
 test('a planned-year window is routed to the copy, not to Power BI', () => {
-  const src = readFileSync(new URL('../data/index.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../data/sources.js', import.meta.url), 'utf8')
   const at = src.indexOf('componentLevel: (f, ds, grain = {}) =>')
   assert.ok(at > 0, 'the componentLevel router must exist')
   const router = src.slice(at, src.indexOf('\n  productionPlan:', at))
@@ -279,7 +279,7 @@ test('componentFiltersSupported refuses the filters the recipe copy cannot narro
 
 
 test('fromCopyOrLive re-raises a deliberate refusal instead of retrying it live', () => {
-  const src = readFileSync(new URL('../data/index.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../data/sources.js', import.meta.url), 'utf8')
   const at = src.indexOf('async function fromCopyOrLive(')
   const fn = src.slice(at, src.indexOf('\n}\n', at))
   assert.ok(fn.includes('if (err?.status) throw err'), 'a status-carrying error must pass through')

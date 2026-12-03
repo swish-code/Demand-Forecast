@@ -1,5 +1,5 @@
 import { config } from '../config.js'
-import { data } from '../data/index.js'
+import { data } from '../data/sources.js'
 import { pg } from '../db/accounts.js'
 import { sendMail } from './transport.js'
 import { buildForRecipient } from './reports.js'

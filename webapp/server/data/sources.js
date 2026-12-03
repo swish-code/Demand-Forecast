@@ -18,7 +18,7 @@ import {
   yearForecastUnavailable,
 } from '../insights/yearForecast.js'
 import { demoProvider } from './demo.js'
-import { liveProvider } from './live.js'
+import { liveProvider } from './powerbi.js'
 
 const provider = config.demoMode ? demoProvider : liveProvider
 

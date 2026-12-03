@@ -71,7 +71,7 @@ test('every data lookup goes through the window-aware TTL', () => {
    * the 120-second default, which is the whole of the miss problem in one
    * line; a future edit that drops the TTL argument would quietly restore it.
    */
-  const src = readFileSync(new URL('./data/index.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('./data/sources.js', import.meta.url), 'utf8')
   const line = src.slice(src.indexOf('const call ='), src.indexOf('export const data'))
   assert.ok(/ttlForWindow\(f\?\.dateTo\)/.test(line), 'call must pass the window it was asked about')
 })

@@ -114,7 +114,7 @@ test('the branch list falls back when a window holds no rows', () => {
    * A branch is not a property of the selected dates. January 2027 has no
    * rows in the model, and the dropdown read "No values available".
    */
-  const live = readFileSync(join(here, '..', 'data', 'live.js'), 'utf8')
+  const live = readFileSync(join(here, '..', 'data', 'powerbi.js'), 'utf8')
   assert.match(live, /if \(dated\?\.length\) return dated/)
   assert.match(live, /const \{ dateFrom, dateTo, \.\.\.undated \} = filters/)
 })

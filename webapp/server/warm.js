@@ -1,5 +1,5 @@
 import { config } from './config.js'
-import { data } from './data/index.js'
+import { data } from './data/sources.js'
 import { previousWindow, nonRecipeFor, forecastHistoryFrom } from './routes/api.js'
 import { pmByArticle } from './insights/powerbiMethod.js'
 import { snowflakeSalesDaily } from './snowflake/foodicsSales.js'

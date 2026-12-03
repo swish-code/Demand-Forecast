@@ -531,7 +531,7 @@ export function planBoundaryError(brand, filters) {
  * So a window past the base year has exactly two honest outcomes - sized from
  * the plan, or refused out loud - and the live provider is neither. Asked live
  * it returns no rows and no error, which is the failure this exists to stop:
- * see `data/index.js`, where a planned window routed live emptied the recipe
+ * see `data/sources.js`, where a planned window routed live emptied the recipe
  * side of Stock Article and left only the non-recipe rows behind it.
  *
  * Brand-free on purpose. Routing must not depend on whether the plan happens to

@@ -187,7 +187,7 @@ test('every 2027 reader goes through the one stored-units helper', () => {
 })
 
 test('a future year never falls back to Power BI or the model product table', () => {
-  const src = read('../data/index.js')
+  const src = read('../data/sources.js')
   assert.ok(!/yearForecastCovers\([^)]*\)\.catch/.test(src), 'the swallowing catch must be gone')
   const paths = src.match(/await yearPath\(f\.brand, f\)/g) ?? []
   // KPIs, Products, Stock Article, Overview trend, Overview by-branch.

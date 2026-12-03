@@ -1,5 +1,5 @@
 import { config } from '../config.js'
-import { data } from '../data/index.js'
+import { data } from '../data/sources.js'
 import { buildContext, trustNote } from '../insights/context.js'
 import { planSheet, productSheet, digestSheet, preparedSheet } from './csv.js'
 import { workbook, XLSX_TYPE } from './xlsx.js'

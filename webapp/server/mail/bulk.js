@@ -1,5 +1,5 @@
 import { config } from '../config.js'
-import { data } from '../data/index.js'
+import { data } from '../data/sources.js'
 import { DEPARTMENTS } from '../departments.js'
 import { REPORTS, listRecipients, createRecipient, updateRecipient } from './recipients.js'
 

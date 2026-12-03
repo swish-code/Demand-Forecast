@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { data } from '../data/index.js'
+import { data } from '../data/sources.js'
 import { DATA_DIR } from '../db/driver.js'
 import { pg } from '../db/accounts.js'
 import { buildContext, explain, trustNote } from '../insights/context.js'
