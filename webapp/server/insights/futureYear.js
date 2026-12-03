@@ -3,6 +3,8 @@ import {
   yearForecastCovers,
   yearForecastProductRows,
   yearForecastComponentRows,
+  yearForecastTrendRows,
+  yearForecastLocationRows,
   yearForecastUnavailable,
 } from './yearForecast.js'
 
@@ -115,6 +117,68 @@ export async function futureYearComponentRows(code, f, grain = {}) {
   } catch (err) {
     throw unavailable(code, f, err)
   }
+}
+
+/**
+ * The Overview's trend line for a future-year window.
+ *
+ * One row a day, `Actual_Qty` zero because nothing has sold in a year that has
+ * not happened. Empty is a failure here for the same reason it is for products:
+ * a covered build that yields no days is a broken build, and a flat line at
+ * zero beside a Products page showing millions is exactly the disagreement
+ * this whole module exists to prevent.
+ */
+export async function futureYearTrendRows(code, f) {
+  await mustCover(code, f)
+  let rows
+  try {
+    rows = await yearForecastTrendRows(code, f)
+  } catch (err) {
+    throw unavailable(code, f, err)
+  }
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw unavailable(code, f, 'the build holds no days for this window')
+  }
+  return rows
+}
+
+/** The Overview's branch bars for a future-year window. */
+export async function futureYearLocationRows(code, f) {
+  await mustCover(code, f)
+  try {
+    return await yearForecastLocationRows(code, f)
+  } catch (err) {
+    throw unavailable(code, f, err)
+  }
+}
+
+/**
+ * The Overview's product list, summed from the rows the Products page shows.
+ *
+ * Not a second query. The model's own list groups by product name over the
+ * same forecast, so building it here from `futureYearProductRows` keeps the
+ * card and the page on one set of figures by construction - the disagreement
+ * the Accuracy card was changed to avoid in the first place.
+ *
+ * Ordered by forecast rather than by actual, because in a planned year every
+ * actual is zero and ordering by it would return the list in whatever order
+ * the store happened to produce.
+ */
+export async function futureYearTopProducts(code, f, top = 0) {
+  const rows = await futureYearProductRows(code, f)
+  const byName = new Map()
+  for (const r of rows) {
+    const name = r.ProductName_Fixed_Option ?? ''
+    byName.set(name, (byName.get(name) ?? 0) + (Number(r.Forecast_Qty) || 0))
+  }
+  const out = [...byName]
+    .map(([ProductName_Fixed_Option, Forecast_Qty]) => ({
+      ProductName_Fixed_Option,
+      Actual_Qty: 0,
+      Forecast_Qty,
+    }))
+    .sort((a, b) => b.Forecast_Qty - a.Forecast_Qty)
+  return Number(top) > 0 ? out.slice(0, Number(top)) : out
 }
 
 /** The Products page's cards, from the rows it is already showing. */

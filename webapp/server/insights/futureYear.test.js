@@ -80,3 +80,34 @@ test('a thrown refusal carries a status and names the year', () => {
 test('the Products cards are derived from the rows shown, not fetched separately', () => {
   assert.match(route, /kpis = kpisFromRows\(modelRows\)/)
 })
+
+/*
+ * THE OVERVIEW'S OWN TRAP - 3 Dec 2026.
+ *
+ * The summary route widens the window to cover the previous month in one
+ * query. For January 2027 that window runs 2026-12-01..2027-01-31, which spans
+ * two calendar years, and `needsYearForecast` refuses a straddling window - so
+ * the gate did not fire, Power BI answered, and the Overview read zero beside a
+ * Products page showing 703,088 for the same brand and window.
+ */
+test('a planned year is never widened into the year before it', () => {
+  assert.match(
+    route,
+    /const spanning = prevFilters && !future \? \{ \.\.\.f, dateFrom: prevFilters\.dateFrom \} : f/,
+    'the summary route must drop the spanning window for a planned year'
+  )
+})
+
+test('needsYearForecast still refuses a window that straddles two years', () => {
+  const now = new Date('2026-12-03T00:00:00Z')
+  // This is the shape the summary route used to build. It must stay false -
+  // half of it is a year the store does not cover - which is why the route
+  // has to avoid building it rather than the gate having to accept it.
+  assert.equal(needsYearForecast({ dateFrom: '2026-12-01', dateTo: '2027-01-31' }, now), false)
+})
+
+test('the Overview reads a planned year from the forecast store', () => {
+  for (const fn of ['futureYearTrendRows(', 'futureYearLocationRows(', 'futureYearTopProducts(']) {
+    assert.ok(route.includes(fn), `the summary route must call ${fn}`)
+  }
+})

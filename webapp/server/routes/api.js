@@ -114,6 +114,9 @@ import {
   needsYearForecast,
   futureYearProductRows,
   futureYearComponentRows,
+  futureYearTrendRows,
+  futureYearLocationRows,
+  futureYearTopProducts,
   kpisFromRows,
 } from '../insights/futureYear.js'
 import { yearStoreConfigured, yearStoreMissing } from '../insights/yearForecastStore.js'
@@ -1891,9 +1894,32 @@ api.all('/summary', handleKept('summary', async (req, res) => {
     // Widening this query to span both windows and splitting the rows here
     // costs nothing extra and removes a quarter of the page's requests, which
     // matters on a capacity that answers 429 with a sixty-second Retry-After.
-    const spanning = prevFilters ? { ...f, dateFrom: prevFilters.dateFrom } : f
+    /*
+     * A PLANNED YEAR IS NEVER SPANNED - 3 Dec 2026.
+     *
+     * Widening the window to cover the previous month is what made the Overview
+     * read zero for January 2027 while the Products page beside it showed
+     * 703,088 units for the same brand and window. The widened window runs
+     * 2026-12-01 to 2027-01-31, and `needsYearForecast` refuses a window
+     * straddling two calendar years - correctly, since half of it is in a year
+     * the forecast store does not cover. The gate therefore never fired, the
+     * query went to Power BI, and Power BI has nothing past 31 Dec 2026.
+     *
+     * So the comparison is dropped for a planned year rather than the window
+     * widened. There is nothing to compare to anyway: the month before a
+     * planned year is a real month with real sales.
+     */
+    const future = needsYearForecast(f)
+    const spanning = prevFilters && !future ? { ...f, dateFrom: prevFilters.dateFrom } : f
 
-    const [rows, topProducts, byLocation, productRows] = await Promise.all([
+    const [rows, topProducts, byLocation, productRows] = future
+      ? await Promise.all([
+          futureYearTrendRows(f.brand, f),
+          futureYearTopProducts(f.brand, f, top),
+          futureYearLocationRows(f.brand, f),
+          futureYearProductRows(f.brand, f, {}),
+        ])
+      : await Promise.all([
       data.trend(spanning, ds),
       data.topProducts(f, top, ds),
       data.byLocation(f, ds),
@@ -1915,7 +1941,7 @@ api.all('/summary', handleKept('summary', async (req, res) => {
        * still disagreed.
        */
       data.productLevel(f, ds, {}).catch(() => null),
-    ])
+        ])
 
     /*
      * The Overview's accuracy and variance cards read the SAME restated
