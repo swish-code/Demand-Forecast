@@ -103,6 +103,19 @@ import { mcConsumptionByArticle, mcConsumptionTrend } from '../mc/consumptionLiv
 import { withMethodForecast, withMethodForecastByLocation } from '../insights/productForecast.js'
 import { productionPlan, PLAN_SOURCES } from '../insights/productionPlan.js'
 import { yearForecastStatus } from '../insights/yearForecast.js'
+/*
+ * The year gate, applied here as well as in the data layer - 3 Dec 2026. See
+ * insights/futureYear.js: the copy of data/index.js on the production server
+ * is preserved by the installer and never carried the gate, so a future year
+ * was answered from Power BI with an empty table and no error. Routes do reach
+ * that server, so the decision is made here too.
+ */
+import {
+  needsYearForecast,
+  futureYearProductRows,
+  futureYearComponentRows,
+  kpisFromRows,
+} from '../insights/futureYear.js'
 import { yearStoreConfigured, yearStoreMissing } from '../insights/yearForecastStore.js'
 import { salesFromSnowflake } from '../snowflake/foodicsSales.js'
 import { newStoreForecast, newStoreProducts } from '../insights/newStore.js'
@@ -2106,16 +2119,37 @@ api.all('/product-level', handleKept('product-level', async (req, res) => {
   const prevGrain = { date: false, location: grain.location }
   const sameThing = (r) =>
     prevGrain.location ? `${r.LocationID}|${r.Clean_ItemID}` : String(r.Clean_ItemID)
-  const comparable = Boolean(prevFilters) && !grain.date
+  /*
+   * A FUTURE-YEAR WINDOW IS ANSWERED HERE, NOT THROUGH `data` - 3 Dec 2026.
+   *
+   * See insights/futureYear.js for why the same decision is made twice. The
+   * short version: the production server's copy of the data layer is preserved
+   * by its installer and never carried the gate, so 2027 went to Power BI and
+   * came back as an empty table with no error. Rows, or a thrown sentence.
+   *
+   * Nothing is compared against last month either. The window before a planned
+   * year is a real month with real sales, and setting a future forecast beside
+   * it reads as a collapse on every row.
+   */
+  const future = needsYearForecast(f)
+  const comparable = Boolean(prevFilters) && !grain.date && !future
 
-  const [kpis, modelRows, prevRows] = await Promise.all([
-    data.kpis(f, ds),
-    data.productLevel(f, ds, grain),
-    // The same articles over the window immediately before. Without it a large
-    // variance is just a number; with it you can tell a product whose demand
-    // moved from one the forecast simply got wrong.
-    comparable ? data.productLevel(prevFilters, ds, prevGrain).catch(() => null) : null,
-  ])
+  let kpis
+  let modelRows
+  let prevRows = null
+  if (future) {
+    modelRows = await futureYearProductRows(f.brand, f, grain)
+    kpis = kpisFromRows(modelRows)
+  } else {
+    ;[kpis, modelRows, prevRows] = await Promise.all([
+      data.kpis(f, ds),
+      data.productLevel(f, ds, grain),
+      // The same articles over the window immediately before. Without it a large
+      // variance is just a number; with it you can tell a product whose demand
+      // moved from one the forecast simply got wrong.
+      comparable ? data.productLevel(prevFilters, ds, prevGrain).catch(() => null) : null,
+    ])
+  }
 
   /*
    * The forecast half restated from the tills - 1 Dec 2026, on request.
@@ -5629,7 +5663,16 @@ export async function componentLevel(req, res) {
       : null
 
   const results = await g.fanOut(async ({ ds, f, brand }) => {
-    const rows = await data.componentLevel(f, ds, grain)
+    /*
+     * A planned year's recipe rows come from the forecast store, decided here
+     * rather than in the data layer - 3 Dec 2026, insights/futureYear.js. The
+     * production server's copy of that layer is preserved by its installer and
+     * answered 2027 from Power BI, which returns an empty table and no error;
+     * Stock Article then showed its non-recipe rows alone and said nothing.
+     */
+    const rows = needsYearForecast(f)
+      ? await futureYearComponentRows(f.brand, f, grain)
+      : await data.componentLevel(f, ds, grain)
 
     /*
      * The items no recipe covers, appended.
@@ -5784,9 +5827,14 @@ export async function componentLevel(req, res) {
     const withPaScope2 = withPaScope1
     // The forecast the negative-consumption rule sets aside, per brand (2 Dec 2026).
     const withPaScope = negFlags
-      ? await stampNegativeForecast(withPaScope2, brand.code, negFlags, (span) =>
-          data.componentLevel({ ...f, dateFrom: span.from, dateTo: span.to }, ds, grain)
-        )
+      ? await stampNegativeForecast(withPaScope2, brand.code, negFlags, (span) => {
+          // Same gate as the rows above: a sub-span of a planned year is still
+          // a planned year, and must not fall through to Power BI either.
+          const win = { ...f, dateFrom: span.from, dateTo: span.to }
+          return needsYearForecast(win)
+            ? futureYearComponentRows(win.brand, win, grain)
+            : data.componentLevel(win, ds, grain)
+        })
       : withPaScope2
 
     /*
