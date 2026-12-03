@@ -61,6 +61,21 @@ function noteLocalMixLive(f, grain) {
  * in Product Mix, both of them looking like findings rather than like a missing
  * build. There is nothing for a future year to fall back TO, so the only honest
  * answer is to say so.
+ *
+ * THIS FILE MUST COME FROM GIT, NEVER FROM AN EDIT MADE ON THE SERVER.
+ *
+ * 3 Dec 2026. The fix above was on `main` and the deploy console reported the
+ * service up to date, yet production still answered a 2027 window with an empty
+ * table - because its copy of THIS file had been edited directly on the server
+ * and the install preserved it instead of overwriting. Nothing was visible from
+ * outside: git was current, the Snowflake store was built and covered
+ * 2026-12-02 to 2027-12-31, and `/api/year-forecast` showed all nine brands.
+ *
+ * What finally showed it: asking for 2028, a year the store cannot cover. The
+ * fixed code must raise `yearForecastUnavailable` for that window; the server
+ * returned 200 with no rows, which only the pre-fix fall-through can do. If a
+ * future-year window ever goes quiet again, ask for a year beyond the build
+ * before suspecting the forecast - a silent empty means this file is stale.
  */
 async function yearPath(code, f) {
   if (!needsYearForecast(f)) return false
