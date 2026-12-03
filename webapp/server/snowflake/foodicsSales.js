@@ -397,3 +397,34 @@ function salesDailyMonth(brand, schema, f, t) {
     { seconds: ttlFor(t) }
   )
 }
+
+/**
+ * Product names by PLU, as the tills last named them - 3 Dec 2026, for the
+ * Store Supply & Forecast page (a PLU the recipe file does not name, such as a
+ * combo drink, had no name there). Same PLU expression as the sales reads, the
+ * last 120 days. Map(plu -> name). Additive: nothing else reads it.
+ */
+export function snowflakeProductNames(code) {
+  const brand = String(code ?? '').trim().toUpperCase()
+  const schema = SNOWFLAKE_SALES.get(brand)
+  if (!schema || !snowflakeReadConfigured()) return Promise.resolve(new Map())
+  return cached(
+    `sfnames:${brand}`,
+    async () => {
+      const rows = await sfSelect(
+        `SELECT TRIM(${skuExpr(brand)}) AS SKU, MAX(o.PRODUCT_NAME) AS NAME
+           FROM AIRBYTE_FOODICS.${schema}.V_ORDER_PRODUCTS_COMBINED o
+          WHERE o.BUSINESS_DATE >= DATEADD(day, -120, CURRENT_DATE())
+          GROUP BY 1`
+      )
+      const out = new Map()
+      for (const r of rows) {
+        const plu = canonPlu(r.SKU)
+        const name = String(r.NAME ?? '').trim()
+        if (plu && name) out.set(plu, name)
+      }
+      return out
+    },
+    { seconds: 6 * 3600 }
+  )
+}

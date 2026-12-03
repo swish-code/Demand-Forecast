@@ -371,6 +371,9 @@ export const api = {
   context: (filters, options) => query('/context', filters, options),
   productLevel: (filters, options) => query('/product-level', filters, options),
   componentLevel: (filters, options) => query('/component-level', filters, options),
+  // Store Supply & Forecast - 3 Dec 2026: on the page's own filters.
+  storeProducts: (filters, options) => query('/store-workspace/products', filters, options),
+  storeArticles: (filters, options) => query('/store-workspace/articles', filters, options),
   // PM vs MC theoretical per branch per month - the Variance page's branch tab.
   branchVariance: (filters, options) => query('/consumption/branch-monthly', filters, options),
   /*

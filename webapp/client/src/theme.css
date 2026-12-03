@@ -13631,3 +13631,40 @@ h3,
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Accuracy direction (components/AccPct.jsx) - 3 Dec 2026: over-forecast red, under-forecast blue. */
+.acc-over { color: var(--red); }
+.acc-under { color: var(--blue); }
+
+/*
+ * Store Supply & Forecast only (pages/StoreSupply.jsx) - 3 Dec 2026, on
+ * request: the table look asked for (larger type, roomier rows, a bold green
+ * first column, % as pills) and coloured Recipe / Non-recipe tabs. Every rule
+ * is under .sws, so no other page is touched.
+ */
+.sws table.dt { font-size: 14px; }
+.sws table.dt th,
+.sws table.dt td { padding: 12px var(--s4); }
+.sws table.dt thead th { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; }
+.sws .sws-cc { color: var(--brand); font-weight: 600; }
+.sws .sws-pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-weight: 600; }
+.sws .sws-pill--good { background: var(--green-tint); }
+.sws .sws-pill--fair { background: var(--amber-tint); }
+.sws .sws-pill--poor { background: var(--red-tint); }
+.sws .sws-tabs { display: flex; gap: 8px; padding: 10px 12px; }
+.sws .sws-tab {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 6px 18px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sws .sws-tab--recipe { border-color: var(--green); color: var(--green); }
+.sws .sws-tab--nonrecipe { border-color: var(--blue); color: var(--blue); }
+.sws .sws-tab--recipe.sws-tab--on { background: var(--green); color: #fff; }
+.sws .sws-tab--nonrecipe.sws-tab--on { background: var(--blue); color: #fff; }
+/* Store Supply & Forecast: space between its sections. */
+.sws > * + * { margin-top: 24px; }

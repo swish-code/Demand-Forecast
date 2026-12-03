@@ -77,6 +77,8 @@ import { yearForecastStatus } from '../insights/yearForecast.js'
 import { yearStoreConfigured, yearStoreMissing } from '../insights/yearForecastStore.js'
 import { pmForecastByArticle } from '../insights/pmForecast.js'
 import { negativeConsumptionFlags, stampNegativeForecast, stampNegativeConsumption } from '../insights/negativeConsumption.js'
+import { withNonRecipeRawForecast } from '../insights/nonRecipeRawForecast.js'
+import { storeProducts, storeArticles } from '../insights/storeWorkspace.js'
 import { snowflakeSalesDaily } from '../snowflake/foodicsSales.js'
 
 /**
@@ -5894,13 +5896,31 @@ export async function componentLevel(req, res) {
   ]
   for (const p of warm) p.catch(() => {})
 
+  /*
+   * NON-RECIPE FORECAST QTY - 3 Dec 2026, on request. Stock Article only
+   * (`wantRawL1` marks its request), outermost, so no existing pass sees it and
+   * every existing figure is exactly what it was. One consolidated figure per
+   * non-recipe RAW article across the brands on screen - see
+   * insights/nonRecipeRawForecast.js. Not on a day or branch split: the figure
+   * is the article's for the window and cannot be cut finer without inventing
+   * an allocation.
+   */
+  const finishRows = (rows) =>
+    wantRawL1 && !grain.date && !grain.location
+      ? withNonRecipeRawForecast(rows, {
+          brands: brandCodes,
+          filters: window,
+          isTarget: (r) => RECIPE_KIND(r) === 'Non-recipe' && String(r['Node Type'] ?? '').trim().toUpperCase() === 'RAW',
+        })
+      : rows
+
   if (g.single)
     return res.json({
       sales,
       // Outermost, so every row's CHAINID is final before Oracle's figures are
       // joined on it - `withFmArticles` is what stamps FM, and a row still
       // missing its brand would be matched against the wrong one.
-      rows: await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
+      rows: await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
         // The file decides the badge BEFORE the slicer reads it, so the column
         // and the filter can never disagree about what a Recipe row is.
         await withRecipeFile(await withSafetyStock(
@@ -5927,7 +5947,7 @@ export async function componentLevel(req, res) {
           seesStockDetail(req.user)
         )),
         window
-      ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window),
+      ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window)),
     })
 
   // Components are shared recipes, so the same item in two brands is genuinely
@@ -5935,7 +5955,7 @@ export async function componentLevel(req, res) {
   res.json({
     sales,
     // Outermost, for the same reason as the single-brand branch above.
-    rows: await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
+    rows: await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
       // The file decides the badge BEFORE the slicer reads it — see above.
       await withRecipeFile(await withSafetyStock(
         await withOpenPo(
@@ -5967,7 +5987,7 @@ export async function componentLevel(req, res) {
         seesStockDetail(req.user)
       )),
       window
-    ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window),
+    ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window)),
   })
 }
 
@@ -6123,6 +6143,29 @@ api.post('/cache/clear', handle(async (req, res) => {
  * `requireAuth` rather than `requireRole('admin')`: it reads the same brand
  * forecast every other page reads and writes nothing.
  */
+/*
+ * STORE SUPPLY & FORECAST - 3 Dec 2026, on request (insights/storeWorkspace.js).
+ * Reads the page's own brand, location and date filters through `guardMany`,
+ * so a store user is only ever served the stores their account is granted.
+ * Kept answers (`handleKept`): a repeat visit is served at once and refreshed
+ * behind the reader, keyed on the account and the exact filters.
+ */
+api.all('/store-workspace/products', requireAuth, handleKept('store-products', async (req, res) => {
+  if (pageDenied(req, res, 'stores')) return
+  const g = guardMany(req, res)
+  if (!g) return
+  res.json(await storeProducts(g.parts))
+}))
+
+api.all('/store-workspace/articles', requireAuth, handleKept('store-articles', async (req, res) => {
+  if (pageDenied(req, res, 'stores')) return
+  const kind = String(req.body?.kind ?? req.query?.kind ?? 'recipe')
+  if (!['recipe', 'nonrecipe'].includes(kind)) return res.status(400).json({ error: 'kind must be recipe or nonrecipe' })
+  const g = guardMany(req, res)
+  if (!g) return
+  res.json(await storeArticles(g.parts, kind))
+}))
+
 api.post('/new-store/forecast', requireAuth, handle(async (req, res) => {
   const body = req.body ?? {}
   const periodSales = Array.isArray(body.periodSales) ? body.periodSales.map(Number) : []

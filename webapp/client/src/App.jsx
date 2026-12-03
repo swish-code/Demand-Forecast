@@ -28,6 +28,7 @@ import {
   IconGuide,
   IconShield,
   IconCalendar,
+  IconBox,
 } from './components/Icons.jsx'
 import { PageLoader } from './components/PageLoader.jsx'
 import { ThemeToggle } from './components/ThemeToggle.jsx'
@@ -44,6 +45,8 @@ import { ThemeToggle } from './components/ThemeToggle.jsx'
 const lazyPage = (load, name) => lazy(() => load().then((m) => ({ default: m[name] })))
 
 const ForecastSummary = lazyPage(() => import('./pages/ForecastSummary.jsx'), 'ForecastSummary')
+// Store Supply & Forecast - 3 Dec 2026.
+const StoreSupply = lazyPage(() => import('./pages/StoreSupply.jsx'), 'StoreSupply')
 const ProductLevel = lazyPage(() => import('./pages/ProductLevel.jsx'), 'ProductLevel')
 const ComponentLevel = lazyPage(() => import('./pages/ComponentLevel.jsx'), 'ComponentLevel')
 const Procurement = lazyPage(() => import('./pages/Procurement.jsx'), 'Procurement')
@@ -821,6 +824,21 @@ const PAGES = [
     // No article slicer: the plan table searches and sorts by article already,
     // and a branch reads this by product.
     slicers: ['location', 'product', 'date', 'prepStatus'],
+  },
+  {
+    /*
+     * Store Supply & Forecast - 3 Dec 2026, on request. Per store: the
+     * product forecast, then the recipe and non-recipe article forecast.
+     */
+    id: 'stores',
+    label: 'Store Supply & Forecast',
+    kicker: 'By store',
+    blurb: 'Product and article forecast per store',
+    Icon: IconBox,
+    Component: StoreSupply,
+    // The global filter bar, like the other pages: its Location list is
+    // already the account's granted stores.
+    slicers: ['location', 'date'],
   },
   {
     id: 'guide',

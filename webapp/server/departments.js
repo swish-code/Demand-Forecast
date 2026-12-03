@@ -585,6 +585,8 @@ export const PAGE_IDS = [
    * - see `RESPONSIBILITY_BY_PAGE` in routes/api.js.
    */
   'src-others',
+  // Store Supply & Forecast - 3 Dec 2026: one store's product and article forecast.
+  'stores',
   /*
    * Procurement's own view of Stock Article - 8 Oct 2026.
    *

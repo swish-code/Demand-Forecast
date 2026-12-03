@@ -178,6 +178,18 @@ export function pmForecastByArticle(brandCode, { from, to, includeCatering = fal
       for (const [a, v] of out) if (!v) out.delete(a)
       if (!out.size) return null
       out.byBranch = assembleByBranch(rows, proven, lines, dated?.map?.byBranch)
+      /*
+       * The forecast UNITS per branch per PLU behind it - 3 Dec 2026, for the
+       * Store Supply & Forecast page's Product Forecast tab, so that page reads
+       * the same units this forecast is built from rather than building them a
+       * second way. Additive: nothing that read this result before reads it.
+       */
+      out.unitsByBranch = new Map()
+      for (const r of rows) {
+        const h = out.unitsByBranch.get(r.branch) ?? { loc: r.loc ?? r.branch, units: new Map() }
+        h.units.set(r.plu, (h.units.get(r.plu) ?? 0) + r.q)
+        out.unitsByBranch.set(r.branch, h)
+      }
 
       out.meta = {
         units: rows.reduce((s, r) => s + r.q, 0),

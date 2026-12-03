@@ -60,6 +60,8 @@ const PAGE_LABELS = {
   'src-none': 'Unclassified',
   // The Costing Department's page, 19 Nov 2026 - its id is `costing`.
   costing: 'Monthly MC Analysis',
+  // Store Supply & Forecast, 3 Dec 2026 - its id is `stores`.
+  stores: 'Store Supply & Forecast',
   warehouse: 'Warehouse Insights',
   'wh-analysis': 'Forecast Insights',
   production: "Tomorrow's Prep",

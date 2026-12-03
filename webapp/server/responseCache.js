@@ -80,8 +80,9 @@ function stable(_k, v) {
  * 7: PM theoretical no longer built for Stock Article (2 Dec 2026).
  * 8: the production pages as Stock Article - complete consumption, no PM
  *    Forecast (PA) or PM theoretical (2 Dec 2026).
+ * 9: Stock Article carries Non-Recipe Forecast Qty (3 Dec 2026).
  */
-const ANSWER_SHAPE = 8
+const ANSWER_SHAPE = 9
 
 export function keyOf(route, req) {
   const u = req.user ?? {}
