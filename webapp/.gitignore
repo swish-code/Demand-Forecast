@@ -6,7 +6,7 @@ client/dist/
 # written while the app runs. Anchored with a leading slash on purpose: written
 # as a bare "data/" it also matched server/data/, which is source, and those
 # four files never reached the repository. A clean deploy then died on
-# ERR_MODULE_NOT_FOUND for server/data/index.js.
+# ERR_MODULE_NOT_FOUND for server/data/sources.js.
 /data/
 
 # curl cookie jars from local testing.

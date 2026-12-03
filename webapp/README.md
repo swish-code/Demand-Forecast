@@ -198,9 +198,9 @@ server/
   powerbi/auth.js      client-credentials token, cached until 60s before expiry
   powerbi/client.js    executeQueries call + row normalisation + error messages
   powerbi/dax.js       all DAX generation (filters, slicers, page queries)
-  data/live.js         Power BI provider
+  data/powerbi.js      Power BI provider
   data/demo.js         sample-data provider (DEMO_MODE=1)
-  data/index.js        provider selection + caching
+  data/sources.js      provider selection + caching
 client/src/
   App.jsx              tabs, shared filter state, theme toggle
   useData.js           debounced fetch hook, drops stale responses
