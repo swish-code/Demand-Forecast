@@ -47,10 +47,12 @@
  * per month. Asked for only when somebody opens the branch tab, and cached.
  */
 import { executeQuery } from '../powerbi/client.js'
-import { config } from '../config.js'
+import { config, missingMcOracle } from '../config.js'
 import { cached } from '../cache.js'
 import { CATERING_BRANCHES, canonArticle, UNMAPPED_BRAND } from '../powerbi/consumption.js'
-import { placerFor, countsTowardPm } from './paScope.js'
+import { level1LinesFor } from './recipeLines.js'
+import { salesFromSnowflake, snowflakeSales, canonPlu } from '../snowflake/foodicsSales.js'
+import { mcPotentialCos } from '../mc/potentialCos.js'
 
 /** One hour, like the Level 1 reads it sits beside. */
 const TTL = 3600
@@ -101,10 +103,17 @@ const fmModel = () => config.salesOnly?.find((b) => b.code === 'FM') ?? null
 const chainFilter = (brand) =>
   brand?.chain ? `\n  TREATAS({${lit(brand.chain)}}, Forecast_Product_Table[CHAINID]),` : ''
 
-/** Units sold per PLU per branch for one brand and one month. */
+/**
+ * Units sold per PLU per branch for one brand and one month.
+ *
+ * BBT and Yelo read Snowflake directly since 25 Nov 2026 - see
+ * `snowflake/foodicsSales.js`. Their PLUs come back in canonical form, and
+ * the recipe lines are matched in the same form below.
+ */
 function salesFor(brand, month) {
   const from = month
   const to = lastOfMonth(month)
+  if (salesFromSnowflake(brand.code)) return snowflakeSales(brand.code, from, to).then((s) => s.lines)
   return cached(
     `branchsales:${brand.code}:${from}`,
     async () => {
@@ -134,71 +143,6 @@ SUMMARIZECOLUMNS(
   )
 }
 
-/**
- * The article lines of the PLUs that sold that count towards PM theoretical:
- * Level 1 lines and lines inside PREP sub-recipes, stopping at PAs
- * (`paScope.js`) - 22 Nov 2026, the same rule as the article view, so the
- * branches still add up to it. Until then this read Level 1 lines only.
- *
- * Narrowed to the PLUs in the sales, because the recipe table is company-wide
- * (~300,000 rows) and a brand sells a few hundred of its PLUs. Every level is
- * read (about 28,000 lines for MM's sold PLUs) and placed here. PREP nodes
- * themselves have no article number and are left out, as before.
- */
-/** A short, stable fingerprint of a list, for a cache key. */
-function fingerprint(list) {
-  let h = 5381
-  const s = list.join(',')
-  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0
-  return `${list.length}-${h.toString(36)}`
-}
-
-function level1LinesFor(brand, plus) {
-  const list = [...plus].sort()
-  return cached(
-    // "branchpa", not "branchl1": lines cached under the old rule must not be served for the new one.
-    `branchpa:${brand.code}:${fingerprint(list)}`,
-    async () => {
-      if (!list.length) return []
-      const [rows, place] = await Promise.all([
-        executeQuery(
-          `EVALUATE
-SELECTCOLUMNS(
-  FILTER('RECIPE TABLE',
-    NOT ISBLANK('RECIPE TABLE'[Item No.])
-      && 'RECIPE TABLE'[Product PLU] IN {${list.map(lit).join(', ')}}),
-  "plu", 'RECIPE TABLE'[Product PLU],
-  "art", 'RECIPE TABLE'[Item No.],
-  "item", 'RECIPE TABLE'[Item],
-  "bu", 'RECIPE TABLE'[BU],
-  "path", 'RECIPE TABLE'[Recipe Path],
-  "qty", 'RECIPE TABLE'[QTY BU]
-)`,
-          brand.datasetId,
-          { bulk: true, workspace: brand.workspaceId || undefined }
-        ),
-        placerFor(brand),
-      ])
-      assertComplete(rows, `recipe lines ${brand.code}`)
-      const out = []
-      for (const r of rows) {
-        const article = canonArticle(val(r, 'art'))
-        const qty = Number(val(r, 'qty')) || 0
-        if (!article || !qty) continue
-        if (!countsTowardPm(place(val(r, 'path')))) continue
-        out.push({
-          plu: String(val(r, 'plu') ?? '').trim(),
-          article,
-          item: String(val(r, 'item') ?? '').trim(),
-          bu: String(val(r, 'bu') ?? '').trim(),
-          qty,
-        })
-      }
-      return out
-    },
-    { seconds: TTL }
-  )
-}
 
 /*
  * POWER BI RETURNS AT MOST 100,000 ROWS PER QUERY, AND DROPS THE REST SILENTLY.
@@ -299,26 +243,43 @@ function mcForBrand(code, months) {
   )
 }
 
-/** MC for every brand asked for, merged into brand-keyed maps. */
+/**
+ * MC for every brand asked for, READ LIVE FROM MC - 25 Nov 2026, on request.
+ *
+ * "MC must be the direct source of theoretical quantities. Do not rely on the
+ * existing Power Query/Power BI table." So this no longer reads
+ * `'Consumption Qty'` (`mcForBrand` above, kept for reference and no longer
+ * called) but `mc/potentialCos.js`: INVPOSWES.INP_SALES over MC's closed
+ * monthly counts, the definition the Power Query used, with brand and branch
+ * from the same KST MAP and catering's theoretical left out as before.
+ *
+ * No fallback to Power BI: when MC cannot be read every brand is reported as
+ * failed, and the tab says so. `closed` is the months MC has closed a count
+ * for; a month outside it has no MC figure, which is not the same as zero.
+ */
 async function mcFor(brandCodes, months) {
   const values = new Map() // brand|branch|article -> Map(month -> qty)
   const names = new Map()
   const branchNames = new Map() // brand|branch -> KST_NAME
   const failed = []
-  await Promise.all(
-    [...brandCodes].sort().map(async (code) => {
-      const held = await mcForBrand(code, months).catch((err) => {
-        console.warn(`  [branch-variance] MC ${code}: ${String(err.message).slice(0, 90)}`)
-        failed.push(code)
-        return null
-      })
-      if (!held) return
-      for (const [k, v] of held.values) values.set(`${code}|${k}`, v)
-      for (const [a, n] of held.names) if (!names.has(a)) names.set(a, n)
-      for (const [b, n] of held.branchNames) branchNames.set(`${code}|${b}`, n)
-    })
-  )
-  return { values, names, branchNames, failed }
+  let live = null
+  try {
+    live = await mcPotentialCos()
+    if (!live) throw new Error(`MC not connected - missing ${missingMcOracle().join(', ')}`)
+  } catch (err) {
+    console.warn(`  [branch-variance] MC live: ${String(err.message).slice(0, 120)}`)
+    return { values, names, branchNames, failed: [...brandCodes], closed: new Set(), error: String(err.message) }
+  }
+  const wanted = new Set(brandCodes)
+  const span = new Set(months)
+  for (const [k, inner] of live.byBranch) {
+    if (!wanted.has(k.slice(0, k.indexOf('|')))) continue
+    const kept = new Map([...inner].filter(([m]) => span.has(m)))
+    if (kept.size) values.set(k, kept)
+  }
+  for (const [a, n] of live.names) names.set(a, n)
+  for (const [b, n] of live.branchNames) branchNames.set(b, n)
+  return { values, names, branchNames, failed, closed: new Set(live.months) }
 }
 
 /**
@@ -361,17 +322,20 @@ export async function branchMonthlyVariance(parts, months) {
           const plus = new Set()
           for (const month of sales) for (const s of month) plus.add(s.plu)
           const lines = await level1LinesFor(brand, plus)
+          // Snowflake brands' PLUs arrive canonical; key their recipe lines the same way.
+          const keyOf = salesFromSnowflake(code) ? canonPlu : (p) => p
           const linesByPlu = new Map()
           for (const l of lines) {
-            const list = linesByPlu.get(l.plu)
+            const k = keyOf(l.plu)
+            const list = linesByPlu.get(k)
             if (list) list.push(l)
-            else linesByPlu.set(l.plu, [l])
+            else linesByPlu.set(k, [l])
           }
           const pm = new Map() // branch|article -> Map(month -> qty)
           const info = new Map() // article -> { item, bu }
           wanted.forEach((month, i) => {
             for (const s of sales[i]) {
-              for (const l of linesByPlu.get(s.plu) ?? []) {
+              for (const l of linesByPlu.get(keyOf(s.plu)) ?? []) {
                 const k = `${s.branch}|${l.article}`
                 let inner = pm.get(k)
                 if (!inner) {
@@ -395,7 +359,8 @@ export async function branchMonthlyVariance(parts, months) {
 
   // A brand whose MC read failed is reported, and left out below.
   const mcFailed = new Set(mc.failed)
-  for (const code of mc.failed) failed.push(`MC ${code}`)
+  if (mc.error) failed.push(`MC live: ${mc.error.slice(0, 160)}`)
+  else for (const code of mc.failed) failed.push(`MC ${code}`)
 
   const pmBrands = new Map(pmByBrand)
   const rows = []
@@ -425,8 +390,11 @@ export async function branchMonthlyVariance(parts, months) {
     const points = []
     for (const month of wanted) {
       const a = mine?.get(month)
-      const b = theirs?.get(month)
       const hasPm = Number.isFinite(a) && a !== 0
+      // As on the article tab: in a month MC has closed, nothing booked is a
+      // zero; in a month it has not, there is no MC figure.
+      const booked = theirs?.get(month)
+      const b = mc.closed.has(month) && (booked !== undefined || hasPm) ? booked ?? 0 : undefined
       const hasMc = Number.isFinite(b)
       if (!hasPm && !hasMc) continue
       const pm = hasPm ? a : null

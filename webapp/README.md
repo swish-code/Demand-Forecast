@@ -94,9 +94,33 @@ port 7005 as a single process.
 | `PORT` | HTTP port, default `7005` |
 | `DEMO_MODE` | `1` runs the UI on generated sample data with no Power BI calls |
 | `CACHE_TTL` | Seconds each DAX result is cached in memory, default `120` |
+| `PBI_MAX_PER_MINUTE` | Power BI queries this server may send per minute, default `100`. Power BI allows 120 a minute per service principal, so if a second server (e.g. a dev machine) uses the same principal, keep the two settings' sum under 120 |
 
 `.env` holds a live client secret and is gitignored — keep it that way, and
 rotate the secret if it ever gets committed or shared.
+
+### Monthly MC Analysis (Costing Department) — Snowflake
+
+The page reads its figures from Power BI like every other page. Its
+classifications, their audit history and the variance-alert records are kept in
+Snowflake, in three tables the server creates on first use:
+`COSTING_ARTICLE_CLASSIFICATION`, `COSTING_CLASSIFICATION_AUDIT` (append-only)
+and `COSTING_VARIANCE_ALERT`. Without these settings, the page still shows its
+figures but is read-only, and no alerts are sent.
+
+| Key | Meaning |
+|---|---|
+| `SNOWFLAKE_ACCOUNT` | Account identifier, e.g. `UMWIJEO-IF31569` |
+| `SNOWFLAKE_USERNAME` | Service user. Needs `CREATE TABLE` on the schema, then `SELECT`/`INSERT`/`UPDATE` on the classification and alert tables, and only `SELECT`/`INSERT` on the audit table |
+| `SNOWFLAKE_PASSWORD` | Its password — or use key-pair auth instead: |
+| `SNOWFLAKE_PRIVATE_KEY_PATH` / `SNOWFLAKE_PRIVATE_KEY_PASS` | Path to the user's private key (`.p8`) and its passphrase |
+| `SNOWFLAKE_WAREHOUSE` | Compute warehouse to run on |
+| `SNOWFLAKE_DATABASE` / `SNOWFLAKE_SCHEMA` | Where the app's own tables live (plain identifiers) — the three costing tables and the three `YEAR_FORECAST_*` tables below |
+| `SNOWFLAKE_ROLE` | Optional role |
+| `COSTING_ALERTS_ENABLED` | `false` stops the daily variance email; default on when Snowflake is configured |
+| `COSTING_ALERT_HOUR` | Local hour the daily run starts, default `9` |
+| `COSTING_ALERT_TO` | Extra recipients, comma separated, on top of every active Cost Controller account |
+| `COSTING_ALERT_MAX_ATTEMPTS` | Delivery attempts before a failed alert stops retrying, default `5` |
 
 ## The next-year product forecast lives in Snowflake
 
@@ -122,6 +146,10 @@ and a claim in `YEAR_FORECAST_META` keeps two servers from building the same
 brand at once. `GET /api/year-forecast` (admin) shows, per brand, the window
 covered and when it was last built — which is how to tell a real forecast of
 nothing from a build that never ran.
+
+The first alert run records whatever is already beyond ±20% as *baseline* and
+emails nothing; from then on, each article + brand + month is emailed once, in
+one daily digest. `MAIL_TEST_TO` redirects these emails like every other report.
 
 ## Service principal access — done
 

@@ -31,6 +31,8 @@ import { loadCoverage } from './cube/query.js'
 import { loadSalesPlans, salesPlans } from './insights/salesPlan.js'
 import { ensurePlanShape } from './cube/planShape.js'
 import { ensurePlanSource } from './cube/planSource.js'
+import { startRecipeCapture } from './mc/recipeVersions.js'
+import { readDailyTotals } from './insights/datedPm.js'
 import { pg } from './db/accounts.js'
 
 /**
@@ -452,6 +454,11 @@ const server = app.listen(config.port, async () => {
     } else {
       console.log('  MC variance alerts are off (Snowflake not configured, or COSTING_ALERTS_ENABLED=false)')
     }
+
+    // MC's recipes, captured as dated versions for Variance Analysis - 26 Nov 2026 (mc/recipeVersions.js).
+    startRecipeCapture({ pg, dataDir: DATA_DIR, readDailyTotals })
+      .then((on) => console.log(on ? '  MC recipe capture on: probe every 10 min, safety run 05:40 Kuwait' : '  MC recipe capture off (MC Oracle not configured)'))
+      .catch((err) => console.warn(`  [mc-recipes] could not start: ${String(err.message).slice(0, 120)}`))
 
     if (startCubeSchedule()) {
       const c = await cubeState()

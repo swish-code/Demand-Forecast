@@ -73,8 +73,6 @@ import { narrowToBrands } from '../insights/brandScope.js'
 import { level1ByArticle, level1ByArticleMonth, level1ForecastByArticle } from '../insights/recipeLevel.js'
 import { pmByArticle, toFoodics } from '../insights/powerbiMethod.js'
 import { rawL1ForecastByArticle } from '../insights/rawL1Forecast.js'
-import { yearForecastStatus } from '../insights/yearForecast.js'
-import { yearStoreConfigured, yearStoreMissing } from '../insights/yearForecastStore.js'
 import { pmForecastByArticle } from '../insights/pmForecast.js'
 import { negativeConsumptionFlags, stampNegativeForecast, stampNegativeConsumption } from '../insights/negativeConsumption.js'
 import { withNonRecipeRawForecast } from '../insights/nonRecipeRawForecast.js'
@@ -102,6 +100,10 @@ import { branchMonthlyVariance } from '../insights/branchVariance.js'
 import { theoreticalDrivers } from '../insights/theoreticalDrivers.js'
 import { mcPotentialCos } from '../mc/potentialCos.js'
 import { mcConsumptionByArticle, mcConsumptionTrend } from '../mc/consumptionLive.js'
+import { withMethodForecast, withMethodForecastByLocation } from '../insights/productForecast.js'
+import { productionPlan, PLAN_SOURCES } from '../insights/productionPlan.js'
+import { yearForecastStatus } from '../insights/yearForecast.js'
+import { yearStoreConfigured, yearStoreMissing } from '../insights/yearForecastStore.js'
 import { salesFromSnowflake } from '../snowflake/foodicsSales.js'
 import { newStoreForecast, newStoreProducts } from '../insights/newStore.js'
 import { siteOnlyRows } from '../insights/siteArticles.js'
@@ -1903,6 +1905,26 @@ api.all('/summary', handleKept('summary', async (req, res) => {
     ])
 
     /*
+     * The Overview's accuracy and variance cards read the SAME restated
+     * forecast the Products page shows - 1 Dec 2026. Leaving this on the
+     * model's figure while the Products page moved would have put two
+     * different forecasts behind one brand on two pages, which is the exact
+     * disagreement the comment above this call was written about.
+     */
+    const productRowsM = productRows
+      ? await withMethodForecast(productRows, brand, f, {})
+      : productRows
+
+    /*
+     * The branch panel too - 1 Dec 2026. It is its own aggregated query with
+     * no product column, which is why it kept showing FAH, PC, ASM, MOD and
+     * WL at 0 after the product rows were already restated.
+     */
+    const byLocationM = byLocation
+      ? await withMethodForecastByLocation(byLocation, brand, f)
+      : byLocation
+
+    /*
      * Held as the two halves of the weighted mean, not as the mean.
      *
      * Brands are merged below, and an average of averages is not an average -
@@ -1935,7 +1957,7 @@ api.all('/summary', handleKept('summary', async (req, res) => {
      * accuracy is: brands are merged below and a ratio of ratios is not a ratio.
      */
     const productVariance = { weight: 0, sum: 0, qty: 0 }
-    for (const r of productRows ?? []) {
+    for (const r of productRowsM ?? []) {
       const a = Number(r.Actual_Qty) || 0
       const fq = Number(r.Forecast_Qty) || 0
       // Blank on either side is unscoreable, exactly as the column is: a
@@ -1977,7 +1999,7 @@ api.all('/summary', handleKept('summary', async (req, res) => {
       ? deriveKpis(total(prevRows, 'Actual_Qty'), total(prevRows, 'Forecast_Qty'))
       : null
 
-    return { brand, kpis, trend, topProducts, byLocation, prev, productAccuracy, productVariance }
+    return { brand, kpis, trend, topProducts, byLocation: byLocationM, prev, productAccuracy, productVariance }
   })
 
   /*
@@ -2086,7 +2108,7 @@ api.all('/product-level', handleKept('product-level', async (req, res) => {
     prevGrain.location ? `${r.LocationID}|${r.Clean_ItemID}` : String(r.Clean_ItemID)
   const comparable = Boolean(prevFilters) && !grain.date
 
-  const [kpis, rows, prevRows] = await Promise.all([
+  const [kpis, modelRows, prevRows] = await Promise.all([
     data.kpis(f, ds),
     data.productLevel(f, ds, grain),
     // The same articles over the window immediately before. Without it a large
@@ -2094,6 +2116,16 @@ api.all('/product-level', handleKept('product-level', async (req, res) => {
     // moved from one the forecast simply got wrong.
     comparable ? data.productLevel(prevFilters, ds, prevGrain).catch(() => null) : null,
   ])
+
+  /*
+   * The forecast half restated from the tills - 1 Dec 2026, on request.
+   *
+   * The model holds no forecast at all for some outlets (Yelo's FAH, PC, ASM
+   * and MOD in October 2026), so the page showed 0 beside a real actual. The
+   * same method over Foodics covers them. Actuals are untouched; see
+   * insights/productForecast.js.
+   */
+  const rows = await withMethodForecast(modelRows, brand, f, grain)
 
   let withShift = rows
   if (prevRows) {
@@ -6032,6 +6064,41 @@ function mergePlanKpis(list) {
  * for it would ship several thousand article rows to draw a single card, so the
  * measures are fetched on their own.
  */
+/*
+ * PREPARE PRODUCTION PLAN - 1 Dec 2026, on request.
+ *
+ * A site's work list for one day: cost centre and production date in, one row
+ * per prepared article out. Its own path rather than a grain on
+ * `/production-plan`, because that page is a BRANCH's prep list by product and
+ * this is a SITE's by article - different population, different question, and
+ * folding them would make both harder to read.
+ *
+ * Scoped like every other route: the brands the account may see narrow the
+ * sum, so a reader who holds one chain sees that chain's share of the batch.
+ */
+api.all('/prepare-production-plan', handleKept('prepare-production-plan', async (req, res) => {
+  if (pageDenied(req, res, 'prepare-production')) return
+  const src = req.method === 'POST' ? req.body || {} : req.query || {}
+  const scope = await loadScope(req)
+  const brands = allowedBrands(scope).map((b) => b.code)
+  try {
+    const plan = await productionPlan({
+      date: src.date,
+      source: src.source,
+      brands,
+    })
+    res.json(plan)
+  } catch (err) {
+    // A bad date or an unknown cost centre is the caller's mistake, not a fault.
+    res.status(400).json({ error: String(err.message).slice(0, 200) })
+  }
+}))
+
+api.all('/prepare-production-plan/sources', handle(async (req, res) => {
+  if (pageDenied(req, res, 'prepare-production')) return
+  res.json({ sources: PLAN_SOURCES })
+}))
+
 api.all('/production-plan/kpis', handleKept('production-plan/kpis', async (req, res) => {
   if (pageDenied(req, res, 'production')) return
   const g = guardMany(req, res)

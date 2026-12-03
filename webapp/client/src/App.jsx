@@ -45,8 +45,6 @@ import { ThemeToggle } from './components/ThemeToggle.jsx'
 const lazyPage = (load, name) => lazy(() => load().then((m) => ({ default: m[name] })))
 
 const ForecastSummary = lazyPage(() => import('./pages/ForecastSummary.jsx'), 'ForecastSummary')
-// Store Supply & Forecast - 3 Dec 2026.
-const StoreSupply = lazyPage(() => import('./pages/StoreSupply.jsx'), 'StoreSupply')
 const ProductLevel = lazyPage(() => import('./pages/ProductLevel.jsx'), 'ProductLevel')
 const ComponentLevel = lazyPage(() => import('./pages/ComponentLevel.jsx'), 'ComponentLevel')
 const Procurement = lazyPage(() => import('./pages/Procurement.jsx'), 'Procurement')
@@ -65,6 +63,12 @@ const WarehouseAnalysis = lazyPage(
   'WarehouseAnalysis'
 )
 const ProductionPlan = lazyPage(() => import('./pages/ProductionPlan.jsx'), 'ProductionPlan')
+const PrepareProductionPlan = lazyPage(
+  () => import('./pages/PrepareProductionPlan.jsx'),
+  'PrepareProductionPlan'
+)
+// Store Supply & Forecast - 3 Dec 2026.
+const StoreSupply = lazyPage(() => import('./pages/StoreSupply.jsx'), 'StoreSupply')
 const Admin = lazyPage(() => import('./pages/Admin.jsx'), 'Admin')
 const SalesPlan = lazyPage(() => import('./pages/SalesPlan.jsx'), 'SalesPlan')
 const Guide = lazyPage(() => import('./pages/Guide.jsx'), 'Guide')
@@ -824,6 +828,26 @@ const PAGES = [
     // No article slicer: the plan table searches and sorts by article already,
     // and a branch reads this by product.
     slicers: ['location', 'product', 'date', 'prepStatus'],
+  },
+  {
+    /*
+     * PREPARE PRODUCTION PLAN - 1 Dec 2026, on request.
+     *
+     * A site's work list for ONE day, beside "Tomorrow's Prep" rather than
+     * inside it: that page is a BRANCH's prep list by product, this is a
+     * SITE's by article. Different population, different reader.
+     *
+     * NO SLICERS. The page carries its own cost centre and production date and
+     * asks the server with those two alone - letting the global date range
+     * reach it would silently plan a month when somebody asked for a day.
+     */
+    id: 'prepare-production',
+    label: 'Prepare Production Plan',
+    kicker: 'By cost centre and date',
+    blurb: 'What a production site should make on one day',
+    Icon: IconPlan,
+    Component: PrepareProductionPlan,
+    slicers: [],
   },
   {
     /*

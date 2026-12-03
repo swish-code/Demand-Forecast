@@ -18,8 +18,10 @@ import {
 import { Panel, ErrorBanner, Empty, InfoBanner, KpiCard, Pill } from '../components/ui.jsx'
 import { DataTable } from '../components/DataTable.jsx'
 import { ArticleUsage } from '../components/ArticleUsage.jsx'
+import { TheoreticalDrivers } from '../components/TheoreticalDrivers.jsx'
 import { IconDownload } from '../components/Icons.jsx'
 import {
+
   VarianceHeatmap,
   persistentVarianceArticles,
   monthlyVarianceByArticle,
@@ -28,6 +30,14 @@ import {
   mcMonthlyTotals,
   completeMonths,
 } from '../components/charts/consumptionInsights.jsx'
+
+/*
+ * MC's water articles: MC posts no theoretical for them, every day at every
+ * outlet, though its recipes contain them (measured 26 Nov 2026 from
+ * DAILYTOTALS). PM still counts them - the owner has not decided to exclude
+ * them - and the PM tab shows their quantity and their share of the accuracy.
+ */
+const MC_UNPOSTED_WATER = new Set(['106401272', '104800018', '104800004'])
 
 /**
  * How far the outlets ran from the recipe.
@@ -402,6 +412,24 @@ export const CONSUMPTION_COLUMNS = [
 
 const GROUPS = { oracle: 'MC — theoretical vs actual', ref: 'PM' }
 
+/** Every month the page's date window touches, as "YYYY-MM-01". */
+function windowMonths(filters) {
+  const from = String(filters?.dateFrom ?? '').slice(0, 7)
+  const to = String(filters?.dateTo ?? '').slice(0, 7)
+  if (!/^\d{4}-\d{2}$/.test(from) || !/^\d{4}-\d{2}$/.test(to)) return []
+  const out = []
+  let [y, m] = from.split('-').map(Number)
+  while (`${y}-${String(m).padStart(2, '0')}` <= to && out.length < 36) {
+    out.push(`${y}-${String(m).padStart(2, '0')}-01`)
+    m += 1
+    if (m > 12) {
+      m = 1
+      y += 1
+    }
+  }
+  return out
+}
+
 /* ------------------------------------------- PM historical reconciliation --
  *
  * 11 Nov 2026. The §5 and §6 comparisons, as their own table.
@@ -446,18 +474,23 @@ const PM_COLUMNS = [
     total: 'sum',
     renderTotal: fmtQty,
     hint:
-      'Actual Product/PLU sales quantity × article quantity BU, summed over every recipe line naming this article. Read from the local copy of the Product Mix model.',
+      'Actual Product/PLU sales quantity × article quantity BU, summed over the counting recipe lines (Level 1 and PREP sub-recipes, stopping at PA). BBT and Yelo sales are read directly from Foodics in Snowflake — every completed product and option line, as MC receives them; other brands from their Power BI models.',
     render: qty,
   },
   {
-    key: 'Sys_Potential_COS',
+    /*
+     * READ LIVE FROM MC - 25 Nov 2026, on request. Not the Power BI table's
+     * Potential COS QTY: the server reads INVPOSWES.INP_SALES from MC itself,
+     * the same definition the Power Query used. See server/mc/potentialCos.js.
+     */
+    key: 'MC_Live_Theoretical',
     label: 'MC Theoretical',
     group: 'engine',
     num: true,
     autoWidth: true,
     total: 'sum',
     renderTotal: fmtQty,
-    hint: 'Potential COS QTY — MC’s own recipe explosion over the same sales.',
+    hint: 'Potential COS QTY read live from MC — INVPOSWES.INP_SALES over the closed monthly counts. The month in progress is month-to-date from MC’s daily totals until MC closes its count.',
     render: qty,
   },
   {
@@ -647,14 +680,14 @@ export const ENGINE_COLUMNS = [
     render: qty,
   },
   {
-    key: 'Sys_Potential_COS',
+    key: 'MC_Live_Theoretical',
     label: 'MC Theoretical',
     num: true,
     autoWidth: true,
     strong: true,
     total: 'sum',
     renderTotal: fmtQty,
-    hint: 'Potential COS QTY — what MC’s own recipes say should have been used for the same sales.',
+    hint: 'Potential COS QTY read live from MC — what MC’s own recipes say should have been used for the same sales.',
     render: qty,
   },
   {
@@ -861,8 +894,16 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
       extras.set(k, held)
     }
 
+    /*
+     * PM-TAB-ONLY ROWS ARE KEPT TOO - 25 Nov 2026. Their MC figure is MC live
+     * (`MC_Live_Theoretical`) and they carry no Power BI MC figure at all,
+     * which is every row of the month in progress. `Pm_Only` keeps them off
+     * the MC views: see `rows` and `pmAll` below.
+     */
     const stamped = all
-      .filter((r) => r.Sys_Potential_COS !== null && r.Sys_Potential_COS !== undefined)
+      .filter(
+        (r) => r.Pm_Only || (r.Sys_Potential_COS !== null && r.Sys_Potential_COS !== undefined)
+      )
       .map((r) => {
         const held = extras.get(keyOf(r))
         const outbound = held?.outbound ?? null
@@ -997,17 +1038,21 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
            * "roughly, over a long enough window" rather than as a target.
            */
           Flow_Accuracy: plainWhScore(r.Sys_Consumption, outbound),
-          // PM against MC: the two recipe engines on the same article.
-          Engine_Accuracy: plainWhScore(pm, r.Sys_Potential_COS),
+          /*
+           * PM against MC: the two recipe engines on the same article. MC's
+           * side is MC LIVE since 25 Nov 2026 - `MC_Live_Theoretical`, not the
+           * Power BI table's `Sys_Potential_COS`.
+           */
+          Engine_Accuracy: plainWhScore(pm, r.MC_Live_Theoretical ?? null),
           Engine_Diff:
-            pm === null || pm === undefined || r.Sys_Potential_COS === null
+            pm === null || pm === undefined || r.MC_Live_Theoretical === null || r.MC_Live_Theoretical === undefined
               ? null
-              : Number(pm) - Number(r.Sys_Potential_COS),
+              : Number(pm) - Number(r.MC_Live_Theoretical),
           /* §5 asks for the percentage too, against MC as the baseline. */
           Engine_Diff_Pct:
-            pm === null || pm === undefined || !(Number(r.Sys_Potential_COS) > 0)
+            pm === null || pm === undefined || !(Number(r.MC_Live_Theoretical) > 0)
               ? null
-              : (Number(pm) - Number(r.Sys_Potential_COS)) / Number(r.Sys_Potential_COS),
+              : (Number(pm) - Number(r.MC_Live_Theoretical)) / Number(r.MC_Live_Theoretical),
           /*
            * The unit, as a field the page can filter and group on - §9.
            *
@@ -1066,7 +1111,11 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
     const want = new Set(wanted.map(canonChoice))
     if (want.size === 2) return stamped
     return stamped.filter((r) =>
-      want.has(Number(r.Sys_Potential_COS) > 0 ? 'Has theoretical' : 'No theoretical')
+      want.has(
+        Number(r.Pm_Only ? r.MC_Live_Theoretical : r.Sys_Potential_COS) > 0
+          ? 'Has theoretical'
+          : 'No theoretical'
+      )
     )
   }, [data, filters?.oracleRecipes])
 
@@ -1173,11 +1222,16 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
     return [...held.values()].sort((a, b) => b.consumption - a.consumption)
   }, [rowsAllBrands])
 
-  const rows = useMemo(() => {
+  /*
+   * `pmAll` is every row for the PM tab; `rows` is the same less the PM-only
+   * rows (25 Nov 2026), so the MC views see exactly what they saw before.
+   */
+  const pmAll = useMemo(() => {
     if (!units.length) return rowsAllBrands
     const want = new Set(units)
     return rowsAllBrands.filter((r) => want.has(r.Unit || 'Unknown'))
   }, [rowsAllBrands, units])
+  const rows = useMemo(() => pmAll.filter((r) => !r.Pm_Only), [pmAll])
 
   /*
    * Is a combined quantity meaningful for what is selected? - §9.
@@ -1253,16 +1307,20 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
     let noTheoretical = 0
     let notScored = 0
     let exceptions = 0
-    for (const r of rows) {
+    // PM's side is over the PM tab's rows, which include the PM-only ones.
+    for (const r of pmAll) {
+      if (r.Our_Theoretical === null || r.Our_Theoretical === undefined) continue
       const o = Number(r.Our_Theoretical)
-      const t = Number(r.Sys_Potential_COS)
-      const a = Number(r.Sys_Consumption)
-      if (Number.isFinite(t)) theirs += t
-      if (Number.isFinite(a)) actual += a
       if (Number.isFinite(o)) {
         ours += o
         pmRows += 1
       }
+    }
+    for (const r of rows) {
+      const t = Number(r.Sys_Potential_COS)
+      const a = Number(r.Sys_Consumption)
+      if (Number.isFinite(t)) theirs += t
+      if (Number.isFinite(a)) actual += a
       switch (r.MC_Status) {
         case 'Variance':
           flagged += 1
@@ -1297,7 +1355,7 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
       notScored,
       exceptions,
     }
-  }, [rows])
+  }, [rows, pmAll])
 
   /*
    * The MC match rate over the SCORED population only.
@@ -1320,8 +1378,8 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
    * view that can say something about it.
    */
   const pmRows = useMemo(
-    () => rows.filter((r) => r.Our_Theoretical !== null && r.Our_Theoretical !== undefined),
-    [rows]
+    () => pmAll.filter((r) => r.Our_Theoretical !== null && r.Our_Theoretical !== undefined),
+    [pmAll]
   )
 
   const mcMatchPct = useMemo(() => {
@@ -1371,11 +1429,12 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
     let adjustedWorst = 0
     let adjustedGap = 0
 
-    for (const r of rows) {
+    for (const r of pmAll) {
       const pm = Number(r.Our_Theoretical)
       if (!Number.isFinite(pm)) continue
 
-      const t = Number(r.Sys_Potential_COS)
+      // MC live, as on the table (25 Nov 2026). Null when MC has no figure.
+      const t = r.MC_Live_Theoretical === null || r.MC_Live_Theoretical === undefined ? NaN : Number(r.MC_Live_Theoretical)
       if (Number.isFinite(t) && Math.max(pm, t) > 0) {
         mc += t
         pmForMc += pm
@@ -1414,7 +1473,7 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
       adjustedRows,
       adjustedMatch: rate(adjustedGap, adjustedWorst),
     }
-  }, [rows])
+  }, [pmAll])
 
   /*
    * PM theoretical accuracy against MC theoretical - 18 Nov 2026, on request.
@@ -1440,11 +1499,14 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
     let gap = 0
     let articles = 0
     let both = 0
-    for (const r of rows) {
+    // Water kept IN the figure; its share is reported beside it (26 Nov 2026, on request).
+    const water = { pm: 0, mc: 0, gap: 0, articles: 0 }
+    for (const r of pmAll) {
       const pm = Number(r.Our_Theoretical)
-      const mc = Number(r.Sys_Potential_COS)
+      // MC live, as on the table (25 Nov 2026).
+      const mc = Number(r.MC_Live_Theoretical)
       const hasPm = r.Our_Theoretical !== null && r.Our_Theoretical !== undefined && Number.isFinite(pm)
-      const hasMc = r.Sys_Potential_COS !== null && r.Sys_Potential_COS !== undefined && Number.isFinite(mc)
+      const hasMc = r.MC_Live_Theoretical !== null && r.MC_Live_Theoretical !== undefined && Number.isFinite(mc)
       if (!hasPm && !hasMc) continue
       const p = hasPm ? pm : 0
       const m = hasMc ? mc : 0
@@ -1453,13 +1515,24 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
       if (hasPm && hasMc && p > 0 && m > 0) both += 1
       mcTotal += m
       gap += Math.abs(p - m)
+      if (MC_UNPOSTED_WATER.has(String(Number(r['Item No.'])))) {
+        water.pm += p
+        water.mc += m
+        water.gap += Math.abs(p - m)
+        water.articles += 1
+      }
     }
     return {
       value: mcTotal > 0 ? 1 - gap / mcTotal : null,
       articles,
       both,
+      water: {
+        ...water,
+        points: mcTotal > 0 ? water.gap / mcTotal : null,
+        withoutWaterGap: mcTotal > 0 ? 1 - (gap - water.gap) / mcTotal : null,
+      },
     }
-  }, [rows])
+  }, [pmAll])
 
   /*
    * The months worth drawing, and the last six of them.
@@ -1762,9 +1835,29 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
    * Built from the same six complete months the MC table uses, so the two
    * views cannot be read against different spans.
    */
+  /*
+   * THE PM TAB'S MONTHS ARE MC'S CLOSED MONTHS - 25 Nov 2026.
+   *
+   * MC's side is read live from MC now, so a month belongs here once MC has
+   * closed its count for it - not when the Power BI extract next refreshes.
+   * The last six months any row carries an MC figure for; the page's own six
+   * when MC could not be read, so the panels still frame the same span.
+   */
+  const pmSix = useMemo(() => {
+    const seen = new Set()
+    for (const r of pmRows) {
+      if (!Array.isArray(r.Engine_Trend)) continue
+      for (const p of r.Engine_Trend) if (p.mc !== null && p.mc !== undefined) seen.add(p.month)
+    }
+    return seen.size ? [...seen].sort().slice(-6) : sixMonths
+  }, [pmRows, sixMonths])
+
+  /* What the server said about MC live: one object, shared by every PM row. */
+  const mcLive = useMemo(() => pmAll.find((r) => r.MC_Live_Info)?.MC_Live_Info ?? null, [pmAll])
+
   const engineMonthly = useMemo(
-    () => engineVarianceByArticle(pmRows, sixMonths),
-    [pmRows, sixMonths]
+    () => engineVarianceByArticle(pmRows, pmSix),
+    [pmRows, pmSix]
   )
 
   /*
@@ -1786,10 +1879,10 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
   const [engineTab, setEngineTab] = useState('article')
   const branchRequest = useMemo(() => {
     const { oracleRecipes: _dropped, ...rest } = filters ?? {}
-    return { ...rest, months: sixMonths }
-  }, [filters, sixMonths])
+    return { ...rest, months: pmSix }
+  }, [filters, pmSix])
   const branchData = useData(api.branchVariance, branchRequest, {
-    enabled: Boolean(ready) && view === 'pm' && engineTab === 'branch' && sixMonths.length > 0,
+    enabled: Boolean(ready) && view === 'pm' && engineTab === 'branch' && pmSix.length > 0,
     nonce: refreshNonce,
   })
   const branchMonthly = useMemo(() => {
@@ -1803,9 +1896,9 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
     const shown = new Set(engineMonthly.map((r) => `${canon(r.article)}|${r.brand}`))
     return engineVarianceByArticle(
       src.filter((r) => shown.has(`${canon(r['Item No.'])}|${r.CHAINID}`)),
-      sixMonths
+      pmSix
     )
-  }, [branchData.data, engineMonthly, sixMonths])
+  }, [branchData.data, engineMonthly, pmSix])
 
   /*
    * The same comparison folded the other way: one row per month.
@@ -1814,8 +1907,8 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
    * first - is the gap steady, and which way does it run?
    */
   const engineByMonth = useMemo(
-    () => engineMonthlyTotals(pmRows, sixMonths),
-    [pmRows, sixMonths]
+    () => engineMonthlyTotals(pmRows, pmSix),
+    [pmRows, pmSix]
   )
 
   const engineMonthColumns = useMemo(
@@ -1892,20 +1985,20 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
       { key: 'article', label: 'Article' },
       { key: 'name', label: 'Name' },
       { key: 'unit', label: 'Unit' },
-      ...sixMonths.flatMap((m) => [
+      ...pmSix.flatMap((m) => [
         { key: `${m}__mc`, label: `${monthLabel(m)} MC theoretical` },
         { key: `${m}__pm`, label: `${monthLabel(m)} PM theoretical` },
         { key: m, label: `${monthLabel(m)} variance` },
         { key: `${m}__pctOut`, label: `${monthLabel(m)} variance %` },
       ]),
-      { key: 'mcTotal', label: `${sixMonths.length} months MC theoretical` },
-      { key: 'pmTotal', label: `${sixMonths.length} months PM theoretical` },
+      { key: 'mcTotal', label: `${pmSix.length} months MC theoretical` },
+      { key: 'pmTotal', label: `${pmSix.length} months PM theoretical` },
       { key: 'avg', label: 'Avg variance per paired month' },
-      { key: 'total', label: `${sixMonths.length} months total variance` },
-      { key: 'totalPctOut', label: `${sixMonths.length} months variance %` },
+      { key: 'total', label: `${pmSix.length} months total variance` },
+      { key: 'totalPctOut', label: `${pmSix.length} months variance %` },
       { key: 'monthsPaired', label: 'Months both engines costed' },
     ],
-    [sixMonths]
+    [pmSix]
   )
 
   const engineExportRows = useMemo(() => {
@@ -1915,10 +2008,10 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
         : Math.round(Number(v) * 1000) / 10
     return engineMonthly.map((d) => {
       const out = { ...d, totalPctOut: pct(d.totalPct) }
-      for (const m of sixMonths) out[`${m}__pctOut`] = pct(d[`${m}__pct`])
+      for (const m of pmSix) out[`${m}__pctOut`] = pct(d[`${m}__pct`])
       return out
     })
-  }, [engineMonthly, sixMonths])
+  }, [engineMonthly, pmSix])
 
   /* The branch tab's export: the same columns, with the branch after the brand. */
   const branchExportColumns = useMemo(() => {
@@ -1938,10 +2031,10 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
         : Math.round(Number(v) * 1000) / 10
     return branchMonthly.map((d) => {
       const out = { ...d, totalPctOut: pct(d.totalPct) }
-      for (const m of sixMonths) out[`${m}__pctOut`] = pct(d[`${m}__pct`])
+      for (const m of pmSix) out[`${m}__pctOut`] = pct(d[`${m}__pct`])
       return out
     })
-  }, [branchMonthly, sixMonths])
+  }, [branchMonthly, pmSix])
 
   /*
    * ONE GROUP OF COLUMNS PER MONTH - 15 Nov 2026, on request.
@@ -1960,10 +2053,10 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
    * scroll, and Build view drops any column a reader does not want.
    */
   const engineGroups = useMemo(() => {
-    const out = { id: 'Article', total: `${sixMonths.length} months` }
-    for (const m of sixMonths) out[m] = monthLabel(m)
+    const out = { id: 'Article', total: `${pmSix.length} months` }
+    for (const m of pmSix) out[m] = monthLabel(m)
     return out
-  }, [sixMonths])
+  }, [pmSix])
 
   const engineColumns = useMemo(
     () => [
@@ -1984,7 +2077,7 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
         render: (v) =>
           v === 'Unknown' ? <span className="muted">Unknown</span> : <Pill tone="plain">{v}</Pill>,
       },
-      ...sixMonths.flatMap((m) => [
+      ...pmSix.flatMap((m) => [
         {
           key: `${m}__mc`,
           label: 'MC theoretical',
@@ -2111,7 +2204,7 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
         ),
       },
     ],
-    [sixMonths]
+    [pmSix]
   )
 
   /* The branch tab: the article table's columns with the branch after the brand. */
@@ -2483,6 +2576,22 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
         </div>
       </div>
 
+      {/*
+        * MC READ DIRECTLY - 25 Nov 2026. The MC tab's figures come from MC
+        * itself now; a month MC has not counted has a theoretical (month to
+        * date, from MC's daily totals) and no consumption yet.
+        */}
+      {view !== 'pm' && mcLive?.consumptionUncounted?.length > 0 && (
+        <InfoBanner tone="warn">
+          <strong>
+            MC has not counted {mcLive.consumptionUncounted.map(monthLabel).join(', ')} yet.
+          </strong>{' '}
+          MC Theoretical is shown month to date
+          {mcLive.openMonth?.through ? `, through ${mcLive.openMonth.through}` : ''}, from MC’s daily totals.
+          MC Consumption needs the month-end stock count, so it — and the variance — stay blank until
+          MC closes the count, then fill in on their own.
+        </InfoBanner>
+      )}
       {!singleUnit && (
         <InfoBanner tone="warn">
           <strong>{unitsShown.length} units of measurement on screen.</strong> Quantity totals
@@ -2642,7 +2751,7 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
               <KpiCard
                 label="MC Theoretical"
                 value={fmtQty(pmPaired.mc)}
-                foot="the same articles, MC’s own figure"
+                foot="the same articles, read live from MC"
                 loading={loading}
               />
             </>
@@ -2656,6 +2765,19 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
             progress={pmMcAccuracy.value ?? 0}
             loading={loading}
           />
+          {pmMcAccuracy.water.articles > 0 && (
+            <KpiCard
+              label="Water (MC posts no theoretical)"
+              value={`${fmtQty(pmMcAccuracy.water.pm)} PM · ${fmtQty(pmMcAccuracy.water.mc)} MC`}
+              foot={`Still counted in PM and in the accuracy. Its gap is ${fmtQty(pmMcAccuracy.water.gap)}, ${fmtPct(
+                pmMcAccuracy.water.points ?? 0,
+                2
+              )} of accuracy; without that gap the accuracy would read ${
+                pmMcAccuracy.water.withoutWaterGap === null ? '—' : fmtPct(pmMcAccuracy.water.withoutWaterGap, 1)
+              }.`}
+              loading={loading}
+            />
+          )}
         </div>
       )}
 
@@ -2929,7 +3051,7 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
         <Panel
           title="PM historical reconciliation"
           count={pmRows.length}
-          sub="Every article with a PM theoretical — actual PLU sales × article quantity BU, Level 1 lines and PREP sub-recipes, stopping at PA articles — against MC’s own theoretical for the same sales."
+          sub="Every article with a PM theoretical — actual PLU sales × article quantity BU, Level 1 lines and PREP sub-recipes, stopping at PA articles — against MC’s theoretical, read live from MC (Potential COS: INVPOSWES.INP_SALES over closed monthly counts)."
           busy={loading}
           tools={
             <button
@@ -2952,8 +3074,11 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
                     ],
                     [
                       'MC Theoretical',
-                      'Potential COS QTY — MC’s own recipe explosion over the same sales.',
+                      'Potential COS QTY read live from MC — SUM(INVPOSWES.INP_SALES) over closed monthly counts (INV_TYP 1, INV_STATUS 8), negated. Not the Power BI table.',
                     ],
+                    ...(mcLive?.pendingMonths?.length
+                      ? [['MC not closed', `MC has not closed its count for ${mcLive.pendingMonths.map(monthLabel).join(', ')}, so MC Theoretical excludes ${mcLive.pendingMonths.length === 1 ? 'it' : 'them'}.`]]
+                      : []),
                     ...(unitsShown.length > 1
                       ? [
                           [
@@ -2971,6 +3096,63 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
             </button>
           }
         >
+          {/*
+            * Where MC Theoretical came from, and what it could not cover - 25 Nov
+            * 2026. The column reads MC itself, with no fallback, so when MC
+            * cannot be read or has not closed a month, the page says so here.
+            */}
+          {mcLive && mcLive.status === 'unavailable' && (
+            <InfoBanner tone="warn">
+              <strong>MC Theoretical is blank: MC could not be read.</strong> {mcLive.error}. This
+              column reads MC directly and does not fall back to the Power BI table.
+            </InfoBanner>
+          )}
+          {mcLive?.openMonth?.status === 'loading' && mcLive.pendingMonths.includes(mcLive.openMonth.month) && (
+            <InfoBanner tone="warn">
+              <strong>{monthLabel(mcLive.openMonth.month)} is still being read from MC.</strong> The
+              month in progress comes from MC’s daily totals, a read of a few minutes that runs in the
+              background. Refresh the page shortly and it will be here.
+            </InfoBanner>
+          )}
+          {mcLive?.openMonth?.status === 'error' && mcLive.pendingMonths.includes(mcLive.openMonth.month) && (
+            <InfoBanner tone="warn">
+              <strong>{monthLabel(mcLive.openMonth.month)} could not be read from MC.</strong>{' '}
+              {mcLive.openMonth.error}. It is retried every ten minutes.
+            </InfoBanner>
+          )}
+          {mcLive?.openMonth?.status === 'ready' && windowMonths(filters).includes(mcLive.openMonth.month) && (
+            <InfoBanner>
+              <strong>
+                {monthLabel(mcLive.openMonth.month)} is month-to-date, through{' '}
+                {mcLive.openMonth.through ?? 'yesterday'}.
+              </strong>{' '}
+              MC has not closed its count for it yet, so its MC Theoretical comes from MC’s daily
+              totals (−DAY_QTYSOLD), which matched the closed count for October to 0.08%. It is
+              replaced by the closed count once MC closes the month.
+            </InfoBanner>
+          )}
+          {mcLive &&
+            (mcLive.status === 'pending' || mcLive.status === 'partial') &&
+            mcLive.pendingMonths.some((m) => m !== mcLive.openMonth?.month) && (
+              <InfoBanner tone="warn">
+                <strong>
+                  MC holds no theoretical for{' '}
+                  {mcLive.pendingMonths
+                    .filter((m) => m !== mcLive.openMonth?.month)
+                    .map(monthLabel)
+                    .join(', ')}
+                  .
+                </strong>{' '}
+                MC Theoretical covers only the months of this window that MC has figures for.
+              </InfoBanner>
+            )}
+          {mcLive?.notOnPage?.articles > 0 && (
+            <p className="muted" style={{ margin: '0 0 8px' }}>
+              MC also books {fmtInt(mcLive.notOnPage.articles)} article-brands in this window that no
+              recipe names ({fmtQty(mcLive.notOnPage.qty)} in total). The recipe filters above keep
+              them off this table and out of the accuracy card.
+            </p>
+          )}
           {pmRows.length === 0 && !loading ? (
             <Empty title="No article carries a PM theoretical for these filters">
               PM theoretical comes from the recipe explosion over actual sales. Either no recipe
@@ -3196,8 +3378,8 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
               onClick={() =>
                 downloadCsv(
                   exportFileName('PM vs MC theoretical by month - summary', {
-                    dateFrom: sixMonths[0],
-                    dateTo: monthEndOf(sixMonths[sixMonths.length - 1]),
+                    dateFrom: pmSix[0],
+                    dateTo: monthEndOf(pmSix[pmSix.length - 1]),
                   }),
                   engineByMonth.map((d) => ({
                     ...d,
@@ -3240,6 +3422,16 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
         </Panel>
       )}
 
+      {/*
+        * WHY THEY DIFFER, LIVE FROM MC - 24 Nov 2026, on request. Sits between
+        * the monthly totals and the article table: the totals say how far
+        * apart the two are, this says why, the table lists every article.
+        * Reads MC's database only when the reader asks it to.
+        */}
+      {view === 'pm' && (
+        <TheoreticalDrivers filters={filters} ready={ready} refreshNonce={refreshNonce} />
+      )}
+
       {view === 'pm' && engineMonthly.length > 0 && (
         <Panel
           title={
@@ -3251,18 +3443,18 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
           sub={
             engineTab === 'branch'
               ? `Each article's PM theoretical against MC's at each branch, in each of the ${
-                  sixMonths.length
-                } months — ${monthLabel(sixMonths[0])} to ${monthLabel(
-                  sixMonths[sixMonths.length - 1]
+                  pmSix.length
+                } months — ${monthLabel(pmSix[0])} to ${monthLabel(
+                  pmSix[pmSix.length - 1]
                 )}. Same columns and colours as the article view, one row per article per branch. A branch is matched by brand AND code, because codes repeat across brands. Only branch-article pairs that BOTH engines costed in at least one month are listed — a branch only one side has (for example a branch MC books nothing for) is an absence, not a variance. Catering's MC theoretical is excluded, as everywhere on this page.${
                   branchData.data?.failed?.length
                     ? ` Could not be read: ${branchData.data.failed.join(', ')}.`
                     : ''
                 }`
               : `Each article's PM theoretical against MC's, in each of the ${
-                  sixMonths.length
-                } months — ${monthLabel(sixMonths[0])} to ${monthLabel(
-                  sixMonths[sixMonths.length - 1]
+                  pmSix.length
+                } months — ${monthLabel(pmSix[0])} to ${monthLabel(
+                  pmSix[pmSix.length - 1]
                 )}. Each month carries MC's theoretical, ours, the variance and the variance %. Amber means our explosion asks for more than MC's, blue less. A dash is a month only one engine costed, which is not a month they agreed. Use Freeze to hold the article in place while the months scroll, and Build view to drop any column you do not need.`
           }
           busy={engineTab === 'branch' ? branchData.loading : loading}
@@ -3293,13 +3485,13 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
                   onClick={() =>
                     downloadCsv(
                       exportFileName('PM vs MC theoretical by branch by month', {
-                        dateFrom: sixMonths[0],
-                        dateTo: monthEndOf(sixMonths[sixMonths.length - 1]),
+                        dateFrom: pmSix[0],
+                        dateTo: monthEndOf(pmSix[pmSix.length - 1]),
                       }),
                       branchExportRows,
                       branchExportColumns,
                       [
-                        ['Months', sixMonths.map(monthLabel).join(', ')],
+                        ['Months', pmSix.map(monthLabel).join(', ')],
                         ['What this file is', 'One row per article per brand per BRANCH. For each month it carries MC theoretical, PM theoretical, the difference in units and the difference as a per cent of MC’s theoretical.'],
                         ['PM theoretical', 'Level 1 lines and PREP sub-recipe lines (stopping at PA articles) x the units of each PLU sold at that branch that month - the same figure as the article view, split by branch.'],
                         ['MC theoretical', 'MC’s Potential COS QTY for the same brand, branch (KST MAP code) and month. Catering’s theoretical is excluded.'],
@@ -3322,13 +3514,13 @@ export function ConsumptionVariance({ filters, ready, refreshNonce, onLoaded }) 
                 onClick={() =>
                   downloadCsv(
                     exportFileName('PM vs MC theoretical by month', {
-                      dateFrom: sixMonths[0],
-                      dateTo: monthEndOf(sixMonths[sixMonths.length - 1]),
+                      dateFrom: pmSix[0],
+                      dateTo: monthEndOf(pmSix[pmSix.length - 1]),
                     }),
                     engineExportRows,
                     engineExportColumns,
                     [
-                      ['Months', sixMonths.map(monthLabel).join(', ')],
+                      ['Months', pmSix.map(monthLabel).join(', ')],
                       ['What this file is', 'One row per article per brand. For each month it carries BOTH the difference in units and the difference as a per cent of MC’s theoretical, because a percentage cannot be judged without the quantity beside it.'],
                       ['Variance', 'PM Actual Theoretical minus MC Theoretical for that month. POSITIVE means our recipe explosion asks for more than MC’s.'],
                       ['Variance %', 'That month’s difference as a per cent of that month’s MC theoretical. Written as a number of per cent: 25 means 25%.'],

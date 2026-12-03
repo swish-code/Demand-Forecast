@@ -4210,13 +4210,15 @@ export function ComponentLevel({
         continue
       }
       held.__n += 1
-      held.Component_Forecast_Qty = add(held.Component_Forecast_Qty, r.Component_Forecast_Qty)
       // Summed alongside it so a folded row can still be scored on what was
-      // predicted rather than on what the packs rounded it up to.
+      // predicted rather than on what the packs rounded it up to. Taken BEFORE
+      // the visible total below absorbs this row (3 Dec 2026): read after it,
+      // the fallback already held this row's forecast and added it twice.
       held.Component_Forecast_Unrounded = add(
         held.Component_Forecast_Unrounded ?? held.Component_Forecast_Qty,
         r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty
       )
+      held.Component_Forecast_Qty = add(held.Component_Forecast_Qty, r.Component_Forecast_Qty)
       held.Component_Actual_Qty = add(held.Component_Actual_Qty, r.Component_Actual_Qty)
       held.Consumed_Qty = add(held.Consumed_Qty, r.Consumed_Qty)
       held.Live_Outbound_MTD = add(held.Live_Outbound_MTD, r.Live_Outbound_MTD)
