@@ -413,22 +413,9 @@ export const api = {
   // Admin-only: why the warehouse forecast misses, article by article.
   warehouseDiagnostics: (filters, options) => query('/warehouse-diagnostics', filters, options),
   productionPlan: (filters, options) => query('/production-plan', filters, options),
-  /*
-   * Prepare Production Plan - a site's work list for ONE day.
-   *
-   * A plain GET with two parameters rather than the filter-bar `query()`: this
-   * page has its own cost centre and production date and takes nothing from
-   * the global slicers, so sending them would narrow a plan by a window the
-   * reader never chose.
-   */
-  prepareProductionSources: () => get('/prepare-production-plan/sources'),
   // Store Supply & Forecast - 3 Dec 2026: on the page's own filters.
   storeProducts: (filters, options) => query('/store-workspace/products', filters, options),
   storeArticles: (filters, options) => query('/store-workspace/articles', filters, options),
-  prepareProductionPlan: ({ source, date }) =>
-    get(
-      `/prepare-production-plan?source=${encodeURIComponent(source)}&date=${encodeURIComponent(date)}`
-    ),
   // Tomorrow's totals without tomorrow's rows, for the Overview card.
   productionPlanKpis: (filters, options) => query('/production-plan/kpis', filters, options),
   clearCache: () => post('/cache/clear'),

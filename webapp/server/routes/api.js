@@ -101,7 +101,6 @@ import { theoreticalDrivers } from '../insights/theoreticalDrivers.js'
 import { mcPotentialCos } from '../mc/potentialCos.js'
 import { mcConsumptionByArticle, mcConsumptionTrend } from '../mc/consumptionLive.js'
 import { withMethodForecast, withMethodForecastByLocation } from '../insights/productForecast.js'
-import { productionPlan, PLAN_SOURCES } from '../insights/productionPlan.js'
 import { yearForecastStatus } from '../insights/yearForecast.js'
 /*
  * The year gate, applied here as well as in the data layer - 3 Dec 2026. See
@@ -4192,7 +4191,16 @@ async function withResponsibility(rows, filters, user) {
    * a few steps earlier in this pipeline - so this joins it rather than asking
    * Power BI a second time.
    */
-  const legs = oneSide
+  /*
+   * FETCHED WHENEVER A DEPARTMENT IS PINNED, not only when a direction is
+   * filtered - 5 Dec 2026.
+   *
+   * It used to be read only for `oneSide`, which is why the Path column was
+   * right under an Inbound filter and wrong without one. Same cached promise
+   * either way, so this costs nothing: `withOrderingChannel` has already
+   * awaited it a few steps earlier in this pipeline.
+   */
+  const legs = only
     ? await channelsForWindow(filters?.dateFrom ?? null, filters?.dateTo ?? null).catch((err) => {
         console.warn(`  [direction] legs unavailable: ${String(err.message).slice(0, 90)}`)
         return null
@@ -4231,7 +4239,63 @@ async function withResponsibility(rows, filters, user) {
      * moved", so the rows go through on the unfiltered path rather than the
      * page emptying over an outage.
      */
+    /*
+     * THIS DEPARTMENT'S OWN LATEST LEG, over the whole reader's window.
+     *
+     * 5 Dec 2026. Until today the unfiltered Path was the article's GLOBAL
+     * latest movement, narrowed afterwards by `pathsForDepartment`. That is
+     * wrong whenever a later movement elsewhere outranks this department's
+     * own: an article received by the warehouse on the 5th and sent on to the
+     * bakery on the 15th showed, on Stock Article for October,
+     *
+     *     No Central Warehouse movement in this window
+     *
+     * while two warehouse movements sat inside that very window. The sentence
+     * was a claim about the WINDOW drawn from evidence about ONE DAY.
+     *
+     * `legFor` already answers this correctly and has done since 28 Nov - it
+     * was simply only reachable with a direction filter applied. Both sides
+     * are asked for here and the newer wins, so the cell shows the department's
+     * most recent involvement whichever way the goods went. Path, Transaction
+     * Type and Transfer Type are then all taken from that ONE leg, so the three
+     * cells cannot describe different movements.
+     *
+     * A null on both sides means this department genuinely had no leg in the
+     * window, and the fallback below prints the "No <department> movement"
+     * line - which is now true when it appears.
+     */
     let leg = null
+    if (only && !oneSide && legs) {
+      const mine = legs.get(String(r['Item No.'] ?? '').trim())?.legs
+      const got = { in: legFor(mine, only, DIRECTION.IN), out: legFor(mine, only, DIRECTION.OUT) }
+      const newer = (a, b) =>
+        !a ? b : !b ? a : b.date > a.date || (b.date === a.date && (b.stamp ?? '') > (a.stamp ?? '')) ? b : a
+      leg = newer(got.in, got.out)
+      if (leg) {
+        /*
+         * THE DIRECTION DESCRIBES THE PATH BESIDE IT, NOT THE WINDOW.
+         *
+         * Corrected 5 Dec 2026, on request. It first read `Inbound + Outbound`
+         * whenever the department had a leg each way in the window, which is a
+         * true statement about the MONTH printed next to a Path naming ONE
+         * movement: `Central Warehouse → SS` read `Inbound + Outbound`, and a
+         * reader comparing the two cells could only conclude one was wrong.
+         *
+         * So it is read off the chosen leg. Same movement, described twice -
+         * which is the rule the Path, Transaction Type and this column have
+         * followed since the re-bin fix earlier today.
+         *
+         * `got.in === got.out` is the re-bin: one leg with this department at
+         * both ends, so it satisfied both tests and is neither direction. It
+         * stays blank and stays visible, as an internal movement should.
+         *
+         * `transferTypeFor` still answers the window-wide question for the
+         * `Inbound From` / `Outbound To` columns, which are ABOUT the window.
+         */
+        direction =
+          got.in === got.out ? null : leg === got.out ? DIRECTION.OUT : DIRECTION.IN
+      }
+    }
     if (oneSide && legs) {
       leg = legFor(legs.get(String(r['Item No.'] ?? '').trim())?.legs, only, oneSide)
       if (!leg) continue
@@ -6138,41 +6202,6 @@ function mergePlanKpis(list) {
  * for it would ship several thousand article rows to draw a single card, so the
  * measures are fetched on their own.
  */
-/*
- * PREPARE PRODUCTION PLAN - 1 Dec 2026, on request.
- *
- * A site's work list for one day: cost centre and production date in, one row
- * per prepared article out. Its own path rather than a grain on
- * `/production-plan`, because that page is a BRANCH's prep list by product and
- * this is a SITE's by article - different population, different question, and
- * folding them would make both harder to read.
- *
- * Scoped like every other route: the brands the account may see narrow the
- * sum, so a reader who holds one chain sees that chain's share of the batch.
- */
-api.all('/prepare-production-plan', handleKept('prepare-production-plan', async (req, res) => {
-  if (pageDenied(req, res, 'prepare-production')) return
-  const src = req.method === 'POST' ? req.body || {} : req.query || {}
-  const scope = await loadScope(req)
-  const brands = allowedBrands(scope).map((b) => b.code)
-  try {
-    const plan = await productionPlan({
-      date: src.date,
-      source: src.source,
-      brands,
-    })
-    res.json(plan)
-  } catch (err) {
-    // A bad date or an unknown cost centre is the caller's mistake, not a fault.
-    res.status(400).json({ error: String(err.message).slice(0, 200) })
-  }
-}))
-
-api.all('/prepare-production-plan/sources', handle(async (req, res) => {
-  if (pageDenied(req, res, 'prepare-production')) return
-  res.json({ sources: PLAN_SOURCES })
-}))
-
 api.all('/production-plan/kpis', handleKept('production-plan/kpis', async (req, res) => {
   if (pageDenied(req, res, 'production')) return
   const g = guardMany(req, res)

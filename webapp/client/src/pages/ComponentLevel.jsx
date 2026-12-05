@@ -17,6 +17,7 @@ import { exportFileName } from '../exportName.js'
 import { ArticleUsage } from '../components/ArticleUsage.jsx'
 import { ArticleFinder } from '../components/ArticleFinder.jsx'
 import ReplenishmentPlanning from '../components/ReplenishmentPlanning.jsx'
+import PurchaseRequest from '../components/PurchaseRequest.jsx'
 import { IconDownload } from '../components/Icons.jsx'
 
 /**
@@ -28,6 +29,15 @@ import { IconDownload } from '../components/Icons.jsx'
  * rather than the only way to tell them apart.
  */
 const TYPE_TONE = { RAW: 'type-raw', PREP: 'type-prep', PA: 'type-pa' }
+
+/*
+ * The two directions, spelled exactly as `DIRECTION` on the server stamps them
+ * (insights/responsibility.js). Named here rather than inlined so a rename on
+ * one side shows up as a failing test on the other instead of as a pill that
+ * silently loses its colour.
+ */
+const DIRECTION_IN = 'Inbound'
+const DIRECTION_OUT = 'Outbound'
 
 /** Ladder order, and how each rung reads. Mirrors whClassify.js on the server. */
 const STATUS_TONE = {
@@ -347,6 +357,46 @@ const COLUMNS = [
       'the kitchen’s movements. "No <department> movement in this window" means the article did move, but ' +
       'never through this page’s own site: the row is still here because the department is responsible for ' +
       'the article, which is a question about purchasing and production and not about this date range.',
+  },
+  /*
+   * WHICH WAY THE PATH BESIDE IT RAN - 5 Dec 2026, on request.
+   *
+   * Read from the SAME leg the Path cell shows, so the two can never disagree,
+   * and relative to the page's own department rather than to any fixed brand:
+   * `Central Warehouse → BBT` is Outbound on Stock Article and would be
+   * Inbound on a BBT page, from one movement record.
+   *
+   * The server has stamped `Transfer Type` since 21 Nov and the slicer has
+   * filtered on it since 28 Nov; only the column was missing, so a reader
+   * could narrow to Inbound and not see which rows that had kept.
+   *
+   * Blank is a real answer and is left visible under "All": a facility that
+   * only BUYS or only MAKES an article never sent or received it, and a
+   * re-bin inside one cost centre is neither direction. Neither is hidden,
+   * because the row is on the page for a responsibility reason that has
+   * nothing to do with this window's movements.
+   */
+  {
+    key: 'Transfer Type',
+    label: 'Movement Direction',
+    width: 132,
+    hint:
+      'Which way this article moved, relative to THIS page’s department — not to any brand. ' +
+      'Outbound = the movement started at this department and ended elsewhere. ' +
+      'Inbound = it ended at this department and started elsewhere. ' +
+      '"Inbound + Outbound" is one article that did both in the window, not a third kind of movement, ' +
+      'so it answers to either filter. ' +
+      'Taken from the same movement the Path beside it names, so the two always agree. ' +
+      'Blank means this department neither sent nor received it in this window — normal for an article ' +
+      'it only buys or only makes, and for a correction moved within one cost centre.',
+    render: (v) =>
+      v ? (
+        <Pill tone={v === DIRECTION_IN ? 'blue' : v === DIRECTION_OUT ? 'slate' : 'amber'}>{v}</Pill>
+      ) : (
+        <span className="muted" title="No movement through this department in the chosen window.">
+          –
+        </span>
+      ),
   },
   /*
    * Did the article reach ANY brand straight from a Swish site?
@@ -6130,6 +6180,13 @@ export function ComponentLevel({
       {stockDetail && !noWarehouse && (
         <ReplenishmentPlanning rows={priced} filters={filters} busy={busy} />
       )}
+      {/*
+        * Prepare Purchase Request - 3 Dec 2026, on request: directly below
+        * Replenishment Planning, on the same footing (it is built from the same
+        * plan), but with its OWN request and controls - independent of the
+        * page's filters. See components/PurchaseRequest.jsx.
+        */}
+      {stockDetail && !noWarehouse && <PurchaseRequest filters={filters} ready={ready} />}
       {/*
         * One card per unit, three of them, none of them scrolling.
         *

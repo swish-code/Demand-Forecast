@@ -111,3 +111,58 @@ test('the Overview reads a planned year from the forecast store', () => {
     assert.ok(route.includes(fn), `the summary route must call ${fn}`)
   }
 })
+
+/* ------------------------------- the department's own Path, 5 Dec 2026 ---- */
+
+/*
+ * The unfiltered Path used to be the article's GLOBAL latest movement, so a
+ * later leg elsewhere hid this department's own leg inside the same window and
+ * the cell printed "No <department> movement in this window" over the top of
+ * two real movements. `legFor` answered it correctly and was only reachable
+ * with a direction filter applied.
+ */
+test('a pinned page reads its own leg, not the article’s global latest', () => {
+  assert.match(
+    route,
+    /const legs = only\s*\n?\s*\? await channelsForWindow/,
+    'legs must be fetched whenever a department is pinned, not only for oneSide'
+  )
+  assert.match(
+    route,
+    /if \(only && !oneSide && legs\)/,
+    'the unfiltered case must choose this department’s own leg'
+  )
+  assert.match(
+    route,
+    /legFor\(mine, only, DIRECTION\.IN\)[\s\S]{0,80}legFor\(mine, only, DIRECTION\.OUT\)/,
+    'both directions must be asked for, so the newer can win'
+  )
+})
+
+test('Path, Transaction Type and Transfer Type come from the same leg', () => {
+  // One movement described three ways cannot be three different movements.
+  assert.match(route, /\.\.\.\(leg \? \{ 'Transaction Type': leg\.channel \} : null\)/)
+  assert.match(route, /const Path = leg\s*\n?\s*\? leg\.path/)
+  // Superseded the same day by the leg-derived direction below; the point of
+  // this assertion is unchanged - all three cells come from one leg.
+  assert.match(route, /direction =\s*\n?\s*got\.in === got\.out/)
+})
+
+/*
+ * 5 Dec 2026. The Movement Direction column first read `Inbound + Outbound`
+ * whenever the department had a leg each way in the window - a statement about
+ * the MONTH, printed beside a Path naming ONE movement. It is now read off the
+ * chosen leg, so the two cells always describe the same thing.
+ */
+test('Movement Direction is read off the chosen leg, not the window', () => {
+  assert.match(
+    route,
+    /direction =\s*\n?\s*got\.in === got\.out \? null : leg === got\.out \? DIRECTION\.OUT : DIRECTION\.IN/,
+    'the direction must come from the leg the Path shows'
+  )
+  assert.doesNotMatch(
+    route,
+    /direction =\s*\n?\s*got\.in && got\.out \? `\$\{DIRECTION\.IN\} \+ \$\{DIRECTION\.OUT\}`/,
+    'the window-wide union must not be printed beside a single movement'
+  )
+})

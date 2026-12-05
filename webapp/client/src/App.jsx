@@ -63,10 +63,6 @@ const WarehouseAnalysis = lazyPage(
   'WarehouseAnalysis'
 )
 const ProductionPlan = lazyPage(() => import('./pages/ProductionPlan.jsx'), 'ProductionPlan')
-const PrepareProductionPlan = lazyPage(
-  () => import('./pages/PrepareProductionPlan.jsx'),
-  'PrepareProductionPlan'
-)
 // Store Supply & Forecast - 3 Dec 2026.
 const StoreSupply = lazyPage(() => import('./pages/StoreSupply.jsx'), 'StoreSupply')
 const Admin = lazyPage(() => import('./pages/Admin.jsx'), 'Admin')
@@ -273,7 +269,7 @@ const PAGES = [
      * the exception: Direct Transfer means "the warehouse issued this article
      * to this brand inside the window".
      */
-    slicers: ['location', 'date', 'item', 'nodeType', 'category', 'supply', 'channel', 'transferStatus', 'recipeKind', 'newArticle', 'status'],
+    slicers: ['location', 'date', 'item', 'nodeType', 'category', 'supply', 'channel', 'transferType', 'transferStatus', 'recipeKind', 'newArticle', 'status'],
   },
   {
     /*
@@ -632,7 +628,7 @@ const PAGES = [
       //
       // A prep step still has no article number and so no status at all, which
       // means ANY Status selection hides every PREP row on this page.
-      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferStatus', 'status', 'recipeKind', 'newArticle'],
+      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferType', 'transferStatus', 'status', 'recipeKind', 'newArticle'],
     },
     {
       id: 'src-bakery',
@@ -677,7 +673,7 @@ const PAGES = [
       // Transaction Type and Transfer Status - see the note on Production.
       // Transfer type slicer removed 30 Nov 2026, on request, here and on
       // Stock Article and Production, with its three columns.
-      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferStatus', 'recipeKind', 'newArticle'],
+      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferType', 'transferStatus', 'recipeKind', 'newArticle'],
     },
     {
       /*
@@ -828,26 +824,6 @@ const PAGES = [
     // No article slicer: the plan table searches and sorts by article already,
     // and a branch reads this by product.
     slicers: ['location', 'product', 'date', 'prepStatus'],
-  },
-  {
-    /*
-     * PREPARE PRODUCTION PLAN - 1 Dec 2026, on request.
-     *
-     * A site's work list for ONE day, beside "Tomorrow's Prep" rather than
-     * inside it: that page is a BRANCH's prep list by product, this is a
-     * SITE's by article. Different population, different reader.
-     *
-     * NO SLICERS. The page carries its own cost centre and production date and
-     * asks the server with those two alone - letting the global date range
-     * reach it would silently plan a month when somebody asked for a day.
-     */
-    id: 'prepare-production',
-    label: 'Prepare Production Plan',
-    kicker: 'By cost centre and date',
-    blurb: 'What a production site should make on one day',
-    Icon: IconPlan,
-    Component: PrepareProductionPlan,
-    slicers: [],
   },
   {
     /*

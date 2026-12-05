@@ -804,3 +804,65 @@ test('the blank transaction type no longer costs the receipt its path', () => {
     'one place appends to the dated list, called by both the receipt and the notes'
   )
 })
+
+/* --------------------------------- issue-to-store paths, 5 Dec 2026 ------- */
+
+import { overridingNote } from '../powerbi/orderingChannel.js'
+
+/*
+ * PAPER CUP TRIPLE X BBT SAUCE 4 OZ (105300046), October 2026, showed
+ * `Issue to Store` beside a path of `Moved within BBT`: the Transaction Type
+ * from a 30 Oct warehouse issue and the Path from a 31 Oct stock correction.
+ * Two cells, two different movements.
+ */
+
+test('a Swish site issuing to a brand is Issue to Store, both ends named', () => {
+  for (const from of ['Central Warehouse', 'MAIN WAREHOUSE', 'CKU/CPU', 'SWISH BAKERY']) {
+    const got = classifyTransfer({ source: from, destination: 'BBT' })
+    assert.equal(got.length, 1, `${from} -> BBT should name one end`)
+    assert.equal(got[0].channel, CHANNEL.ISSUE)
+    assert.equal(got[0].costCentre, 'BBT')
+    // The path keeps the direction the goods travelled, warehouse spelling folded.
+    const expected = /warehouse/i.test(from) ? 'Central Warehouse → BBT' : `${from} → BBT`
+    assert.equal(got[0].path, expected)
+  }
+})
+
+test('a genuine within-location movement is a re-bin, not a transfer', () => {
+  assert.equal(classifyTransfer({ source: 'BBT', destination: 'BBT' }), null)
+  assert.equal(classifyTransfer({ source: 'CKU/CPU', destination: 'CKU/CPU' }), null)
+})
+
+test('a re-bin never outranks a real movement', () => {
+  // The measured case: the issue on the 30th must survive the re-bin on the 31st.
+  const got = { date: '2026-10-30', stamp: '2026-10-30T14:57:49' }
+  const notes = [{ date: '2026-10-31', stamp: '2026-10-31T19:47:44', note: 'Moved within BBT', sameSite: true }]
+  assert.equal(overridingNote(notes, got), null)
+})
+
+test('a re-bin DOES speak when it is the only thing that happened', () => {
+  const notes = [{ date: '2026-10-31', note: 'Moved within BBT', sameSite: true }]
+  assert.equal(overridingNote(notes, { date: null })?.note, 'Moved within BBT')
+})
+
+test('a return to a Swish site still outranks an earlier movement', () => {
+  // The case the override was written for, unchanged.
+  const got = { date: '2026-10-20', stamp: '2026-10-20T09:00:00' }
+  const notes = [{ date: '2026-10-28', stamp: '2026-10-28T11:00:00', note: 'Returned to Central Warehouse' }]
+  assert.equal(overridingNote(notes, got)?.note, 'Returned to Central Warehouse')
+})
+
+test('a later re-bin cannot hide an earlier return', () => {
+  const got = { date: '2026-10-20', stamp: '2026-10-20T09:00:00' }
+  const notes = [
+    { date: '2026-10-28', stamp: '2026-10-28T11:00:00', note: 'Returned to Central Warehouse' },
+    { date: '2026-10-31', stamp: '2026-10-31T19:00:00', note: 'Moved within BBT', sameSite: true },
+  ]
+  assert.equal(overridingNote(notes, got)?.note, 'Returned to Central Warehouse')
+})
+
+test('an older note never outranks a newer movement', () => {
+  const got = { date: '2026-10-30', stamp: '2026-10-30T14:57:49' }
+  const notes = [{ date: '2026-10-02', note: 'Returned to Central Warehouse' }]
+  assert.equal(overridingNote(notes, got), null)
+})

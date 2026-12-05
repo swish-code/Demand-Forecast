@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   DEPARTMENT,
+  DIRECTION,
   counterpartiesFor,
   departmentsForRow,
   legFor,
@@ -651,4 +652,140 @@ test('the departmental filter is applied in the component-level pipeline', () =>
 test('Others is grantable, so its rows can be restricted server-side', () => {
   const departments = readFileSync(new URL('../departments.js', import.meta.url), 'utf8')
   assert.ok(strip(departments).includes("'src-others'"), 'a page absent from PAGE_IDS cannot be granted')
+})
+
+/* ------------------------------------------- handling, both directions ---- */
+
+/*
+ * 5 Dec 2026. `movedInto` was consulted here and `movedOutOf` was not, so a
+ * facility that ISSUED an article all month and neither made nor bought it
+ * never saw the row. The warehouse hid the gap: `whSupplied` gives it
+ * source-side membership through a separate test, and the two making
+ * departments had no equivalent.
+ */
+const legsOf = (article, ...pairs) =>
+  new Map([[article, pairs.map(([from, to]) => ({ from, to }))]])
+
+test('issuing an article makes it that facility’s responsibility', () => {
+  // BBT Wet Batter: a CKU/CPU -> BBT leg, nothing else pointing at the kitchen.
+  const got = departmentsForRow({
+    article: '106400059',
+    nodeType: 'PA',
+    whSupplied: whOf(),
+    prodSource: srcOf({}),
+    purchases: buyOf({}),
+    transfers: legsOf('106400059', ['CKU/CPU', 'BBT']),
+  })
+  assert.deepEqual([...got], [DEPARTMENT.CK])
+})
+
+test('receiving still makes it that facility’s responsibility', () => {
+  const got = departmentsForRow({
+    article: 'A2',
+    nodeType: 'RAW',
+    whSupplied: whOf(),
+    prodSource: srcOf({}),
+    purchases: buyOf({}),
+    transfers: legsOf('A2', ['Central Warehouse', 'SWISH BAKERY']),
+  })
+  assert.deepEqual([...got].sort(), [DEPARTMENT.WAREHOUSE, DEPARTMENT.BAKERY].sort())
+})
+
+test('HANDLING A RAW IS NOT MANUFACTURING IT', () => {
+  /*
+   * The rule that must survive every widening of membership: a production site
+   * handling a RAW article does not become its manufacturer. Prod_Source says
+   * CK, and the only reason the row reaches CK at all is the movement - the
+   * `type === 'PA'` gate is what keeps the manufacturing claim off it.
+   */
+  const got = departmentsForRow({
+    article: 'A3',
+    nodeType: 'RAW',
+    whSupplied: whOf(),
+    prodSource: srcOf({ A3: SOURCE.CK }),
+    purchases: buyOf({}),
+    transfers: legsOf('A3', ['CKU/CPU', 'SS']),
+  })
+  // Present because it was handled, not because Prod_Source named the kitchen.
+  assert.deepEqual([...got], [DEPARTMENT.CK])
+
+  // With no movement and no purchase, Prod_Source alone must place it nowhere.
+  const alone = departmentsForRow({
+    article: 'A3',
+    nodeType: 'RAW',
+    whSupplied: whOf(),
+    prodSource: srcOf({ A3: SOURCE.CK }),
+    purchases: buyOf({}),
+  })
+  assert.deepEqual([...alone], [DEPARTMENT.OTHERS])
+})
+
+test('a brand-to-brand transfer still creates nothing, in either direction', () => {
+  const got = departmentsForRow({
+    article: 'A4',
+    nodeType: 'RAW',
+    whSupplied: whOf(),
+    prodSource: srcOf({}),
+    purchases: buyOf({}),
+    transfers: legsOf('A4', ['BBT', 'SS']),
+  })
+  assert.deepEqual([...got], [DEPARTMENT.OTHERS])
+})
+
+/* ---------------------------- department-relative direction, 5 Dec 2026 --- */
+
+const leg = (from, to, date = '2026-10-10', extra = {}) => ({ from, to, date, ...extra })
+
+test('direction is relative to the PAGE’s department, not to a brand', () => {
+  const legs = [leg('Central Warehouse', 'BBT')]
+  // Outbound on the warehouse page: the movement starts here.
+  assert.equal(legFor(legs, DEPARTMENT.WAREHOUSE, DIRECTION.OUT)?.to, 'BBT')
+  assert.equal(legFor(legs, DEPARTMENT.WAREHOUSE, DIRECTION.IN), null)
+  // The same movement is nothing to the other two facilities.
+  assert.equal(legFor(legs, DEPARTMENT.CK, DIRECTION.IN), null)
+  assert.equal(legFor(legs, DEPARTMENT.CK, DIRECTION.OUT), null)
+})
+
+test('a supplier delivery is Inbound at the receiving facility', () => {
+  const legs = [leg('Supplier', 'Central Warehouse')]
+  assert.equal(legFor(legs, DEPARTMENT.WAREHOUSE, DIRECTION.IN)?.from, 'Supplier')
+  assert.equal(legFor(legs, DEPARTMENT.WAREHOUSE, DIRECTION.OUT), null)
+})
+
+test('one CKU/CPU to Bakery movement is Outbound there and Inbound here', () => {
+  const legs = [leg('CKU/CPU', 'SWISH BAKERY')]
+  assert.equal(legFor(legs, DEPARTMENT.CK, DIRECTION.OUT)?.to, 'SWISH BAKERY')
+  assert.equal(legFor(legs, DEPARTMENT.BAKERY, DIRECTION.IN)?.from, 'CKU/CPU')
+  assert.equal(legFor(legs, DEPARTMENT.CK, DIRECTION.IN), null)
+  assert.equal(legFor(legs, DEPARTMENT.BAKERY, DIRECTION.OUT), null)
+})
+
+test('Swish Bakery to a brand is Outbound on the Bakery page', () => {
+  const legs = [leg('SWISH BAKERY', 'BBT')]
+  assert.equal(legFor(legs, DEPARTMENT.BAKERY, DIRECTION.OUT)?.to, 'BBT')
+  assert.equal(legFor(legs, DEPARTMENT.BAKERY, DIRECTION.IN), null)
+})
+
+test('a re-bin never wins either direction while a real leg exists', () => {
+  /*
+   * BEEF TOPSIDE / MARKER PENS, October 2026: the 31 Oct correction matched
+   * BOTH ends for the warehouse and was the latest thing in the window, so the
+   * cell read "Moved within Central Warehouse" over six real issues.
+   */
+  const legs = [
+    leg('Central Warehouse', 'BBT', '2026-10-30'),
+    leg('Central Warehouse', 'Central Warehouse', '2026-10-31'),
+  ]
+  assert.equal(legFor(legs, DEPARTMENT.WAREHOUSE, DIRECTION.OUT)?.to, 'BBT')
+  assert.equal(legFor(legs, DEPARTMENT.WAREHOUSE, DIRECTION.IN), null)
+})
+
+test('a re-bin DOES answer when it is this department’s only activity', () => {
+  // Another cost centre moving elsewhere must not suppress our own correction.
+  const legs = [
+    leg('Central Warehouse', 'Central Warehouse', '2026-10-31'),
+    leg('CKU/CPU', 'SWISH BAKERY', '2026-10-31'),
+  ]
+  const got = legFor(legs, DEPARTMENT.WAREHOUSE, DIRECTION.OUT)
+  assert.equal(got?.to, 'Central Warehouse')
 })

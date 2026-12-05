@@ -116,6 +116,58 @@ export function forgetChannelMapping() {
  * split now lives in `costCentreKind`, where it is a classification rather than
  * a filter, so nothing has to be excluded in order to be named.
  */
+/**
+ * The dated note that should replace the latest movement's path, if any.
+ *
+ * A movement with no transaction type still counts as the latest movement.
+ * Compared on date first and the clock second, exactly as the paths themselves
+ * are: an article whose last act was a return to the warehouse used to show
+ * the SHIPMENT BEFORE IT as "the latest path", which is a true sentence about
+ * the wrong movement - the column said the stock went out when it had just
+ * come back.
+ *
+ * A RE-BIN IS NOT A MOVEMENT, AND MUST NOT OUTRANK ONE - 5 Dec 2026.
+ *
+ * `PAPER CUP TRIPLE X BBT SAUCE 4 OZ` (105300046), October 2026:
+ *
+ *   21 Oct 07:37  Supplier          -> MAIN WAREHOUSE
+ *   30 Oct 14:57  Central Warehouse -> BBT      Issue to Store
+ *   31 Oct 19:47  BBT               -> BBT      (no channel)
+ *
+ * The row read `Issue to Store` beside a path of `Moved within BBT` - the
+ * Transaction Type from the 30th and the Path from the 31st, two cells
+ * describing two different movements, with the one the reader cares about
+ * hidden behind a stock correction.
+ *
+ * `classifyTransfer` already states the principle - a cost centre moving stock
+ * to itself is "a correction or a re-bin, not a transfer between two cost
+ * centres" - it simply was not applied here.
+ *
+ * The OTHER note stands. `Returned to <site>` is a real movement between two
+ * cost centres that deliberately carries no transaction type, and that is the
+ * case this override was written for. Only the re-bin is demoted, and only
+ * while there is a real movement to demote it in favour of: an article whose
+ * ONLY activity in the window is a re-bin still says so.
+ *
+ * Exported for the tests, like `latestMovement` beside it.
+ */
+export function overridingNote(notes, got) {
+  const notable = (notes ?? []).filter((n) => n?.note && (!n.sameSite || !got?.date))
+  const best = notable.reduce(
+    (held, n) =>
+      !held || n.date > held.date || (n.date === held.date && (n.stamp ?? '') > (held.stamp ?? ''))
+        ? n
+        : held,
+    null
+  )
+  if (!best) return null
+  const newer =
+    !got?.date ||
+    best.date > got.date ||
+    (best.date === got.date && (best.stamp ?? '') > (got.stamp ?? ''))
+  return newer ? best : null
+}
+
 export async function channelsForWindow(from, to) {
   if (!isConfigured() || !from || !to) return null
 
@@ -443,7 +495,13 @@ SUMMARIZECOLUMNS(
            * column silently showed an OLDER movement's path instead.
            */
           const note = noteFor(source, destination)
-          noteDown(article, { date, stamp: lastStamp, note })
+          /*
+           * `sameSite` marks a re-bin, which must never outrank a real
+           * movement - 5 Dec 2026. See the override below for the measured
+           * case this fixes.
+           */
+          const sameSite = String(source ?? '').trim().toLowerCase() === String(destination ?? '').trim().toLowerCase()
+          noteDown(article, { date, stamp: lastStamp, note, sameSite })
           /*
            * A same-site move and a return to Swish are both real arrivals or
            * departures, so they are legs even though neither has a channel.
@@ -511,27 +569,20 @@ SUMMARIZECOLUMNS(
       for (const article of seen) {
         const got = latestMovement(events.get(article) ?? [])
         let { paths } = got
-        const { channels } = got
+        // `let`: a winning note clears it below, so Path and Transaction Type
+        // always describe the same movement.
+        let { channels } = got
 
-        /*
-         * A movement with no path still counts as the latest movement.
-         *
-         * Compared on date first and the clock second, exactly as the paths
-         * themselves are. An article whose last act was a return to the
-         * warehouse used to show the SHIPMENT BEFORE IT as "the latest path",
-         * which is a true sentence about the wrong movement - the column said
-         * the stock went out when it had just come back.
-         */
-        const note = (notes.get(article) ?? []).reduce(
-          (best, n) =>
-            !best || n.date > best.date || (n.date === best.date && (n.stamp ?? '') > (best.stamp ?? ''))
-              ? n
-              : best,
-          null
-        )
-        if (note && (!got.date || note.date > got.date ||
-          (note.date === got.date && (note.stamp ?? '') > (got.stamp ?? '')))) {
+        const note = overridingNote(notes.get(article), got)
+        if (note) {
           paths = [note.note]
+          /*
+           * The channel follows the path, so the two cannot describe different
+           * movements. A note is by definition a movement with no transaction
+           * type, so the winning movement contributes none - which is the
+           * 31 Oct 2026 choice for both kinds of note, now actually applied.
+           */
+          channels = new Set()
         }
 
         out.set(article, {

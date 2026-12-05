@@ -470,8 +470,44 @@ export function transferTypeFor(article, dept, transfers, receipts = null) {
 export function legFor(legs, dept, direction) {
   if (!dept || dept === DEPARTMENT.OTHERS) return null
   const end = direction === DIRECTION.IN ? 'to' : 'from'
+  /*
+   * A RE-BIN MATCHES BOTH ENDS, AND MUST NOT WIN EITHER - 5 Dec 2026.
+   *
+   * `Central Warehouse -> Central Warehouse` is this department at both ends,
+   * so it satisfies the inbound test AND the outbound test. Being a month-end
+   * correction it is also usually the latest thing in the window, which is how
+   * BEEF TOPSIDE came to read `Moved within Central Warehouse` on Stock
+   * Article for October while fourteen legs sat behind it - six of them
+   * `Central Warehouse -> <brand>` issues.
+   *
+   * Same rule as `overridingNote` in powerbi/orderingChannel.js, and the same
+   * reason `classifyTransfer` gives for returning null: moving stock to
+   * yourself is a correction, not a transfer between two cost centres. It
+   * still answers when it is the only thing this department did, so a genuine
+   * within-location movement is never silently dropped.
+   */
+  const sameSite = (l) =>
+    String(l?.from ?? '').trim().toLowerCase() === String(l?.to ?? '').trim().toLowerCase()
+  /*
+   * The preference is taken across BOTH directions of THIS department, not per
+   * direction and not globally.
+   *
+   * Per direction is not enough: a re-bin is this department at both ends, so
+   * on the side that has no real leg it would still win, and the caller - which
+   * takes the newer of inbound and outbound - would hand it straight back.
+   * That is how `Moved within Central Warehouse` survived the first attempt at
+   * this fix.
+   *
+   * Globally is too much: an article whose ONLY warehouse activity is a re-bin
+   * must still report it, even when it moved between two other cost centres in
+   * the same window.
+   */
+  const touchesMe = (l) =>
+    (isFacility(l?.from, dept) || isFacility(l?.to, dept)) && !(l.at && !isFacility(l.at, dept))
+  const hasRealLeg = (legs ?? []).some((l) => touchesMe(l) && !sameSite(l))
+  const pool = hasRealLeg ? (legs ?? []).filter((l) => !sameSite(l)) : legs ?? []
   let best = null
-  for (const l of legs ?? []) {
+  for (const l of pool) {
     if (!isFacility(l?.[end], dept)) continue
     /*
      * A Swish -> Swish movement is recorded once per end, and only the end
@@ -545,9 +581,28 @@ export function departmentsForRow({
    * matches the three Swish facilities, so one brand sending stock to another
    * still creates no responsibility anywhere. That rule is unchanged.
    */
+  /*
+   * ISSUING IT IS RESPONSIBILITY TOO - 5 Dec 2026, on request ("articles
+   * handled there").
+   *
+   * `movedOutOf` has existed beside `movedInto` since 21 Nov and was never
+   * consulted here, so RECEIVING created responsibility and SENDING did not.
+   * The warehouse did not show the gap, because `whSupplied` gives it
+   * source-side membership by a separate, unbounded test; the two making
+   * departments had no equivalent and so could issue an article all month and
+   * never see it.
+   *
+   * Measured on BBT Wet Batter (106400059): a `CKU/CPU -> BBT` leg in the
+   * window, and the article absent from Production entirely.
+   *
+   * This widens membership and widens nothing else. It says a facility that
+   * handled the goods is accountable for them; it does NOT say the facility
+   * made them - that remains `type === 'PA' && prodSource`, which is what
+   * keeps RAW off a production page on movement evidence alone.
+   */
   if (moved) {
     for (const dept of [DEPARTMENT.WAREHOUSE, ...MAKES_AT.keys()]) {
-      if (movedInto(moved, dept)) held.add(dept)
+      if (movedInto(moved, dept) || movedOutOf(moved, dept)) held.add(dept)
     }
   }
 

@@ -585,16 +585,6 @@ export const PAGE_IDS = [
    * - see `RESPONSIBILITY_BY_PAGE` in routes/api.js.
    */
   'src-others',
-  /*
-   * Prepare Production Plan - 1 Dec 2026.
-   *
-   * A production site's work list for ONE day: cost centre and date in, one
-   * row per prepared article out, at the PM Forecast (PA) quantity. Its own id
-   * rather than a mode of the site pages, because the people who work from it
-   * are the kitchen and the bakery - they need this and not the analysis
-   * around it, and access is granted per page id.
-   */
-  'prepare-production',
   // Store Supply & Forecast - 3 Dec 2026: one store's product and article forecast.
   'stores',
   /*
