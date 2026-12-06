@@ -226,3 +226,50 @@ a label so state is never carried by colour alone.
 - The report's hidden page filter excluding `Brand[ChainCode]` = blank / `YP COOP`
   is not replicated, because the app slices on
   `Forecast_Product_Table[CHAINID]` and defaults to `BBT`.
+
+## SWiSH World single sign-on
+
+SWiSH World (`world.swishhh.net`) opens this app without a login form. When
+somebody presses the Demand Forecast tile there, SWiSH World mints a
+**60-second HS256 token** (issuer `swish-task-hub`, audience `DEMAND`) carrying
+their e-mail and sends the browser to
+
+```
+GET /api/sso/handoff?token=<jwt>
+```
+
+`server/routes/sso.js` verifies the token with the shared secret (hand-rolled
+with `node:crypto` in `server/auth/hubHandoff.js` — no JWT package), looks for an
+**active** `users` row with that e-mail (case-insensitive — the only match that
+applies: the Identity-mapping fallback in the code never fires for Demand,
+because SWiSH World sends no mapping claims for an SSO-only tile and every
+Demand account has an e-mail; see `byMapping`), and then does exactly what the
+Microsoft callback does on success: `createSession`, the `login_events` row,
+the usage-log event and the `df_session` cookie, followed by a 302 to the
+requested page (`/?page=costing`) when it is on this app's own host, otherwise
+`/`. Accounts are never created and the role always comes from the row — the
+token's `role` is ignored. Somebody who is "not registered" is added, or has
+their stored e-mail corrected, in Demand → Admin; nothing in SWiSH World fixes it.
+
+Refusals: 401 `text/plain` for a bad or expired token, 429 after 60 failed
+attempts from one address in five minutes (keyed on `req.ip` — the hop IIS
+appends, never a client-sent `X-Forwarded-For`), 500 when the secret is
+missing, and a redirect to `/login?sso=no-user|disabled|mapping-refused|ambiguous`
+when the token is fine but the account is not — the sign-in page explains each
+in one line (a session the browser still held for another account is signed
+out first, so that page is actually shown). The token is never written to any
+log by the app (every logger here drops the query string first); IIS's own W3C
+log records query strings unless `cs-uri-query` is unticked for the site.
+
+| Key | Meaning |
+|---|---|
+| `TASK_HUB_SSO_SECRET` | The shared secret: the **same** value as `SSO_SECRET_DEMAND` in SWiSH World's `.env` (64 hex characters; fewer than 32 = "not configured") |
+| `TASK_HUB_SOURCE_CODE` | The audience SWiSH World signs for — its app code for this tile. Default `DEMAND` |
+| `APP_ORIGIN` | Already set (`https://demand.swishhh.net`); the handoff's redirects and host check are built on it, never on the proxied `Host` header |
+
+Deployment: `README-SSO.txt` (steps, exact `.env` lines) and `redeploy-sso.bat`
+(check and complete both `.env` files, install only if `node_modules` is
+missing, build the client while the service still runs, then stop, start and
+check the handoff answers a `text/plain` 401 — the old server answers 401 too,
+but as JSON). Tests: `node --test server/auth/hubHandoff.test.js` runs with
+nothing installed.

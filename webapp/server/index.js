@@ -16,6 +16,7 @@ import { usageMiddleware } from './usage/middleware.js'
 import { startUsageLog, usageLogStatus } from './usage/log.js'
 import { syncAccess } from './usage/access.js'
 import { auth } from './routes/auth.js'
+import { sso } from './routes/sso.js'
 import { admin } from './routes/admin.js'
 import { costing } from './routes/costing.js'
 import { startCostingAlertSchedule } from './costing/alerts.js'
@@ -279,6 +280,10 @@ const TYPES = {
 }
 
 app.use('/api/auth', auth)
+// SWiSH World single sign-on: GET /api/sso/handoff?token=… creates the same
+// df_session as a Microsoft sign-in. Public by nature, so beside /api/auth and
+// ahead of every router that requires a session. See routes/sso.js.
+app.use('/api/sso', sso)
 app.use('/api/admin', admin)
 // Bearer-token machine access; ahead of `api`, which requires a session.
 app.use('/api/integration', integration)

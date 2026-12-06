@@ -19,3 +19,7 @@ cookies.txt
 # The Snowflake driver writes this into the project root on a connection
 # error. A log, not source, and it rewrites itself every run.
 snowflake.log
+
+# SWiSH World single sign-on (hub v9.30): both hold the shared handoff secret (TASK_HUB_SSO_SECRET) - never commit them
+README-SSO.txt
+redeploy-sso.bat

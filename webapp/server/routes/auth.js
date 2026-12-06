@@ -47,8 +47,11 @@ const clientIp = (req) => (req.headers['x-forwarded-for'] ?? '').toString().spli
 /**
  * The sign-in log. Awaited by callers that can, and never allowed to fail a
  * response: a login that worked must not 500 because its audit row did not.
+ *
+ * Exported for routes/sso.js, so a SWiSH World sign-in lands in the same log
+ * as a Microsoft one and the admin analytics page sees both.
  */
-function record(userId, email, success, reason, req) {
+export function record(userId, email, success, reason, req) {
   return pg
     .run(
       `INSERT INTO login_events (user_id, email_attempted, success, reason, ip, user_agent)

@@ -37,14 +37,45 @@ function MailIcon() {
   )
 }
 
-/** What the callback told us, read once and then cleared from the address bar. */
+/**
+ * What the callback told us, read once and then cleared from the address bar.
+ *
+ * Two callers write here: the Microsoft callback (`?signin=`) and the SWiSH
+ * World handoff (`/login?sso=`, see server/routes/sso.js). The address is reset
+ * to "/" rather than the current path so a /login arrival does not leave that
+ * word in the bar once the person has signed in.
+ */
 function readCallback() {
   const params = new URLSearchParams(window.location.search)
   const signin = params.get('signin')
-  if (!signin) return null
-  const detail = { signin, reason: params.get('reason'), email: params.get('email') }
-  window.history.replaceState({}, '', window.location.pathname)
+  const sso = params.get('sso')
+  if (!signin && !sso) return null
+  const detail = { signin, sso, reason: params.get('reason'), email: params.get('email'), status: params.get('status') }
+  window.history.replaceState({}, '', '/')
   return detail
+}
+
+/**
+ * Why SWiSH World sent somebody back here instead of signing them in. One
+ * line each; the handoff itself creates nothing and decides nothing about
+ * access, so every answer ends with the person who can.
+ */
+function ssoMessage(back) {
+  const who = back.email ?? 'Your SWiSH World account'
+  switch (back.sso) {
+    case 'no-user':
+      return `${who} is not registered in Demand Forecast. Ask an administrator to add it, then open Demand Forecast from SWiSH World again.`
+    case 'disabled':
+      return back.status === 'pending'
+        ? `${who} is waiting for an administrator to grant access.`
+        : 'That account is not active in Demand Forecast. Contact an administrator.'
+    case 'mapping-refused':
+      return 'The Demand Forecast account mapped to you in SWiSH World belongs to somebody else. Ask IT to correct the mapping.'
+    case 'ambiguous':
+      return `More than one Demand Forecast account uses ${who}. Ask an administrator to remove the duplicate.`
+    default:
+      return 'SWiSH World sign-in did not complete. Sign in with Microsoft instead.'
+  }
 }
 
 /**
@@ -95,7 +126,16 @@ export function Login({ onSignedIn }) {
 
     const back = readCallback()
     if (!back) return
-    if (back.signin === 'ok') {
+    if (back.sso) {
+      // Sent here by SWiSH World. A pending account keeps the same path as a
+      // pending Microsoft sign-in: the notice, and "Request access" pre-filled.
+      if (back.sso === 'disabled' && back.status === 'pending') {
+        setPendingEmail(back.email ?? null)
+        setNotice(ssoMessage(back))
+      } else {
+        setError(ssoMessage(back))
+      }
+    } else if (back.signin === 'ok') {
       // The session cookie is already set; ask the server who we are.
       fetch('/api/auth/me')
         .then((r) => (r.ok ? r.json() : null))
