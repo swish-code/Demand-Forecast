@@ -1680,6 +1680,8 @@ export const COMPONENT_PAGES = [
   'src-bakery',
   'src-factory',
   'src-none',
+  // Prepare Production Plan - 6 Dec 2026: reads component-level for the PM forecast.
+  'prod-plan',
 ]
 
 function pageDenied(req, res, page) {

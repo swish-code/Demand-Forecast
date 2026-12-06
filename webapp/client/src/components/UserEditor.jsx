@@ -65,6 +65,7 @@ const PAGE_LABELS = {
   warehouse: 'Warehouse Insights',
   'wh-analysis': 'Forecast Insights',
   production: "Tomorrow's Prep",
+  'prod-plan': 'Prepare Production Plan',
   guide: 'Guide',
   'sales-plan': 'Sales plan',
   admin: 'Admin',

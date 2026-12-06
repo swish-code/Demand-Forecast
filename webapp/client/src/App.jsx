@@ -65,6 +65,8 @@ const WarehouseAnalysis = lazyPage(
 const ProductionPlan = lazyPage(() => import('./pages/ProductionPlan.jsx'), 'ProductionPlan')
 // Store Supply & Forecast - 3 Dec 2026.
 const StoreSupply = lazyPage(() => import('./pages/StoreSupply.jsx'), 'StoreSupply')
+// Prepare Production Plan - 6 Dec 2026.
+const PrepareProductionPlan = lazyPage(() => import('./pages/PrepareProductionPlan.jsx'), 'PrepareProductionPlan')
 const Admin = lazyPage(() => import('./pages/Admin.jsx'), 'Admin')
 const SalesPlan = lazyPage(() => import('./pages/SalesPlan.jsx'), 'SalesPlan')
 const Guide = lazyPage(() => import('./pages/Guide.jsx'), 'Guide')
@@ -839,6 +841,22 @@ const PAGES = [
     // The global filter bar, like the other pages: its Location list is
     // already the account's granted stores.
     slicers: ['location', 'date'],
+  },
+  {
+    /*
+     * Prepare Production Plan - 6 Dec 2026, on request.
+     *
+     * Per warehouse cost center and production date: the product mix forecast
+     * for each article on that day, ready to export. The page has its own
+     * cost center and date controls; the page-level slicers are not needed.
+     */
+    id: 'prod-plan',
+    label: 'Prepare Production Plan',
+    kicker: 'What to produce, by day',
+    blurb: 'Product mix forecast per article for a warehouse cost center on a production date',
+    Icon: IconKitchen,
+    Component: PrepareProductionPlan,
+    slicers: [],
   },
   {
     id: 'guide',

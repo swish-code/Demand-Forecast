@@ -587,6 +587,8 @@ export const PAGE_IDS = [
   'src-others',
   // Store Supply & Forecast - 3 Dec 2026: one store's product and article forecast.
   'stores',
+  // Prepare Production Plan - 6 Dec 2026: PM forecast per article per warehouse for a production date.
+  'prod-plan',
   /*
    * Procurement's own view of Stock Article - 8 Oct 2026.
    *
