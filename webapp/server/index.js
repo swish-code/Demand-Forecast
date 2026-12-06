@@ -114,8 +114,21 @@ await loadOpenAlerts()
 // Plans first: `loadCoverage` widens each brand's calendar to cover a planned
 // year, and it can only do that once the plans are in memory.
 await loadSalesPlans()
-await backfillPlanShapes()
-await backfillPlanSources()
+/*
+ * The plan backfills run BEHIND the boot, not before it - 6 Dec 2026.
+ *
+ * They ask the model for every planned year x every brand, one at a time. When
+ * Power BI is slow or unreachable each ask retries, and awaited here they held
+ * the server off its port for minutes: the deploy's health check (60 s) saw
+ * ECONNREFUSED and failed twice on 5 Dec 2026, rollback included. Both already
+ * swallow their failures and only refine saved plans (shape and source figure,
+ * never which years exist), so nothing below waits on them; each reloads the
+ * plans itself when it finishes.
+ */
+;(async () => {
+  await backfillPlanShapes()
+  await backfillPlanSources()
+})().catch((err) => console.log(`  [plan] backfill failed: ${String(err?.message).slice(0, 80)}`))
 await loadCoverage()
 await purgeExpiredSessions()
 

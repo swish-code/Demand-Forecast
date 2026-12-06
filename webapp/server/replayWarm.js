@@ -143,9 +143,18 @@ function saveSoon() {
  * Note a request a person made. Called from the route; never throws, never
  * waits. Replays mark their own requests so they are not recorded again.
  */
+/*
+ * Routes never replayed - 5 Dec 2026. The Store Supply & Forecast tables
+ * build every brand's per-store forecast (insights/storeWorkspace.js); replaying
+ * them in the background ran that work over and over (165 replays in an
+ * evening) and held the server. They keep their kept answers - a repeat visit
+ * is still served at once - they are just not rebuilt behind the reader.
+ */
+const NOT_REPLAYED = new Set(['store-products', 'store-articles'])
+
 export function recordAsk(route, req) {
   try {
-    if (!ENABLED || req.replay || !req.user?.id) return
+    if (!ENABLED || req.replay || !req.user?.id || NOT_REPLAYED.has(route)) return
     load()
     const a = {
       route,
@@ -166,6 +175,8 @@ export function recordAsk(route, req) {
 async function replay(a, { handlers, findUser, loadScope }) {
   const handler = handlers[a.route]
   if (!handler) return 'no handler'
+  // Asks recorded before the route was excluded are not replayed either.
+  if (NOT_REPLAYED.has(a.route)) return 'not replayed'
   const user = await findUser(a.userId)
   if (!user || user.status !== 'active') return 'user gone'
   const req = {

@@ -13651,7 +13651,7 @@ h3,
 .sws .sws-pill--good { background: var(--green-tint); }
 .sws .sws-pill--fair { background: var(--amber-tint); }
 .sws .sws-pill--poor { background: var(--red-tint); }
-.sws .sws-tabs { display: flex; gap: 8px; padding: 10px 12px; }
+.sws .sws-tabs { display: flex; align-items: center; gap: 8px; padding: 10px 12px; flex-wrap: wrap; }
 .sws .sws-tab {
   border: 1px solid var(--line);
   background: var(--surface);

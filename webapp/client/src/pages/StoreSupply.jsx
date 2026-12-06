@@ -63,6 +63,8 @@ const TABS = [
 
 export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
   const [tab, setTab] = useState('recipe')
+  // Node type filter on the Articles level table (5 Dec 2026): All, PA, RAW or PREP.
+  const [nodeType, setNodeType] = useState('all')
 
   const products = useData(api.storeProducts, filters, { enabled: ready, nonce: refreshNonce, onLoaded })
   const articleReq = useMemo(() => ({ ...filters, kind: tab }), [filters, tab])
@@ -85,8 +87,9 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
         // Recipe: against Actual qty. Non-recipe has no actual qty: against Consumption.
         const ref = tab === 'recipe' ? r.actual : r.consumption
         return { ...r, ref, ...(aPast ? accOf(r.forecast, ref) : { acc: null, dir: null }) }
-      }),
-    [articles.data, aPast, tab]
+      })
+        .filter((r) => nodeType === 'all' || String(r.itemType ?? '').toUpperCase() === nodeType),
+    [articles.data, aPast, tab, nodeType]
   )
 
   const productColumns = useMemo(() => {
@@ -259,6 +262,15 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
               {t.label}
             </button>
           ))}
+          <label className="tgroup" style={{ marginLeft: 12 }}>
+            <span title="Show only prepared (PA), raw (RAW) or prep-step (PREP) articles.">Node type</span>
+            <select value={nodeType} onChange={(e) => setNodeType(e.target.value)}>
+              <option value="all">All</option>
+              <option value="PA">PA</option>
+              <option value="RAW">RAW</option>
+              <option value="PREP">PREP</option>
+            </select>
+          </label>
         </div>
         {articles.error ? (
           <ErrorBanner error={articles.error} onRetry={articles.reload} />
@@ -267,7 +279,11 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
             <ChartSkeleton height={320} />
           </div>
         ) : !aRows.length ? (
-          <Empty title="No articles">No {tab === 'recipe' ? 'recipe' : 'non-recipe'} articles for this selection and these dates.</Empty>
+          <Empty title="No articles">
+            {nodeType === 'PREP'
+              ? 'Prep steps have no article number, so the forecast carries their raw ingredients (RAW) instead of the PREP step itself.'
+              : `No ${nodeType === 'all' ? '' : `${nodeType} `}${tab === 'recipe' ? 'recipe' : 'non-recipe'} articles for this selection and these dates.`}
+          </Empty>
         ) : (
           <DataTable tableId={`store-articles-${tab}`} columns={articleColumns} rows={aRows} totals searchable initialSort={{ key: 'forecast', dir: 'desc' }} maxHeight="60vh" />
         )}
