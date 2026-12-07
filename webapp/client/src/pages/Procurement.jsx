@@ -8,7 +8,8 @@ import { averageScore, weightedScore } from '../scores.js'
 import { mixAccuracy } from '../mixAccuracy.js'
 import { monthsIn } from '../months.js'
 import { exportFileName } from '../exportName.js'
-import { whAccuracy, plainWhScore, stockRuleDecision } from '../whAccuracy.js'
+import { whAccuracy, plainWhScore, stockRuleDecision, coveredByStock } from '../whAccuracy.js'
+import { direction } from '../accuracy.js'
 import {
   Panel,
   ErrorBanner,
@@ -144,15 +145,89 @@ const WEIGHTED_TOTALS = new Map([
  * month needs its own field on the row, the group because that is what draws
  * the month heading above it.
  */
+/*
+ * The fields a Stock Article renderer reads BESIDE its own value - 7 Dec 2026.
+ *
+ * Those renderers read e.g. `r.Sales_Acc_Dir` for the arrow and
+ * `r.NR_Forecast_Status` for the status, un-prefixed. Here each month keeps its
+ * own copy under `<month>__`, so a month cell is drawn from a view of the row
+ * in which that month's copies sit under the plain names.
+ */
+const MONTH_COMPANIONS = [
+  'Sales_Acc_Dir',
+  'NR_Forecast_Status',
+  'NR_Forecast_Info',
+  'WH_Forecast_Unrounded',
+  'WH_Constant_Forecast_Qty',
+  'Consumed_Qty',
+  'WH_Acc_Covered',
+]
+const monthView = (r, p) => {
+  if (!r) return r
+  const v = { ...r }
+  for (const k of MONTH_COMPANIONS) v[k] = r[`${p}${k}`]
+  return v
+}
+
+/*
+ * The accuracy footers, in the shape Stock Article's footer renderer takes
+ * since 3 Dec 2026 - { value, direction } - rather than a bare number, which it
+ * drew as "–". Same arithmetic as that page's own footers:
+ *
+ *   ACC%     simple average of the articles' scores, each floored at 0%; the
+ *            arrow is total forecast against total actual (`simpleOfShown`).
+ *   WH ACC%  weighted by outbound; the arrow is total forecast against total
+ *            outbound over the articles the stock rule did not decide
+ *            (`weightedWithDir`).
+ */
+const ACC_TOTALS = {
+  Sales_Accuracy: (list, p) => {
+    const avg = averageScore(list, `${p}Sales_Accuracy`)
+    if (!avg) return null
+    const seen = new Set()
+    let F = 0
+    let A = 0
+    for (const r of list) {
+      if (r[`${p}Sales_Accuracy`] === null || r[`${p}Sales_Accuracy`] === undefined) continue
+      const a = String(r['Item No.'] ?? '').trim() || String(r.Item ?? '').trim()
+      if (!a || seen.has(a)) continue
+      seen.add(a)
+      F += Number(r[`${p}Sales_Acc_F`]) || 0
+      A += Number(r[`${p}Sales_Acc_A`]) || 0
+    }
+    return { value: avg.value, direction: direction(F, A), count: avg.count, method: 'simple' }
+  },
+  WH_Accuracy: (list, p) => {
+    const w = weightedScore(list, `${p}WH_Accuracy`, `${p}Consumed_Qty`)
+    if (!w || w.value === null || w.value === undefined) return null
+    const seen = new Set()
+    let F = 0
+    let O = 0
+    for (const r of list) {
+      if (r[`${p}WH_Accuracy`] === null || r[`${p}WH_Accuracy`] === undefined || r[`${p}WH_Acc_Covered`]) continue
+      const a = String(r['Item No.'] ?? '').trim() || String(r.Item ?? '').trim()
+      if (!a || seen.has(a)) continue
+      seen.add(a)
+      F += Number(r[`${p}WH_Forecast_Unrounded`] ?? r[`${p}WH_Constant_Forecast_Qty`]) || 0
+      O += Number(r[`${p}Consumed_Qty`]) || 0
+    }
+    return { value: w.value, direction: seen.size ? direction(F, O) : null, count: w.count ?? seen.size }
+  },
+}
+
 function monthColumn(baseKey, month, { label = null } = {}) {
   const base = BASE.get(baseKey)
   if (!base) return null
   const key = `${month.key}__${baseKey}`
+  const p = `${month.key}__`
+  const accTotal = ACC_TOTALS[baseKey]
   return {
     ...base,
     key,
     label: label ?? base.label,
     group: month.key,
+    ...(base.render ? { render: (v, r) => base.render(v, monthView(r, p)) } : {}),
+    ...(accTotal ? { total: (list) => accTotal(list, p) } : {}),
     /*
      * The accuracy columns score the average ARTICLE, which is a different
      * figure from comparing the column totals. Re-pointed at this month's own
@@ -170,7 +245,7 @@ function monthColumn(baseKey, month, { label = null } = {}) {
      * The weight is this month's own outbound, so a month's footer is scored
      * on the month's volume rather than the whole range's.
      */
-    ...(base.total && typeof base.total === 'function'
+    ...(!accTotal && base.total && typeof base.total === 'function'
       ? {
           total: (list) => {
             const weightBy = WEIGHTED_TOTALS.get(baseKey)
@@ -306,6 +381,9 @@ export function Procurement({
        * back to an earlier one.
        */
       omit: future.has(mo.key) ? ['site', 'openPo'] : ['site'],
+      // Stock Article's Non-Recipe Forecast Qty, and nothing else of `rawL1`
+      // (7 Dec 2026): the articles no recipe names, so product mix covers them.
+      nonRecipe: true,
     })
 
     /*
@@ -461,6 +539,16 @@ export function Procurement({
         if (!m) {
           m = {
             forecast: null,
+            /*
+             * The product-mix forecast BEFORE pack rounding - 7 Dec 2026. ACC%
+             * is scored on it, as Stock Article scores it (`stampSiteAcc`);
+             * the column still shows the rounded `forecast`.
+             */
+            forecastRaw: null,
+            // Stock Article's Non-Recipe Forecast Qty, stamped once per article.
+            nr: null,
+            nrStatus: null,
+            nrInfo: null,
             actual: null,
             outbound: null,
             whForecast: null,
@@ -498,6 +586,13 @@ export function Procurement({
         }
 
         m.forecast = add(m.forecast, r.Component_Forecast_Qty)
+        // Each row's own figure, read before nothing else - one add per row.
+        m.forecastRaw = add(m.forecastRaw, r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty)
+        m.nr = add(m.nr, r.NR_Forecast_Qty)
+        if (r.NR_Forecast_Status && !m.nrStatus) {
+          m.nrStatus = r.NR_Forecast_Status
+          m.nrInfo = r.NR_Forecast_Info ?? null
+        }
         m.actual = add(m.actual, r.Component_Actual_Qty)
         m.outbound = add(m.outbound, r.Consumed_Qty)
         /*
@@ -543,6 +638,15 @@ export function Procurement({
 
         row[`${p}Component_Forecast_Qty`] = m?.forecast ?? null
         row[`${p}WH_Constant_Forecast_Qty`] = m?.whForecast ?? null
+        row[`${p}WH_Forecast_Unrounded`] = m?.whForecastRaw ?? null
+        /*
+         * Non-Recipe Forecast Qty - a forecast, so future months carry it too.
+         * A status other than "ok" (e.g. Insufficient History) is kept so the
+         * cell says why it is blank, exactly as on Stock Article.
+         */
+        row[`${p}NR_Forecast_Qty`] = m?.nr ?? null
+        row[`${p}NR_Forecast_Status`] = m?.nrStatus ?? null
+        row[`${p}NR_Forecast_Info`] = m?.nrInfo ?? null
 
         if (isFuture) continue
 
@@ -564,18 +668,29 @@ export function Procurement({
         row[`${p}Store_SOH`] = m?.storeSoh ?? null
         row[`${p}Store_DTL`] = m?.storeDtl ?? null
         row[`${p}Component_Actual_Qty`] = m?.actual ?? null
-        row[`${p}Sales_Accuracy`] = mixAccuracy(m?.forecast, m?.actual)
+        /*
+         * ACC% as Stock Article scores it (7 Dec 2026): on the UNROUNDED
+         * forecast, with its direction. It was scored on the pack-rounded one,
+         * which grades the packaging rather than the forecast.
+         */
+        const acc = mixAccuracy(m?.forecastRaw, m?.actual)
+        row[`${p}Sales_Accuracy`] = acc
+        row[`${p}Sales_Acc_Dir`] = acc === null ? null : direction(m?.forecastRaw, m?.actual)
+        row[`${p}Sales_Acc_F`] = acc === null ? null : m?.forecastRaw
+        row[`${p}Sales_Acc_A`] = acc === null ? null : m?.actual
         row[`${p}Consumed_Qty`] = m?.outbound ?? null
         /*
          * Scored on the unrounded forecast; the column above still SHOWS the
          * rounded one, which is the quantity to order.
          */
-        row[`${p}WH_Accuracy`] = whAccuracy(
-          plainWhScore(m?.whForecastRaw, m?.outbound),
-          m?.whForecastRaw,
-          m?.storeSoh,
-          stockRuleDecision(m?.__n ?? 0, m?.storeSoh, m?.covered)
-        )
+        const plainWh = plainWhScore(m?.whForecastRaw, m?.outbound)
+        const decided = stockRuleDecision(m?.__n ?? 0, m?.storeSoh, m?.covered)
+        row[`${p}WH_Accuracy`] = whAccuracy(plainWh, m?.whForecastRaw, m?.storeSoh, decided)
+        // Marked as Stock Article marks it: a 100% the stock rule gave, not the forecast.
+        row[`${p}WH_Acc_Covered`] =
+          plainWh !== null &&
+          plainWh !== undefined &&
+          (typeof decided === 'boolean' ? decided : coveredByStock(m?.whForecastRaw, m?.storeSoh))
       }
 
       /*
@@ -645,10 +760,15 @@ export function Procurement({
       // carried per month: the score is judged on what was predicted, the
       // column on what has to be ordered.
       let whfRaw = null
+      let fRaw = null
+      let nr = null
       for (const mo of months) {
         const m = held.__m.get(mo.key)
         if (!m) continue
         f = add(f, m.forecast)
+        nr = add(nr, m.nr)
+        // Scored against actual, so only the months that have one.
+        if (!future.has(mo.key)) fRaw = add(fRaw, m.forecastRaw)
         if (!future.has(mo.key)) {
           a = add(a, m.actual)
           ob = add(ob, m.outbound)
@@ -660,7 +780,10 @@ export function Procurement({
       row.Component_Actual_Qty = a
       row.Consumed_Qty = ob
       row.WH_Constant_Forecast_Qty = whf
-      row.Sales_Accuracy = mixAccuracy(f, a)
+      row.NR_Forecast_Qty = nr
+      // Unrounded, as per month above and as Stock Article scores it.
+      row.Sales_Accuracy = mixAccuracy(fRaw, a)
+      row.Sales_Acc_Dir = row.Sales_Accuracy === null ? null : direction(fRaw, a)
       row.WH_Accuracy = whAccuracy(
         plainWhScore(whfRaw, ob),
         whfRaw,
@@ -889,7 +1012,12 @@ export function Procurement({
     return [
       ...identity,
       ...months.flatMap((mo) =>
-        ['Component_Forecast_Qty', 'Component_Actual_Qty', 'Sales_Accuracy']
+        /*
+         * Non-Recipe Forecast Qty beside Forecast qty - 7 Dec 2026, as on Stock
+         * Article: the articles no recipe names have no product-mix figure, and
+         * this is their forecast. Kept on a future month, being a forecast.
+         */
+        ['Component_Forecast_Qty', 'NR_Forecast_Qty', 'Component_Actual_Qty', 'Sales_Accuracy']
           /*
            * A month that has not happened shows its forecast alone. Nothing
            * measured it, so there is no actual and no score to show, and an

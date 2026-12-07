@@ -5597,6 +5597,15 @@ export async function componentLevel(req, res) {
     const src = req.method === 'POST' ? req.body || {} : req.query || {}
     return src.rawL1 === true || String(src.rawL1 ?? '') === 'true'
   })()
+  /*
+   * Non-Recipe Forecast Qty ALONE - 7 Dec 2026, for Procurement, so it carries
+   * Stock Article's figure without also paying for the rest of `rawL1`
+   * (negative-consumption flags, the full MC breakdown).
+   */
+  const wantNonRecipe = (() => {
+    const src = req.method === 'POST' ? req.body || {} : req.query || {}
+    return wantRawL1 || src.nonRecipe === true || String(src.nonRecipe ?? '') === 'true'
+  })()
 
   /*
    * Which production sources this request is really asking for.
@@ -6078,7 +6087,7 @@ export async function componentLevel(req, res) {
    * an allocation.
    */
   const finishRows = (rows) =>
-    wantRawL1 && !grain.date && !grain.location
+    wantNonRecipe && !grain.date && !grain.location
       ? withNonRecipeRawForecast(rows, {
           brands: brandCodes,
           filters: window,
