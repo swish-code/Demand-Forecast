@@ -89,16 +89,9 @@ export default function PurchaseRequest({ filters, ready = true }) {
     const out = []
     for (const r of planned) {
       if (r.Warehouse_ID !== chosen) continue
-      const n = Number(r.Delivery_Count) || 0
-      let qty = 0
-      let hit = false
-      for (let k = 1; k <= n; k++) {
-        if (r[`D${k}_Date`] === target) {
-          qty += Number(r[`D${k}_Qty`]) || 0
-          hit = true
-        }
-      }
-      if (!hit || !(qty > 0)) continue
+      if (r.Req_Date !== target) continue
+      const qty = Number(r.Req_Qty) || 0
+      if (!(qty > 0)) continue
       out.push({ article: r['Item No.'], name: r.Item ?? '', qty, unit: r.Base_Unit || r.BU || '' })
     }
     return out
@@ -117,7 +110,7 @@ export default function PurchaseRequest({ filters, ready = true }) {
         total: 'sum',
         render: fmtQty,
         renderTotal: fmtQty,
-        hint: 'The quantity Replenishment Planning schedules for this article on the chosen delivery date - its "Nth delivery qty" for the delivery that falls on that day.',
+        hint: 'The required quantity from Replenishment Planning for this article — how much needs to be ordered.',
       },
       { key: 'unit', label: 'Unit', width: 110 },
     ],
@@ -164,7 +157,7 @@ export default function PurchaseRequest({ filters, ready = true }) {
       busy={loading}
       title="Prepare Purchase Request"
       count={loading ? undefined : `${rows.length.toLocaleString()} articles`}
-      sub="What to request from one warehouse for one delivery date, from Replenishment Planning's deliveries"
+      sub="What to request from one warehouse for one requested date, from Replenishment Planning"
       flush
       tools={
         <>
@@ -201,7 +194,7 @@ export default function PurchaseRequest({ filters, ready = true }) {
           <ChartSkeleton height={240} />
         </div>
       ) : !rows.length ? (
-        <Empty title="Nothing to request">No delivery is planned for {chosen || 'this warehouse'} on {deliveryDate || 'this date'}.</Empty>
+        <Empty title="Nothing to request">No article has a requested date of {deliveryDate || 'this date'} for {chosen || 'this warehouse'}.</Empty>
       ) : (
         <DataTable
           tableId="purchase-request"
