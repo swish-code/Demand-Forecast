@@ -110,8 +110,7 @@ export default function PurchaseRequest({ filters, ready = true }) {
       { key: 'name', label: 'Item Name', autoWidth: true },
       {
         key: 'qty',
-        // Delivery Qty (5 Dec 2026, on request): the planned delivery's quantity.
-        label: 'Delivery Qty',
+        label: 'Requested Qty',
         num: true,
         strong: true,
         width: 150,
@@ -131,7 +130,7 @@ export default function PurchaseRequest({ filters, ready = true }) {
         name: 'Purchase Request',
         rows: [
           [{ v: 'Warehouse Cost Center', s: S.HEAD }, { v: chosen, s: S.PLAIN }],
-          [{ v: 'Delivery Date', s: S.HEAD }, { v: deliveryDate, s: S.PLAIN }],
+          [{ v: 'Requested Date', s: S.HEAD }, { v: deliveryDate, s: S.PLAIN }],
           [],
           columns.map((c) => ({ v: c.label, s: S.HEAD })),
           ...rows.map((r) => [{ v: r.article, s: S.PLAIN }, { v: r.name, s: S.PLAIN }, { v: Number(r.qty), s: S.RATE }, { v: r.unit, s: S.PLAIN }]),
@@ -147,10 +146,10 @@ export default function PurchaseRequest({ filters, ready = true }) {
       rows.map((r) => ({ ...r, costCenter: chosen, deliveryDate })),
       [
         { key: 'costCenter', label: 'Warehouse Cost Center' },
-        { key: 'deliveryDate', label: 'Delivery Date' },
+        { key: 'deliveryDate', label: 'Requested Date' },
         { key: 'article', label: 'Item Number' },
         { key: 'name', label: 'Item Name' },
-        { key: 'qty', label: 'Delivery Qty' },
+        { key: 'qty', label: 'Requested Qty' },
         { key: 'unit', label: 'Unit' },
       ]
     )
@@ -181,7 +180,7 @@ export default function PurchaseRequest({ filters, ready = true }) {
             </select>
           </label>
           <label className="tgroup">
-            <span title="The delivery date: articles with a planned delivery on this day are listed.">Delivery date</span>
+            <span title="The requested date: articles with a planned delivery on this day are listed.">Requested date</span>
             <input type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} />
           </label>
           <button type="button" className="btn" disabled={!rows.length} onClick={exportExcel}>
