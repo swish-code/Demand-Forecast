@@ -120,14 +120,17 @@ export function explodeMap(map, perUnit, { uncounted = false } = {}) {
     h.derivedConsumption = x ? x.c : 0
     h.derivedPotential = x ? x.p : 0
     h.consumption = d.c === null || h.derivedConsumption === null ? null : d.c + h.derivedConsumption
-    h.potential = d.p + h.derivedPotential
+    // Potential stays DIRECT: MC does not calculate a theoretical for ingredients
+    // it does not track at the store level (RAW articles show Potential COS QTY = 0
+    // in MC). Adding derived potential would fabricate a theoretical MC never produced.
+    h.potential = d.p
   }
   for (const [k, x] of derived) {
     if (direct.has(k)) continue
     const dc = uncounted ? null : 0
     map.set(k, {
       consumption: dc === null || x.c === null ? null : x.c,
-      potential: x.p,
+      potential: 0,
       directConsumption: dc,
       directPotential: 0,
       derivedConsumption: x.c,

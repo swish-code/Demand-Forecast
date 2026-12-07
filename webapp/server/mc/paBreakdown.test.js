@@ -30,11 +30,15 @@ test('direct stays as booked, derived comes only from the PA, totals are direct 
   assert.equal(ch.directConsumption, 5)
   assert.ok(Math.abs(ch.derivedConsumption - 67.3) < 1e-9)
   assert.ok(Math.abs(ch.consumption - 72.3) < 1e-9)
-  assert.ok(Math.abs(ch.potential - (4 + 900 * 0.0673)) < 1e-9)
+  // Potential stays direct only: MC does not calculate a theoretical for ingredients.
+  assert.equal(ch.potential, 4)
+  assert.equal(ch.directPotential, 4)
+  assert.ok(Math.abs(ch.derivedPotential - 900 * 0.0673) < 1e-9)
   // A component the store never books gets a row of its own, all derived.
   const pepper = map.get('103700132|BBT')
   assert.equal(pepper.directConsumption, 0)
   assert.ok(Math.abs(pepper.consumption - 0.04) < 1e-12)
+  assert.equal(pepper.potential, 0)
 })
 
 test('derived figures are never exploded again (no double counting)', () => {
@@ -51,7 +55,8 @@ test('an uncounted window keeps consumption null, never zero', () => {
   explodeMap(map, perUnit, { uncounted: true })
   const ch = map.get('101300006|BBT')
   assert.equal(ch.consumption, null)
-  assert.ok(ch.potential > 0)
+  // Potential stays direct only (0 here: chicken was not booked directly).
+  assert.equal(ch.potential, 0)
 })
 
 test('the query reads MC’s PA production link, not the store explosion', () => {

@@ -5,7 +5,9 @@ import { loadScope } from '../auth/middleware.js'
 import { config } from '../config.js'
 
 /**
- * Machine-to-machine read access to the Warehouse Forecast.
+ * Machine-to-machine read access to the procurement forecast: the Product mix
+ * forecast for recipe articles, the Warehouse Forecast for non-recipe articles
+ * (7 Dec 2026 - it was the Warehouse Forecast for every article).
  *
  *   GET /api/integration/v1/procurement-forecast?from=YYYY-MM&to=YYYY-MM[&articles=a,b]
  *   Authorization: Bearer <service token>
@@ -141,21 +143,43 @@ async function runMonth(mo, user) {
    * Folded per article exactly as Procurement.jsx folds them: keyed by
    * `Item No.` (name when there is none), quantities added, and a missing
    * reading kept missing rather than becoming 0.
+   *
+   * WHICH FIGURE - 7 Dec 2026, on request: the PRODUCT MIX forecast
+   * (`Component_Forecast_Qty`, Procurement's "Forecast qty") for every article
+   * a recipe names, and the warehouse forecast (`WH_Constant_Forecast_Qty`, as
+   * before) for the articles no recipe names. A non-recipe row carries a null
+   * product-mix figure by construction (insights/nonRecipe.js, the "No recipe
+   * - from outbound" rows), so "has any product-mix figure" is the test. A
+   * recipe article forecast at 0 stays 0 - it does not fall back.
    */
   const out = new Map()
+  const num = (v) => v !== null && v !== undefined && Number.isFinite(Number(v))
   for (const r of body?.rows ?? []) {
     const code = String(r['Item No.'] ?? '').trim()
     const name = String(r.Item ?? '').trim()
     const id = code || name
     if (!id) continue
-    const q = r.WH_Constant_Forecast_Qty
-    if (q === null || q === undefined || !Number.isFinite(Number(q))) continue
-    const held = out.get(id) ?? { article_number: code, article: name, forecast_qty: 0, unit: r.BU ?? null }
+    const held = out.get(id) ?? { article_number: code, article: name, mix: null, wh: null, unit: r.BU ?? null }
     held.article = held.article || name
-    held.forecast_qty += Number(q)
+    held.unit = held.unit || r.BU || null
+    if (num(r.Component_Forecast_Qty)) held.mix = (held.mix ?? 0) + Number(r.Component_Forecast_Qty)
+    if (num(r.WH_Constant_Forecast_Qty)) held.wh = (held.wh ?? 0) + Number(r.WH_Constant_Forecast_Qty)
     out.set(id, held)
   }
-  return [...out.values()]
+  const rows = []
+  for (const h of out.values()) {
+    const basis = h.mix !== null ? 'product_mix' : h.wh !== null ? 'warehouse' : null
+    // Neither figure: absent, not zero - the article is simply not in `rows`.
+    if (!basis) continue
+    rows.push({
+      article_number: h.article_number,
+      article: h.article,
+      forecast_qty: basis === 'product_mix' ? h.mix : h.wh,
+      unit: h.unit,
+      basis,
+    })
+  }
+  return rows
 }
 
 const monthCache = new Map() // key -> { at, promise }
@@ -228,8 +252,9 @@ integration.get('/v1/procurement-forecast', requireService, async (req, res, nex
 
     res.json({
       meta: {
-        basis: 'warehouse',
-        figure: 'WH_Constant_Forecast_Qty',
+        // Per row: `basis` says which figure each article carries.
+        basis: 'product_mix_with_warehouse_for_non_recipe',
+        figure: 'Component_Forecast_Qty; WH_Constant_Forecast_Qty where no recipe names the article',
         brands: config.brands.map((b) => b.code),
         generated_at: new Date().toISOString(),
         months_requested: months.map((m) => m.key),

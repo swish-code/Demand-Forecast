@@ -138,17 +138,30 @@ function dateChunks(from, to) {
 /**
  * Run one query per week and join the answers.
  *
- * Sequential on purpose: these are the heaviest queries the app makes, and
- * firing five of them at once is how the capacity starts answering 429.
+ * Two at a time: these are the heaviest queries the app makes, and firing all
+ * five at once is how the capacity starts answering 429 — but pure serial
+ * doubled the wall time for no reason when each chunk takes 2-4s. Two in
+ * flight keeps the queue moving without saturating the allowance.
  */
+const CHUNK_CONCURRENCY = 2
+
 async function inChunks(f, run) {
   if (!f.dateFrom || !f.dateTo) return run(f)
   const spans = dateChunks(f.dateFrom, f.dateTo)
   if (spans.length < 2) return run(f)
 
-  const rows = []
-  for (const span of spans) rows.push(...(await run({ ...f, ...span })))
-  return rows
+  const results = new Array(spans.length)
+  let next = 0
+
+  async function worker() {
+    while (next < spans.length) {
+      const i = next++
+      results[i] = await run({ ...f, ...spans[i] })
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(CHUNK_CONCURRENCY, spans.length) }, () => worker()))
+  return results.flat()
 }
 
 /**

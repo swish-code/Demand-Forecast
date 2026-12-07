@@ -2705,15 +2705,13 @@ async function warehouseSuppliedArticles() {
 async function withSupply(rows, filters) {
   const moved = await warehouseSuppliedArticles()
 
-  const labelled = rows.map((r) => {
+  for (const r of rows) {
     const article = String(r['Item No.'] ?? '').trim()
-    // No article number is no evidence either way — a kitchen step is neither.
-    const supply = !article || !moved ? null : moved.has(article) ? SUPPLY_WAREHOUSE : SUPPLY_DIRECT
-    return { ...r, Supply: supply }
-  })
+    r.Supply = !article || !moved ? null : moved.has(article) ? SUPPLY_WAREHOUSE : SUPPLY_DIRECT
+  }
 
   const wanted = (filters?.supply ?? []).filter(Boolean)
-  if (!wanted.length) return labelled
+  if (!wanted.length) return rows
   const keep = new Set(wanted)
 
   /*
@@ -2749,7 +2747,7 @@ async function withSupply(rows, filters) {
    */
   const inHouse = keep.has(SUPPLY_IN_HOUSE)
 
-  return labelled.filter((r) => {
+  return rows.filter((r) => {
     if (inHouse && r.Supply !== SUPPLY_DIRECT) return true
     if (!r.Supply || !keep.has(r.Supply)) return false
     if (rawOnly && String(r['Node Type'] ?? '') !== 'RAW') return false
@@ -2802,54 +2800,22 @@ async function withOrderingChannel(rows, filters) {
    */
   const fmOnly = await fmOnlyArticles().catch(() => null)
 
-  const labelled = rows.map((r) => {
+  for (const r of rows) {
     const article = String(r['Item No.'] ?? '').trim()
-    // No article number is no evidence either way - a kitchen prep step has no
-    // ERP article to receive or transfer, exactly as `withSupply` reasons.
     const found = !article || !channels ? null : channels.get(article) ?? null
     const held = found?.channels ?? null
-    /*
-     * The row's own brand where it has one, FM where it is about to be given
-     * one. A row that reached no brand at all - `__unattributed` - still has
-     * none, and keeps every leg: the brand column deliberately says nothing
-     * about those and the Path column must not say more than it does.
-     */
     const brand =
       String(r.CHAINID ?? '').trim() || (article && fmOnly?.has(article) ? FM : null)
-    return {
-      ...r,
-      'Transaction Type': channels ? formatChannels(held) : null,
-      /*
-       * Narrowed to the row's own brand - a warehouse issue that fanned out to
-       * three brands is three rows, each naming only its own leg. The brands it
-       * reached that are NOT this row's are summarised on one line instead of
-       * being dropped, which is why `issuedTo` comes along: see `pathsForBrand`.
-       */
-      Path: channels ? formatPaths(pathsForBrand(found?.paths, brand, found?.issuedTo)) : null,
-      /*
-       * Was this article transferred straight from a Swish site to ANY brand?
-       *
-       * Article-level from 5 Nov 2026, so the row's brand is not consulted -
-       * see `transferStatus`. Asked over the whole window rather than off the
-       * latest movement.
-       *
-       * `moved` separates "it moved, but never to a brand" from "it did not
-       * move at all": an article the model has never heard of in this window is
-       * absent from the map, and that is No Movement rather than a No. `known`
-       * is false when the model could not be reached at all, which leaves the
-       * column blank rather than answering from an absence it never confirmed.
-       */
-      'Transfer Status': transferStatus({
-        article,
-        issuedTo: found?.issuedTo,
-        moved: Boolean(found),
-        known: Boolean(channels),
-      }),
-      // Carried as the EFFECTIVE set, so the slicer filters on exactly what
-      // the cell shows. Stripped again before the row leaves this function.
-      __channels: held ? [...effectiveChannels(held)] : null,
-    }
-  })
+    r['Transaction Type'] = channels ? formatChannels(held) : null
+    r.Path = channels ? formatPaths(pathsForBrand(found?.paths, brand, found?.issuedTo)) : null
+    r['Transfer Status'] = transferStatus({
+      article,
+      issuedTo: found?.issuedTo,
+      moved: Boolean(found),
+      known: Boolean(channels),
+    })
+    r.__channels = held ? [...effectiveChannels(held)] : null
+  }
 
   /*
    * The Transfer Status slicer, applied here beside the Transaction Type one.
@@ -2860,15 +2826,15 @@ async function withOrderingChannel(rows, filters) {
    */
   const statuses = (filters?.transferStatus ?? []).filter(Boolean)
   const narrowed = statuses.length
-    ? labelled.filter((r) => statuses.includes(r['Transfer Status']))
-    : labelled
+    ? rows.filter((r) => statuses.includes(r['Transfer Status']))
+    : rows
 
   const wanted = (filters?.channels ?? []).filter(Boolean)
-  if (!wanted.length) return narrowed.map(({ __channels, ...r }) => r)
-
-  return narrowed
-    .filter((r) => matchesChannelFilter(r.__channels, wanted))
-    .map(({ __channels, ...r }) => r)
+  const result = wanted.length
+    ? narrowed.filter((r) => matchesChannelFilter(r.__channels, wanted))
+    : narrowed
+  for (const r of result) delete r.__channels
+  return result
 }
 
 /**
@@ -2909,14 +2875,13 @@ async function withFmArticles(rows) {
   const fmOnly = await fmOnlyArticles().catch(() => null)
   if (!fmOnly?.size) return rows
 
-  return rows.map((r) => {
+  for (const r of rows) {
     const article = String(r['Item No.'] ?? '').trim()
-    if (!article || !fmOnly.has(article)) return r
-    // Only where no brand is already shown. An article the merge did attribute
-    // keeps that attribution.
-    if (String(r.CHAINID ?? '').trim()) return r
-    return { ...r, CHAINID: FM }
-  })
+    if (!article || !fmOnly.has(article)) continue
+    if (String(r.CHAINID ?? '').trim()) continue
+    r.CHAINID = FM
+  }
+  return rows
 }
 
 /**
@@ -2951,20 +2916,16 @@ async function withRecipeFile(rows) {
   // Unreachable master means unknown, not "nothing is a recipe".
   if (!named?.size) return rows
 
-  return rows.map((r) => {
+  for (const r of rows) {
     const article = String(r['Item No.'] ?? '').trim()
-    if (!article) return r
-    /*
-     * Both spellings, because the workbook stores the number as an integer and
-     * the warehouse as text: "0102000003" and "102000003" are one article.
-     * `recipeMasterArticles` holds both forms; this tries both keys.
-     */
+    if (!article) continue
     const asNumber = Number(article)
     const inFile =
       named.has(article) || (Number.isFinite(asNumber) && named.has(String(asNumber)))
     const kind = inFile ? 'Recipe' : 'Non-recipe'
-    return kind === RECIPE_KIND(r) ? r : { ...r, 'Recipe Kind': kind }
-  })
+    if (kind !== RECIPE_KIND(r)) r['Recipe Kind'] = kind
+  }
+  return rows
 }
 
 /**
@@ -3031,25 +2992,22 @@ async function withStatus(rows, filters) {
     ? await classifySiteArticles({ asAt, sites }).catch(() => null)
     : await classifyArticles({ asAt }).catch(() => new Map())
 
-  const labelled = rows.map((r) => {
+  for (const r of rows) {
     const article = String(r['Item No.'] ?? '').trim()
-    // A kitchen step has no article number, so there is nothing to classify.
-    if (!article) return { ...r, Status: null, Days_Idle: null }
-    // The site history could not be fetched. Blank, not "Never shipped" - see
-    // `classifySiteArticles`.
-    if (!classes) return { ...r, Status: null, Days_Idle: null }
-    const c = classes.get(article) ?? classifyOne(null, asAt)
-    return {
-      ...r,
-      Status: statusOf(c.status)?.label ?? null,
-      Days_Idle: c.daysIdle,
+    if (!article || !classes) {
+      r.Status = null
+      r.Days_Idle = null
+    } else {
+      const c = classes.get(article) ?? classifyOne(null, asAt)
+      r.Status = statusOf(c.status)?.label ?? null
+      r.Days_Idle = c.daysIdle
     }
-  })
+  }
 
   const wanted = (filters?.statuses ?? []).filter(Boolean)
-  if (!wanted.length) return labelled
+  if (!wanted.length) return rows
   const keep = new Set(wanted)
-  return labelled.filter((r) => r.Status && keep.has(r.Status))
+  return rows.filter((r) => r.Status && keep.has(r.Status))
 }
 
 /**

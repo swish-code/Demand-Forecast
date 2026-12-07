@@ -45,7 +45,7 @@ import { recordAsk } from './replayWarm.js'
 const DIR = () => path.join(DATA_DIR, 'response-cache')
 const ENABLED = process.env.RESPONSE_CACHE !== '0'
 /** Bodies held parsed in memory; the rest are read back from disk. */
-const MEMORY_ENTRIES = 16
+const MEMORY_ENTRIES = 48
 const MAX_BYTES = 120 * 1024 * 1024
 const PRUNE_AFTER_MS = 2 * 86_400_000
 
@@ -81,8 +81,10 @@ function stable(_k, v) {
  * 8: the production pages as Stock Article - complete consumption, no PM
  *    Forecast (PA) or PM theoretical (2 Dec 2026).
  * 9: Stock Article carries Non-Recipe Forecast Qty (3 Dec 2026).
+ * 10: MC Theoretical (potential) no longer exploded through recipes - stays
+ *     direct only, matching what MC actually shows (7 Dec 2026).
  */
-const ANSWER_SHAPE = 9
+const ANSWER_SHAPE = 10
 
 export function keyOf(route, req) {
   const u = req.user ?? {}

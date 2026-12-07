@@ -66,6 +66,7 @@ export function useData(fetcher, filters, { enabled = true, debounce = 250, nonc
   })
   const [selfNonce, setSelfNonce] = useState(0)
   const seq = useRef(0)
+  const lastFire = useRef(0)
   const loadedRef = useRef(onLoaded)
   loadedRef.current = onLoaded
 
@@ -118,7 +119,7 @@ export function useData(fetcher, filters, { enabled = true, debounce = 250, nonc
     let cancelled = false
     let handle = null
 
-    const timer = setTimeout(() => {
+    const fire = () => {
       handle = acquire(fetcher, key, (signal) => fetcher(JSON.parse(key), { signal }))
 
       handle.promise
@@ -132,11 +133,33 @@ export function useData(fetcher, filters, { enabled = true, debounce = 250, nonc
           if (seq.current === id) setState({ data: null, error, loading: false })
         })
         .finally(() => handle?.release())
-    }, debounce)
+    }
+
+    /*
+     * Leading-edge: fire immediately on the FIRST change after a quiet period,
+     * then debounce rapid subsequent changes. This eliminates the 250ms pause
+     * on a single filter click while still coalescing rapid-fire ticks.
+     *
+     * `lastFire` tracks when the previous request was dispatched. If it was
+     * more than `debounce` ms ago the click is isolated and goes straight out;
+     * otherwise it queues behind the debounce timer.
+     */
+    const now = Date.now()
+    const quiet = now - lastFire.current >= debounce
+    let timer = null
+    if (quiet) {
+      lastFire.current = now
+      fire()
+    } else {
+      timer = setTimeout(() => {
+        lastFire.current = Date.now()
+        fire()
+      }, debounce)
+    }
 
     return () => {
       cancelled = true
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
       handle?.release()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is the serialised filter state

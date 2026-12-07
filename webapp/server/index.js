@@ -101,38 +101,6 @@ import { raise, clear, isOpen, loadOpenAlerts } from './insights/alerts.js'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const clientDist = path.join(__dirname, '..', 'client', 'dist')
 
-/*
- * SQLite first — it still holds the forecast copy and the mail tables — then
- * the accounts database, which is PostgreSQL and therefore asynchronous.
- *
- * Awaited before the server listens: a request arriving against a database with
- * no tables would fail in a way that looks like a bug rather than like a boot
- * still in progress.
- */
-await profileIfAsked().catch(() => false)
-await initDatabase()
-await loadOpenAlerts()
-// Plans first: `loadCoverage` widens each brand's calendar to cover a planned
-// year, and it can only do that once the plans are in memory.
-await loadSalesPlans()
-/*
- * The plan backfills run BEHIND the boot, not before it - 6 Dec 2026.
- *
- * They ask the model for every planned year x every brand, one at a time. When
- * Power BI is slow or unreachable each ask retries, and awaited here they held
- * the server off its port for minutes: the deploy's health check (60 s) saw
- * ECONNREFUSED and failed twice on 5 Dec 2026, rollback included. Both already
- * swallow their failures and only refine saved plans (shape and source figure,
- * never which years exist), so nothing below waits on them; each reloads the
- * plans itself when it finishes.
- */
-;(async () => {
-  await backfillPlanShapes()
-  await backfillPlanSources()
-})().catch((err) => console.log(`  [plan] backfill failed: ${String(err?.message).slice(0, 80)}`))
-await loadCoverage()
-await purgeExpiredSessions()
-
 /**
  * The route an alert belongs to, stable wherever it is read from.
  *
@@ -144,6 +112,33 @@ const routePath = (req) => req.originalUrl.split('?')[0]
 const routeKey = (req) => `app:${req.method}:${routePath(req)}`
 
 const app = express()
+
+/*
+ * Readiness gate — 7 Dec 2026.
+ *
+ * The port opens BEFORE the database, so the deploy's health check gets an
+ * HTTP response within seconds and stops seeing ECONNREFUSED. While the
+ * database is still initialising, every request gets 503 "Starting up" and
+ * the health check (which accepts any HTTP status) passes. Once the database
+ * is ready the gate opens and requests flow through normally.
+ *
+ * This solves the repeated deploy failure where PGlite WAL recovery took
+ * longer than the 60-second health-check timeout.
+ */
+let dbReady = false
+let dbFailed = false
+let dbError = null
+
+app.use((req, res, next) => {
+  if (dbReady) return next()
+  if (dbFailed) {
+    return res.status(503).json({
+      error: 'Database initialization failed — the server cannot serve requests.',
+      detail: dbError ?? 'Unknown error',
+    })
+  }
+  res.status(503).json({ error: 'Starting up — the database is still initialising.' })
+})
 // Behind IIS or a reverse proxy this makes req.ip the real client address.
 app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS) || 0)
 app.use(express.json({ limit: '1mb' }))
@@ -430,7 +425,50 @@ process.on('uncaughtException', (err) => {
   })
 })
 
-const server = app.listen(config.port, async () => {
+/*
+ * Open the port FIRST, initialise the database BEHIND it — 7 Dec 2026.
+ *
+ * The deploy's health check accepts any HTTP response, but it only gets one
+ * if something is listening. The old sequence was: open PGlite (minutes when
+ * recovering a WAL), THEN listen. That made the check see ECONNREFUSED and
+ * fail after 60 s — twice on 5 Dec 2026, rollback included.
+ *
+ * Now the port opens in under a second. While the database is still coming
+ * up, the readiness gate above answers 503 on every request. The health
+ * check passes, the deploy succeeds, and the app starts serving once it is
+ * actually ready.
+ */
+const server = app.listen(config.port, () => {
+  console.log(`\n  Port ${config.port} open — waiting for database…`)
+  initServer()
+})
+
+async function initServer() {
+  const t0 = Date.now()
+  try {
+    await profileIfAsked().catch(() => false)
+    await initDatabase()
+    await loadOpenAlerts()
+    await loadSalesPlans()
+    // Plan backfills behind the boot, same as before — see 6 Dec 2026 comment.
+    ;(async () => {
+      await backfillPlanShapes()
+      await backfillPlanSources()
+    })().catch((err) => console.log(`  [plan] backfill failed: ${String(err?.message).slice(0, 80)}`))
+    await loadCoverage()
+    await purgeExpiredSessions()
+  } catch (err) {
+    dbFailed = true
+    dbError = err?.message ?? String(err)
+    console.error(`\n  FATAL: database initialisation failed after ${((Date.now() - t0) / 1000).toFixed(1)}s`)
+    console.error(`  ${err?.stack || err?.message || String(err)}`)
+    console.error('  The server will answer 503 to every request until restarted.\n')
+    return
+  }
+
+  dbReady = true
+  console.log(`  Database ready in ${((Date.now() - t0) / 1000).toFixed(1)}s`)
+
   const seeded = await seedFirstAdmin()
   if (seeded) {
     console.log('\n  Empty database - created administrators from ADMIN_EMAILS:')
@@ -453,8 +491,6 @@ const server = app.listen(config.port, async () => {
     console.log('')
   }
 
-  // The morning digest only makes sense against the live model, and running it
-  // in demo mode would fill the admin page with findings about fake numbers.
   if (!config.demoMode) {
     startDigestSchedule()
     console.log(`  Daily digest scheduled for ${String(process.env.DIGEST_HOUR ?? 7).padStart(2, '0')}:00 local`)
@@ -473,7 +509,6 @@ const server = app.listen(config.port, async () => {
       console.log('  MC variance alerts are off (Snowflake not configured, or COSTING_ALERTS_ENABLED=false)')
     }
 
-    // MC's recipes, captured as dated versions for Variance Analysis - 26 Nov 2026 (mc/recipeVersions.js).
     startRecipeCapture({ pg, dataDir: DATA_DIR, readDailyTotals })
       .then((on) => console.log(on ? '  MC recipe capture on: probe every 10 min, safety run 05:40 Kuwait' : '  MC recipe capture off (MC Oracle not configured)'))
       .catch((err) => console.warn(`  [mc-recipes] could not start: ${String(err.message).slice(0, 120)}`))
@@ -486,13 +521,6 @@ const server = app.listen(config.port, async () => {
       )
     }
 
-    /*
-     * The usage log, and one mirror of who may do what.
-     *
-     * The mirror runs at boot so a restart repairs anything missed while the
-     * app was down - an account created or suspended during an outage would
-     * otherwise sit stale in the warehouse until somebody edited it again.
-     */
     if (startUsageLog()) {
       console.log('  Usage log on — sign-ins, page views and access changes go to Snowflake')
       void syncAccess({ reason: 'startup' })
@@ -504,8 +532,6 @@ const server = app.listen(config.port, async () => {
     if (startPrewarm()) {
       console.log('  Cache prewarm on — the pages the copy does not cover are fetched between requests')
     }
-    // The Stock Article / Procurement requests people actually made, replayed
-    // as them before their answers expire - see replayWarm.js.
     if (
       !config.demoMode &&
       startReplayWarm({
@@ -519,7 +545,7 @@ const server = app.listen(config.port, async () => {
     }
     console.log('')
   }
-})
+}
 
 // A dead API behind a live Vite proxy shows up in the browser only as a vague
 // "Request failed (500)", so say plainly what happened and how to clear it.
