@@ -261,17 +261,17 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
 
   /* What the article needs and what it has. All reused, none recalculated. */
   {
-    key: 'Component_Forecast_Qty',
-    label: 'Forecast Qty',
+    key: 'WH_Constant_Forecast_Qty',
+    label: 'WH Forecast',
     hint:
-      'The product mix forecast for the selected dates — recipe × forecast sales. Taken straight from the Article Detail table above — nothing in this table changes it.',
+      'Warehouse forecast for the selected dates — outbound history scaled by the sales trend.',
     autoWidth: true,
     num: true,
     group: 'planneed',
     total: 'sum',
     renderTotal: fmtQty,
     render: (v) => (
-      <span title="The product mix forecast for the selected range, exactly as Article Detail shows it. Nothing in this table changes it.">
+      <span title="Warehouse forecast: outbound history scaled by the sales trend.">
         {fmtQty(v)}
       </span>
     ),
@@ -292,7 +292,7 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
     key: 'WH_Accuracy',
     label: 'ACC%',
     hint:
-      'How close the Forecast Qty came to what actually went out. 100% means they matched.',
+      'How close the WH Forecast came to what actually went out. 100% means they matched.',
     width: 88,
     num: true,
     group: 'planneed',
@@ -316,7 +316,7 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
     key: 'Per_Day_Qty',
     label: 'Per day qty',
     hint:
-      'The average daily requirement: Forecast Qty divided by the number of days selected. Every figure to the right is built on this.',
+      'The average daily requirement: WH Forecast divided by the number of days selected. Every figure to the right is built on this.',
     autoWidth: true,
     num: true,
     group: 'planneed',
@@ -324,7 +324,7 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
       v === null ? (
         dash('No forecast for this range, so there is no daily rate.')
       ) : (
-        <span title="Forecast Qty ÷ days in the selected range. Every figure to the right is built on this.">
+        <span title="WH Forecast ÷ days in the selected range. Every figure to the right is built on this.">
           {Number(v).toFixed(1)}
         </span>
       ),
@@ -645,13 +645,13 @@ const FORMULAS = {
   Supplier_Name: "Source: 'Replan Planning'[last Supplier Name]",
   Purchase_Unit: "Source: 'Replan Planning'[PURCH UNIT]",
   Base_Unit: "Source: 'Replan Planning'[BASE UNIT]. Every quantity below is in this unit",
-  Component_Forecast_Qty:
-    'Reused from Article Detail: product mix forecast (recipe × forecast sales) for the range. Unchanged by this table',
+  WH_Constant_Forecast_Qty:
+    'Warehouse forecast: outbound history scaled by the sales trend for the range',
   Consumed_Qty: 'Reused from Article Detail: what actually left the Central Warehouse in the range',
-  WH_Accuracy: '1 - ABS(Forecast Qty - Outbound) / MAX(Forecast Qty, Outbound)',
+  WH_Accuracy: '1 - ABS(WH Forecast - Outbound) / MAX(WH Forecast, Outbound)',
   Safety_Stock_Days:
     "Source: 'Replan Planning'[SS]. A number of DAYS, or the words NoNeed (no buffer wanted) / OnDemand (no standing cover)",
-  Per_Day_Qty: 'Forecast Qty / days in the selected range, counted inclusively',
+  Per_Day_Qty: 'WH Forecast / days in the selected range, counted inclusively',
   SS_Qty: 'SS days x Per day qty. NoNeed gives 0; OnDemand is blank',
   Plan_WH_SOH:
     "Warehouse closing stock on the latest day the feed recorded THIS article, warehouse locations only - the feed's own last day for most, and the day it emptied for an article that has run out, since the feed stops reporting an article at nil. The cell names the day where it is earlier. A CURRENT balance, not the range's closing balance. Never the shops' Store SOH",
@@ -818,7 +818,7 @@ const GROUPS = {
     label: 'Requirement',
     help: [
       {
-        term: 'Forecast Qty, Outbound, ACC%',
+        term: 'WH Forecast, Outbound, ACC%',
         text: 'Taken straight from the Article Detail table above. Nothing in this table changes them.',
       },
       {
@@ -831,7 +831,7 @@ const GROUPS = {
       {
         term: 'Per day qty',
         text: 'The average daily requirement. Every figure to its right is built on this.',
-        formula: 'Forecast Qty / days in the selected range (counted inclusively)',
+        formula: 'WH Forecast / days in the selected range (counted inclusively)',
         example: '17,537 over 15 Sep to 5 Nov is 52 days, so 337.25 a day.',
       },
       {
@@ -972,7 +972,8 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
           WH_SOH_Read_On: r.WH_SOH_Read_On ?? null,
           Open_PO_Qty: r.Open_PO_Qty ?? null,
           // Summed across the article's rows, brands included.
-          Component_Forecast_Qty: r.Component_Forecast_Qty ?? null,
+          WH_Constant_Forecast_Qty: r.WH_Constant_Forecast_Qty ?? null,
+          WH_Forecast_Unrounded: r.WH_Forecast_Unrounded ?? null,
           Consumed_Qty: r.Consumed_Qty ?? null,
         })
         continue
@@ -981,7 +982,8 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
         if ((a === null || a === undefined) && (b === null || b === undefined)) return null
         return (Number(a) || 0) + (Number(b) || 0)
       }
-      seen.Component_Forecast_Qty = add(seen.Component_Forecast_Qty, r.Component_Forecast_Qty)
+      seen.WH_Constant_Forecast_Qty = add(seen.WH_Constant_Forecast_Qty, r.WH_Constant_Forecast_Qty)
+      seen.WH_Forecast_Unrounded = add(seen.WH_Forecast_Unrounded, r.WH_Forecast_Unrounded)
       seen.Consumed_Qty = add(seen.Consumed_Qty, r.Consumed_Qty)
       // First non-null wins for everything per-article: only one row of the
       // article carries them, and which one is not knowable from here.
@@ -1016,8 +1018,9 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
        * forecast and outbound above were summed across the article's rows and a
        * ratio taken from one of them would not describe the row on screen.
        */
+      const whForecast = r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty
       const c = r.Consumed_Qty
-      const f = plan.New_WH_Forecast === null ? null : r.Component_Forecast_Qty
+      const f = plan.New_WH_Forecast === null ? null : whForecast
       const bigger = c === null || f === null ? null : Math.max(Number(c), Number(f))
       return {
         ...r,

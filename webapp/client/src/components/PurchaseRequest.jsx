@@ -47,12 +47,14 @@ function foldArticles(rows) {
       held.set(article, {
         'Item No.': article,
         ...Object.fromEntries(ONCE.map((k) => [k, r[k] ?? null])),
-        Component_Forecast_Qty: r.Component_Forecast_Qty ?? null,
+        WH_Constant_Forecast_Qty: r.WH_Constant_Forecast_Qty ?? null,
+        WH_Forecast_Unrounded: r.WH_Forecast_Unrounded ?? null,
         Consumed_Qty: r.Consumed_Qty ?? null,
       })
       continue
     }
-    seen.Component_Forecast_Qty = add(seen.Component_Forecast_Qty, r.Component_Forecast_Qty)
+    seen.WH_Constant_Forecast_Qty = add(seen.WH_Constant_Forecast_Qty, r.WH_Constant_Forecast_Qty)
+    seen.WH_Forecast_Unrounded = add(seen.WH_Forecast_Unrounded, r.WH_Forecast_Unrounded)
     seen.Consumed_Qty = add(seen.Consumed_Qty, r.Consumed_Qty)
     for (const k of ONCE) if (seen[k] == null && r[k] != null) seen[k] = r[k]
   }
