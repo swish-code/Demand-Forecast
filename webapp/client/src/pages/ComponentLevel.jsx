@@ -3942,7 +3942,7 @@ export function ComponentLevel({
            * as Product mix is. `direct` still rides on the row.
            */
           const direct = key ? usedDirect.get(key) : undefined
-          const score = f === undefined || total === undefined || !(total > 0) ? null : 1 - Math.abs(f - total) / total
+          const score = !(mt > 0) ? null : f === undefined || total === undefined || !(total > 0) ? null : 1 - Math.abs(f - total) / total
           /*
            * The negative-consumption filter (2 Dec 2026). Include: the figures
            * as they are. Exclude: the caught brand-months' forecast and
@@ -3954,16 +3954,26 @@ export function ComponentLevel({
           const mBasis = m === undefined ? undefined : excl ? m - (mixEx.get(key) ?? 0) : m
           const cBasis = total === undefined ? undefined : excl ? total - (consEx.get(key) ?? 0) : total
           const gone = Boolean(excl) && Math.abs(mBasis ?? 0) < 1e-6 && Math.abs(cBasis ?? 0) < 1e-6
-          // Closeness - the band chart and Adjusted acc% - and the ratio the
-          // Forecast / Cons acc% column shows (2 Dec 2026, on request).
-          const mixScore = gone || mBasis === undefined || cBasis === undefined || !(cBasis > 0) ? null : 1 - Math.abs(mBasis - cBasis) / cBasis
-          const mixRatioV = gone || mBasis === undefined || cBasis === undefined || !(cBasis > 0) ? null : mBasis / cBasis
-          // Scored only where MC HAS a theoretical (> 0): a 0 is an article no
-          // recipe covers (stickers, gloves, sachets) - the same rule as the
-          // forecast columns, which leave an article with no forecast unscored.
-          const mcScore = !(mt > 0) || total === undefined || !(total > 0) ? null : 1 - Math.abs(mt - total) / total
-          // The MC Acc% column shows the ratio (2 Dec 2026); Adjusted acc% keeps closeness.
-          const mcRatioV = !(mt > 0) || total === undefined || !(total > 0) ? null : mt / total
+          // Where MC has no theoretical or the article has no recipe forecast,
+          // fall back to WH forecast (warehouse outbound history) vs direct MC
+          // consumption — both are physical measures (8 Dec 2026).
+          const noMcTheo = !(mt > 0)
+          const noMixFc = mBasis === undefined || mBasis === null
+          const needsWhFallback = noMcTheo || noMixFc
+          const whF = needsWhFallback ? Number(whForecastOf(r)) || undefined : undefined
+          const mixFallback = needsWhFallback && whF !== undefined && total !== undefined && total > 0
+          const mixScore = gone
+            ? null
+            : mixFallback
+              ? 1 - Math.abs(whF - total) / total
+              : needsWhFallback || cBasis === undefined || !(cBasis > 0) ? null : 1 - Math.abs(mBasis - cBasis) / cBasis
+          const mixRatioV = gone
+            ? null
+            : mixFallback
+              ? whF / total
+              : needsWhFallback || cBasis === undefined || !(cBasis > 0) ? null : mBasis / cBasis
+          const mcScore = noMcTheo || total === undefined || !(total > 0) ? null : 1 - Math.abs(mt - total) / total
+          const mcRatioV = noMcTheo || total === undefined || !(total > 0) ? null : mt / total
           return {
             ...r,
             Shop_Consumption: total ?? null,
@@ -3978,10 +3988,10 @@ export function ComponentLevel({
             // Closeness with its direction again (3 Dec 2026; the ratio from 2 Dec).
             SA_Mix_Cons_Acc: mixScore,
             SA_Mix_Close: mixScore,
-            SA_Mix_Dir: mixScore === null ? null : direction(mBasis, cBasis),
+            SA_Mix_Dir: mixScore === null ? null : mixFallback ? direction(whF, total) : direction(mBasis, cBasis),
             // What the Product mix Cons. Acc% footer scores, after the filter.
-            Mix_F_Basis: gone ? null : mBasis ?? null,
-            Mix_C_Basis: gone ? null : cBasis ?? null,
+            Mix_F_Basis: gone ? null : mixFallback ? whF : needsWhFallback ? null : mBasis ?? null,
+            Mix_C_Basis: gone ? null : mixFallback ? total : needsWhFallback ? null : cBasis ?? null,
             Neg_Excluded: excl ? (gone ? 'full' : 'partial') : null,
             Neg_Info: neg,
             MC_Theoretical: mt ?? null,

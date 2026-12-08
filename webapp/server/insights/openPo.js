@@ -90,6 +90,7 @@ import { config } from '../config.js'
 import { executeQuery } from '../powerbi/client.js'
 import { destinationBuckets, SUPPLY_SOURCE } from '../powerbi/warehouse.js'
 import { cached } from '../cache.js'
+import { openPoFromMc } from '../mc/warehouse.js'
 
 const isConfigured = () => Boolean(config.inventory.workspaceId && config.inventory.datasetId)
 const literal = (v) => v.map((x) => `"${String(x).replace(/"/g, '""')}"`).join(',')
@@ -101,6 +102,12 @@ const literal = (v) => v.map((x) => `"${String(x).replace(/"/g, '""')}"`).join('
  * columns off rather than showing a page of blanks that look like missing data.
  */
 export async function openPoByArticle(dateTo = null) {
+  const mc = await openPoFromMc().catch((err) => {
+    console.warn(`  [open-po] MC Oracle failed, falling back to Power BI: ${String(err.message).slice(0, 80)}`)
+    return null
+  })
+  if (mc) return mc
+
   if (!isConfigured()) return null
 
   // A day, or nothing. Anything unparseable is dropped rather than sent into

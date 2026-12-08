@@ -29,15 +29,17 @@ test('direct stays as booked, derived comes only from the PA, totals are direct 
   const ch = map.get('101300006|BBT')
   assert.equal(ch.directConsumption, 5)
   assert.ok(Math.abs(ch.derivedConsumption - 67.3) < 1e-9)
-  assert.ok(Math.abs(ch.consumption - 72.3) < 1e-9)
+  // Consumption stays direct only: what MC actually counted at the store.
+  assert.equal(ch.consumption, 5)
   // Potential stays direct only: MC does not calculate a theoretical for ingredients.
   assert.equal(ch.potential, 4)
   assert.equal(ch.directPotential, 4)
   assert.ok(Math.abs(ch.derivedPotential - 900 * 0.0673) < 1e-9)
   // A component the store never books gets a row of its own, all derived.
+  // A component the store never books gets a row of its own — direct consumption = 0.
   const pepper = map.get('103700132|BBT')
   assert.equal(pepper.directConsumption, 0)
-  assert.ok(Math.abs(pepper.consumption - 0.04) < 1e-12)
+  assert.equal(pepper.consumption, 0)
   assert.equal(pepper.potential, 0)
 })
 
@@ -46,8 +48,8 @@ test('derived figures are never exploded again (no double counting)', () => {
   const nested = new Map([...perUnit, ['103700018', new Map([['103700132', 0.05]])]])
   const map = new Map([['106401048', { consumption: 1000, potential: 0 }]])
   explodeMap(map, nested)
-  // Pepper comes from the strips' own every-level breakdown only: 1000 x 0.00004.
-  assert.ok(Math.abs(map.get('103700132').consumption - 0.04) < 1e-12)
+  // Pepper has no direct consumption (not booked at the store), so consumption = 0.
+  assert.equal(map.get('103700132').consumption, 0)
 })
 
 test('an uncounted window keeps consumption null, never zero', () => {

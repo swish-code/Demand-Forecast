@@ -1,0 +1,539 @@
+/**
+ * Warehouse and inventory data, read directly from MC (Oracle).
+ *
+ * Replaces the Power BI reads from Warehouse Analytics and Inventory Control
+ * with direct Oracle queries against the same tables those models are built
+ * from. Added 8 Dec 2026.
+ *
+ * Every function returns data in the same shape its Power BI predecessor did,
+ * so the callers (openPo.js, sohTrend.js, storeStock.js, cube/outbound.js)
+ * need only swap the import, not rewrite their logic.
+ *
+ * COST CENTRE SCOPING
+ *
+ * Warehouse locations share the KST_INDEX prefix 'AAAPAB%' (SPS's
+ * SPS_CC_PREFIX). Production sites use AAAB%, AAATAA%, AAATAB%, AAATAC%.
+ * Store locations are everything else that is active and not a statistics
+ * node (KST_TYPLAGER != 0).
+ */
+import { mcSelect, mcOracleConfigured, chunks, intList } from './oracle.js'
+import { cached, ttlForWindow } from '../cache.js'
+
+const WH_PREFIX = 'AAAPAB%'
+const PROD_PREFIXES = ['AAAB', 'AAATAA', 'AAATAB', 'AAATAC']
+
+// ─── Brand mapping (MC tree approach) ───────────────────────────────────────
+
+const BRAND_NODES = {
+  'bbt brand': 'BBT',
+  'just c brand': 'BUR',
+  'chili pepper brand': 'CHP',
+  'chilli pepper brand': 'CHP',
+  'forever more': 'FM',
+  'mishmash brand': 'MM',
+  'pattie -pattie brand': 'PAT',
+  'pattie-pattie brand': 'PAT',
+  'pattie pattie brand': 'PAT',
+  'slice brand': 'SLC',
+  'shakir brand': 'SS',
+  'tabel brand': 'TBL',
+  'yelo pizza outlet': 'YP',
+  'yelo pizza company': 'YP',
+  'love bird brand': 'LVB',
+}
+
+const low = (s) => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+
+function groupOf(tree, id) {
+  const me = tree.get(Number(id))
+  if (!me) return null
+  if (Number(me.prod) === 1) return 'CKU/CPU'
+  if (/\bco-?op\b/i.test(me.name)) return String(me.name).trim().toUpperCase().replace(/\s+/g, ' ')
+  if (/shopify/i.test(me.name)) return 'Merchandise'
+  for (let k = me, hops = 0; k && hops < 8; k = tree.get(Number(k.parent)), hops++) {
+    const n = low(k.name)
+    if (/\(statistics\)/.test(n)) {
+      const key = n.replace(/\s*\(statistics\)\s*/, '').trim()
+      return BRAND_NODES[key] || String(k.name).replace(/\s*\(Statistics\)\s*/i, '').trim()
+    }
+  }
+  return null
+}
+
+// ─── Location helpers ───────────────────────────────────────────────────────
+
+let locationCache = null
+let brandMapCache = null
+
+async function costCentreTree() {
+  if (locationCache) return locationCache
+  const rows = await mcSelect(`
+    SELECT KST_ID, KST_NAME, KST_PARENT, KST_TYPPROD, KST_INDEX, KST_TYPLAGER, AKTIV
+      FROM KOSTST`)
+  const tree = new Map()
+  for (const r of rows) {
+    tree.set(Number(r.KST_ID), {
+      name: String(r.KST_NAME ?? '').trim(),
+      parent: r.KST_PARENT,
+      prod: r.KST_TYPPROD,
+      index: String(r.KST_INDEX ?? '').trim(),
+      lager: r.KST_TYPLAGER,
+      active: String(r.AKTIV ?? '').trim() === '',
+    })
+  }
+  locationCache = tree
+  return tree
+}
+
+/**
+ * Map of KST_NAME → brand code for every active cost centre.
+ *
+ * Uses the MC hierarchy (walk up to the "(Statistics)" node) to auto-discover
+ * new stores. The same approach Swish Analytics uses in mctransfers-core.js.
+ */
+export async function brandMap() {
+  if (brandMapCache) return brandMapCache
+
+  const tree = await costCentreTree()
+  const out = new Map()
+  for (const [id, cc] of tree) {
+    if (!cc.active) continue
+    const group = groupOf(tree, id)
+    if (group) out.set(cc.name, group)
+  }
+  brandMapCache = out
+  return out
+}
+
+async function warehouseLocationIds() {
+  const tree = await costCentreTree()
+  const ids = []
+  for (const [id, cc] of tree) {
+    if (cc.active && cc.index.startsWith('AAAPAB') && cc.lager !== 0) ids.push(id)
+  }
+  return ids
+}
+
+async function storeLocationIds() {
+  const tree = await costCentreTree()
+  const ids = []
+  for (const [id, cc] of tree) {
+    if (!cc.active || cc.lager === 0) continue
+    const idx = cc.index
+    if (idx.startsWith('AAAPAB')) continue
+    if (PROD_PREFIXES.some((p) => idx.startsWith(p))) continue
+    ids.push(id)
+  }
+  return ids
+}
+
+export function clearLocationCache() {
+  locationCache = null
+  brandMapCache = null
+}
+
+// ─── 1. Open PO ─────────────────────────────────────────────────────────────
+
+/**
+ * Article number → { qty, value } outstanding with suppliers.
+ *
+ * Replaces openPo.js's Power BI read of [CC Open PO Qty] and
+ * [CC Open PO Pending Value]. MC's own SB_GELIEF already nets receipts,
+ * so bp_menge - sb_gelief is the open quantity.
+ */
+export async function openPoFromMc() {
+  if (!mcOracleConfigured()) return null
+
+  return cached('mc:open-po:warehouse', async () => {
+    const rows = await mcSelect(`
+      SELECT a.ART_NUMMER AS ARTICLE_NO,
+             SUM((s.BP_MENGE - s.SB_GELIEF) * v.VPK_GRMENGE) AS OPEN_QTY,
+             SUM((s.BP_MENGE - s.SB_GELIEF) * s.BP_EKP) AS OPEN_VALUE
+        FROM SAMMELPOS s
+        JOIN ARTIKEL a   ON a.ART_ID = s.ART_ID
+        JOIN VPCKEINH v  ON v.VPK_ID = s.VPK_ID
+        JOIN KOSTST k    ON k.KST_ID = s.KST_ID
+       WHERE s.BP_STATUS = 21
+         AND k.KST_INDEX LIKE '${WH_PREFIX}'
+       GROUP BY a.ART_NUMMER
+      HAVING SUM((s.BP_MENGE - s.SB_GELIEF) * v.VPK_GRMENGE) > 0
+          OR SUM((s.BP_MENGE - s.SB_GELIEF) * s.BP_EKP) > 0`)
+
+    const out = new Map()
+    for (const r of rows) {
+      const article = String(r.ARTICLE_NO ?? '').trim()
+      if (!article) continue
+      out.set(article, {
+        qty: Math.max(0, Number(r.OPEN_QTY) || 0),
+        value: Math.max(0, Number(r.OPEN_VALUE) || 0),
+      })
+    }
+    return out.size ? out : null
+  }, { seconds: 600 })
+}
+
+// ─── 2. Warehouse SOH (closing stock) ───────────────────────────────────────
+
+/**
+ * Warehouse closing stock per article on a given date.
+ *
+ * Returns Map of article number → units (base units, summed across warehouse
+ * locations). Also returns the as-of date (the actual date in the data).
+ *
+ * Replaces sohTrend.js's Power BI read of cc_daily_inventory[Closing Stock Qty]
+ * for warehouse locations.
+ */
+export async function warehouseSohFromMc(asOfDate = null) {
+  if (!mcOracleConfigured()) return null
+
+  const dateStr = asOfDate || todayKuwait()
+  return cached(`mc:wh-soh:${dateStr}`, async () => {
+    const rows = await mcSelect(
+      `SELECT a.ART_NUMMER AS ARTICLE_NO,
+              SUM(d.DAY_SOHEND) AS SOH
+         FROM DAILYTOTALS d
+         JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
+         JOIN KOSTST k ON k.KST_ID = d.KST_ID
+        WHERE k.KST_INDEX LIKE :prefix
+          AND d.DAY_DATE = TO_DATE(:as_of, 'YYYY-MM-DD')
+          AND a.ART_NOTINV = 0
+        GROUP BY a.ART_NUMMER`,
+      { prefix: 'AAAPAB%', as_of: dateStr }
+    )
+
+    const out = new Map()
+    for (const r of rows) {
+      const article = String(r.ARTICLE_NO ?? '').trim()
+      if (!article) continue
+      out.set(article, Number(r.SOH) || 0)
+    }
+    return { soh: out, asOf: dateStr }
+  }, { seconds: ttlForWindow(dateStr) })
+}
+
+/**
+ * Warehouse SOH at multiple dates (for the SOH trend chart).
+ *
+ * Returns Map of date → Map of article → SOH.
+ */
+export async function warehouseSohAtDates(dates) {
+  if (!mcOracleConfigured() || !dates.length) return new Map()
+
+  const key = `mc:wh-soh-multi:${dates.sort().join(',')}`
+  return cached(key, async () => {
+    const dateList = dates.map((d) => `TO_DATE('${d}', 'YYYY-MM-DD')`).join(',')
+    const rows = await mcSelect(`
+      SELECT a.ART_NUMMER AS ARTICLE_NO,
+             TO_CHAR(d.DAY_DATE, 'YYYY-MM-DD') AS DAY_,
+             SUM(d.DAY_SOHEND) AS SOH
+        FROM DAILYTOTALS d
+        JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
+        JOIN KOSTST k ON k.KST_ID = d.KST_ID
+       WHERE k.KST_INDEX LIKE '${WH_PREFIX}'
+         AND d.DAY_DATE IN (${dateList})
+         AND a.ART_NOTINV = 0
+       GROUP BY a.ART_NUMMER, d.DAY_DATE`)
+
+    const out = new Map()
+    for (const r of rows) {
+      const article = String(r.ARTICLE_NO ?? '').trim()
+      const date = String(r.DAY_ ?? '').trim()
+      if (!article || !date) continue
+      if (!out.has(date)) out.set(date, new Map())
+      out.get(date).set(article, Number(r.SOH) || 0)
+    }
+    return out
+  }, { seconds: 300 })
+}
+
+// ─── 3. Store SOH and store inbound ─────────────────────────────────────────
+
+/**
+ * Store closing stock per article on a given date, summed across all store
+ * locations that belong to the given brand buckets.
+ *
+ * Returns { soh: Map<article, qty>, known: Set<article> }.
+ *
+ * IMPORTANT: Queries one location at a time to use the (KST_ID, ART_ID,
+ * DAY_DATE) index. A broad date scan reads the entire 138M-row table.
+ */
+export async function storeSohFromMc(date, brandLocationIds) {
+  if (!mcOracleConfigured()) return null
+
+  const ids = brandLocationIds ?? await storeLocationIds()
+  if (!ids.length) return { soh: new Map(), known: new Set() }
+
+  const key = `mc:store-soh:${date}:${ids.length}`
+  return cached(key, async () => {
+    const soh = new Map()
+    const known = new Set()
+
+    for (const batch of chunks(ids, 50)) {
+      const idList = batch.join(',')
+      const rows = await mcSelect(
+        `SELECT a.ART_NUMMER AS ARTICLE_NO, SUM(d.DAY_SOHEND) AS SOH
+           FROM DAILYTOTALS d
+           JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
+          WHERE d.KST_ID IN (${idList})
+            AND d.DAY_DATE = TO_DATE(:as_of, 'YYYY-MM-DD')
+          GROUP BY a.ART_NUMMER`,
+        { as_of: date }
+      )
+      for (const r of rows) {
+        const article = String(r.ARTICLE_NO ?? '').trim()
+        if (!article) continue
+        known.add(article)
+        soh.set(article, (soh.get(article) ?? 0) + (Number(r.SOH) || 0))
+      }
+    }
+
+    return { soh, known }
+  }, { seconds: ttlForWindow(date) })
+}
+
+/**
+ * Store inbound (purchase + transfer in) over a date range.
+ *
+ * Returns Map of article → combined inbound qty.
+ */
+export async function storeInboundFromMc(fromDate, toDate, brandLocationIds) {
+  if (!mcOracleConfigured()) return null
+
+  const ids = brandLocationIds ?? await storeLocationIds()
+  if (!ids.length) return new Map()
+
+  const key = `mc:store-inbound:${fromDate}:${toDate}:${ids.length}`
+  return cached(key, async () => {
+    const out = new Map()
+
+    for (const batch of chunks(ids, 50)) {
+      const idList = batch.join(',')
+      const rows = await mcSelect(
+        `SELECT a.ART_NUMMER AS ARTICLE_NO,
+                SUM(d.DAY_QTYPURCH + d.DAY_QTYTRSFIN) AS COMBINED
+           FROM DAILYTOTALS d
+           JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
+          WHERE d.KST_ID IN (${idList})
+            AND d.DAY_DATE >= TO_DATE(:from_day, 'YYYY-MM-DD')
+            AND d.DAY_DATE <= TO_DATE(:to_day, 'YYYY-MM-DD')
+          GROUP BY a.ART_NUMMER`,
+        { from_day: fromDate, to_day: toDate }
+      )
+      for (const r of rows) {
+        const article = String(r.ARTICLE_NO ?? '').trim()
+        if (!article) continue
+        out.set(article, (out.get(article) ?? 0) + (Number(r.COMBINED) || 0))
+      }
+    }
+
+    return out
+  }, { seconds: ttlForWindow(toDate) })
+}
+
+// ─── 4. Warehouse outbound ──────────────────────────────────────────────────
+
+/**
+ * What the Central Warehouse shipped to the shops, per article × destination
+ * × day.
+ *
+ * Replaces the Power BI read of fact_outbound_line via outboundFromWarehouse.
+ * Combines open transfers (LAGERBEW/LAGBEWPOS) and booked transfers (HIS_*).
+ * Filtered to warehouse senders, fulfilled statuses, and no self-transfers.
+ *
+ * Returns rows shaped like `outboundFromWarehouse` output:
+ *   { bucket, destination, article, date, qty }
+ * where `bucket` is the brand code from the MC tree, or OTHER_BUCKET.
+ */
+export async function outboundFromMc(fromDate, toDate, { sitePrefix, brands, otherBucket = 'OTHER' } = {}) {
+  if (!mcOracleConfigured()) return null
+
+  const prefix = sitePrefix || 'AAAPAB%'
+  const key = `mc:outbound:${prefix}:${fromDate}:${toDate}`
+  return cached(key, async () => {
+    const [rows, bmap] = await Promise.all([
+      mcSelect(
+        `SELECT q.ART_NO, TO_CHAR(q.D, 'YYYY-MM-DD') AS D,
+                q.FROM_CC, q.TO_CC, SUM(q.QTY_BU) AS QTY_BU, MIN(q.PRIO) AS PRIO
+           FROM (
+             SELECT a.ART_NUMMER AS ART_NO, TRUNC(l.LBW_DATUM) AS D,
+                    k.KST_NAME AS FROM_CC, k1.KST_NAME AS TO_CC,
+                    z.LBP_MENGEGE AS QTY_BU,
+                    CASE l.LBW_STATUS WHEN 40 THEN 1 WHEN 36 THEN 3 WHEN 24 THEN 4 WHEN 20 THEN 5 WHEN 23 THEN 5 ELSE 99 END AS PRIO
+               FROM LAGBEWPOS z
+               JOIN LAGERBEW l    ON z.LBW_ID = l.LBW_ID
+               JOIN ARTIKEL a     ON a.ART_ID = z.ART_NR
+               JOIN KOSTST k      ON k.KST_ID = l.KST_ID
+               JOIN KOSTST k1     ON k1.KST_ID = l.KST_ID1
+              WHERE z.LA_TYP = 0
+                AND l.LBW_STATUS NOT IN (10, 51, 12)
+                AND l.LBW_DATUM >= TO_DATE(:from_day, 'YYYY-MM-DD')
+                AND l.LBW_DATUM < TO_DATE(:to_day, 'YYYY-MM-DD') + 1
+                AND k.KST_INDEX LIKE :prefix
+                AND l.KST_ID <> l.KST_ID1
+             UNION ALL
+             SELECT a.ART_NUMMER AS ART_NO, TRUNC(l.LBW_DATUM) AS D,
+                    k.KST_NAME AS FROM_CC, k1.KST_NAME AS TO_CC,
+                    z.LBP_MENGEGE AS QTY_BU,
+                    CASE l.LBW_STATUS WHEN 51 THEN 2 ELSE 99 END AS PRIO
+               FROM HIS_LAGBEWPOS z
+               JOIN HIS_LAGERBEW l ON z.LBW_ID = l.LBW_ID
+               JOIN ARTIKEL a      ON a.ART_ID = z.ART_NR
+               JOIN KOSTST k       ON k.KST_ID = l.KST_ID
+               JOIN KOSTST k1      ON k1.KST_ID = l.KST_ID1
+              WHERE z.LA_TYP = 0
+                AND l.LBW_STATUS = 51
+                AND l.LBW_DATUM >= TO_DATE(:from_day, 'YYYY-MM-DD')
+                AND l.LBW_DATUM < TO_DATE(:to_day, 'YYYY-MM-DD') + 1
+                AND k.KST_INDEX LIKE :prefix
+                AND l.KST_ID <> l.KST_ID1
+           ) q
+          WHERE q.PRIO IN (1, 2, 3)
+          GROUP BY q.ART_NO, q.D, q.FROM_CC, q.TO_CC`,
+        { from_day: fromDate, to_day: toDate, prefix }
+      ),
+      brandMap(),
+    ])
+
+    const brandSet = brands ? new Set(brands) : null
+    const out = []
+    for (const r of rows) {
+      const destination = String(r.TO_CC ?? '').trim()
+      const article = String(r.ART_NO ?? '').trim()
+      const qty = Number(r.QTY_BU) || 0
+      if (!destination || !article || !Number.isFinite(qty)) continue
+
+      const mapped = bmap.get(destination) ?? destination
+      if (mapped === 'Central Warehouse') continue
+
+      const bucket = brandSet?.has(mapped) ? mapped : otherBucket
+      out.push({ bucket, destination: mapped, article, date: String(r.D ?? '').trim(), qty })
+    }
+    return out
+  }, { seconds: ttlForWindow(toDate) })
+}
+
+// ─── 5. Production / site outbound ──────────────────────────────────────────
+
+/**
+ * What the production sites issued, per article × brand × month.
+ *
+ * Replaces siteOutbound.js's Power BI read of fact_outbound_line filtered to
+ * production cost centres. Uses the same LAGERBEW/HIS_LAGERBEW union as
+ * warehouse outbound but with production site prefixes.
+ *
+ * Returns rows shaped like `siteOutboundByMonth` output:
+ *   { brand, month, article, qty }
+ */
+export async function siteOutboundFromMc(months) {
+  if (!mcOracleConfigured() || !months?.length) return null
+
+  const key = `mc:site-outbound:${months.sort().join(',')}`
+  return cached(key, async () => {
+    const bmap = await brandMap()
+    const out = []
+
+    for (const month of months) {
+      const [y, m] = String(month).split('-').map(Number)
+      if (!y || !m) continue
+      const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate()
+      const fromDate = `${month}-01`
+      const toDate = `${month}-${String(lastDay).padStart(2, '0')}`
+
+      const rows = await mcSelect(
+        `SELECT q.ART_NO, q.TO_CC, SUM(q.QTY_BU) AS QTY_BU
+           FROM (
+             SELECT a.ART_NUMMER AS ART_NO, k1.KST_NAME AS TO_CC,
+                    z.LBP_MENGEGE AS QTY_BU,
+                    CASE l.LBW_STATUS WHEN 40 THEN 1 WHEN 36 THEN 3 ELSE 99 END AS PRIO
+               FROM LAGBEWPOS z
+               JOIN LAGERBEW l  ON z.LBW_ID = l.LBW_ID
+               JOIN ARTIKEL a   ON a.ART_ID = z.ART_NR
+               JOIN KOSTST k    ON k.KST_ID = l.KST_ID
+               JOIN KOSTST k1   ON k1.KST_ID = l.KST_ID1
+              WHERE z.LA_TYP = 0
+                AND l.LBW_STATUS NOT IN (10, 51, 12)
+                AND l.LBW_DATUM >= TO_DATE(:from_day, 'YYYY-MM-DD')
+                AND l.LBW_DATUM < TO_DATE(:to_day, 'YYYY-MM-DD') + 1
+                AND (k.KST_INDEX LIKE 'AAAB%' OR k.KST_INDEX LIKE 'AAATAA%'
+                  OR k.KST_INDEX LIKE 'AAATAB%' OR k.KST_INDEX LIKE 'AAATAC%')
+                AND l.KST_ID <> l.KST_ID1
+             UNION ALL
+             SELECT a.ART_NUMMER AS ART_NO, k1.KST_NAME AS TO_CC,
+                    z.LBP_MENGEGE AS QTY_BU,
+                    CASE l.LBW_STATUS WHEN 51 THEN 2 ELSE 99 END AS PRIO
+               FROM HIS_LAGBEWPOS z
+               JOIN HIS_LAGERBEW l ON z.LBW_ID = l.LBW_ID
+               JOIN ARTIKEL a      ON a.ART_ID = z.ART_NR
+               JOIN KOSTST k       ON k.KST_ID = l.KST_ID
+               JOIN KOSTST k1      ON k1.KST_ID = l.KST_ID1
+              WHERE z.LA_TYP = 0
+                AND l.LBW_STATUS = 51
+                AND l.LBW_DATUM >= TO_DATE(:from_day, 'YYYY-MM-DD')
+                AND l.LBW_DATUM < TO_DATE(:to_day, 'YYYY-MM-DD') + 1
+                AND (k.KST_INDEX LIKE 'AAAB%' OR k.KST_INDEX LIKE 'AAATAA%'
+                  OR k.KST_INDEX LIKE 'AAATAB%' OR k.KST_INDEX LIKE 'AAATAC%')
+                AND l.KST_ID <> l.KST_ID1
+           ) q
+          WHERE q.PRIO IN (1, 2, 3)
+          GROUP BY q.ART_NO, q.TO_CC`,
+        { from_day: fromDate, to_day: toDate }
+      )
+
+      for (const r of rows) {
+        const article = String(r.ART_NO ?? '').trim()
+        const destination = String(r.TO_CC ?? '').trim()
+        if (!article || !destination) continue
+        const brand = bmap.get(destination) ?? destination
+        out.push({ brand, month, article, qty: Number(r.QTY_BU) || 0 })
+      }
+    }
+
+    return out
+  }, { seconds: 300 })
+}
+
+// ─── 6. Warehouse SOH per location (for Replenishment Planning) ─────────────
+
+/**
+ * Per-article warehouse SOH with the as-of date and per-article reading date.
+ *
+ * Returns rows with { articleNo, soh, asOf, readOn } where readOn differs
+ * from asOf only for articles that have run out (the feed stopped reporting
+ * them, so their last reading is earlier).
+ */
+export async function warehouseSohDetailed(asOfDate = null) {
+  if (!mcOracleConfigured()) return null
+
+  const dateStr = asOfDate || todayKuwait()
+  return cached(`mc:wh-soh-detail:${dateStr}`, async () => {
+    const rows = await mcSelect(
+      `SELECT a.ART_NUMMER AS ARTICLE_NO,
+              d.DAY_SOHEND AS SOH,
+              TO_CHAR(d.DAY_DATE, 'YYYY-MM-DD') AS READ_ON,
+              k.KST_NAME AS COST_CENTER
+         FROM DAILYTOTALS d
+         JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
+         JOIN KOSTST k ON k.KST_ID = d.KST_ID
+        WHERE k.KST_INDEX LIKE :prefix
+          AND d.DAY_DATE = TO_DATE(:as_of, 'YYYY-MM-DD')
+          AND a.ART_NOTINV = 0`,
+      { prefix: 'AAAPAB%', as_of: dateStr }
+    )
+
+    const out = new Map()
+    for (const r of rows) {
+      const article = String(r.ARTICLE_NO ?? '').trim()
+      if (!article) continue
+      const held = out.get(article) ?? { soh: 0, readOn: dateStr }
+      held.soh += Number(r.SOH) || 0
+      out.set(article, held)
+    }
+    return { byArticle: out, asOf: dateStr }
+  }, { seconds: ttlForWindow(dateStr) })
+}
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+function todayKuwait() {
+  return new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10)
+}

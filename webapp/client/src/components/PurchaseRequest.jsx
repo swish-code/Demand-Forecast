@@ -63,12 +63,13 @@ export default function PurchaseRequest({ filters, ready = true }) {
   const [warehouse, setWarehouse] = useState('')
   const [deliveryDate, setDeliveryDate] = useState(tomorrowIso)
 
-  // The section's own request: the page's default window, every brand, no slicer.
+  // The section's own request: the page's CURRENT window (so the Req Dates
+  // match the visible Replenishment Planning table), every brand, no slicer.
   const window = useMemo(() => {
-    const from = filters?.defaultFrom ?? todayIsoLocal()
-    const to = filters?.defaultTo ?? addDaysIso(from, 29)
+    const from = filters?.dateFrom ?? filters?.defaultFrom ?? todayIsoLocal()
+    const to = filters?.dateTo ?? filters?.defaultTo ?? addDaysIso(from, 29)
     return { dateFrom: from, dateTo: to }
-  }, [filters?.defaultFrom, filters?.defaultTo])
+  }, [filters?.dateFrom, filters?.dateTo, filters?.defaultFrom, filters?.defaultTo])
   const request = useMemo(() => ({ ...window, grain: [] }), [window])
   const { data, error, loading, reload } = useData(api.componentLevel, request, { enabled: ready })
 
@@ -89,7 +90,7 @@ export default function PurchaseRequest({ filters, ready = true }) {
     const out = []
     for (const r of planned) {
       if (r.Warehouse_ID !== chosen) continue
-      if (r.Req_Date !== target) continue
+      if (r.Req_Date === null || Math.floor(r.Req_Date / 86_400_000) * 86_400_000 !== target) continue
       const qty = Number(r.Req_Qty) || 0
       if (!(qty > 0)) continue
       out.push({ article: r['Item No.'], name: r.Item ?? '', qty, unit: r.Base_Unit || r.BU || '' })

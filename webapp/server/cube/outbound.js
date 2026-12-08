@@ -8,6 +8,7 @@ import {
   OTHER_BUCKET,
 } from '../powerbi/warehouse.js'
 import { siteOutboundByMonth } from '../powerbi/siteOutbound.js'
+import { outboundFromMc, siteOutboundFromMc } from '../mc/warehouse.js'
 import { forgetShipped, forgetElsewhere, forgetMaster, forgetShipHistory } from './query.js'
 import { forgetConstants } from '../insights/whConstant.js'
 
@@ -80,7 +81,13 @@ export async function refreshOutboundAllBrands({ from, to }) {
   for (let start = from; start <= to; start = addDays(start, 31)) {
     const end = addDays(start, 30) > to ? to : addDays(start, 30)
 
-    const lines = await outboundFromWarehouse({ dateFrom: start, dateTo: end, byDate: true })
+    const brandCodes = config.brands.map((b) => b.code)
+    const lines =
+      await outboundFromMc(start, end, { brands: brandCodes, otherBucket: OTHER_BUCKET }).catch((err) => {
+        console.warn(`  [outbound] MC Oracle failed, falling back to Power BI: ${String(err.message).slice(0, 80)}`)
+        return null
+      }) ??
+      await outboundFromWarehouse({ dateFrom: start, dateTo: end, byDate: true })
     if (!lines) return { rows: 0, skipped: 'no warehouse configured' }
 
     // Collapsed to (bucket, date, article) before writing, so the same article
@@ -271,7 +278,10 @@ function wholeMonthsBefore(at, count) {
  */
 export async function refreshSiteOutbound({ now = new Date() } = {}) {
   const months = wholeMonthsBefore(now, SITE_MONTHS)
-  const rows = await siteOutboundByMonth(months).catch((err) => {
+  const rows = await siteOutboundFromMc(months).catch((err) => {
+    console.warn(`  [site-outbound] MC Oracle failed, falling back to Power BI: ${String(err.message).slice(0, 80)}`)
+    return null
+  }) ?? await siteOutboundByMonth(months).catch((err) => {
     console.warn(`  [site-outbound] ${String(err.message).slice(0, 90)}`)
     return null
   })

@@ -68,6 +68,8 @@ import { config } from '../config.js'
 import { executeQuery } from '../powerbi/client.js'
 import { destinationBuckets, SUPPLY_SOURCE } from '../powerbi/warehouse.js'
 import { cached, ttlForWindow } from '../cache.js'
+import { warehouseSohDetailed, storeSohFromMc, storeInboundFromMc, brandMap as mcBrandMap } from '../mc/warehouse.js'
+import { mcOracleConfigured } from '../mc/oracle.js'
 
 const DAY = 86_400_000
 const DAYS_PER_MONTH = 30.44
@@ -161,9 +163,36 @@ export const SOH_BANDS = {
  */
 const bucketKey = (buckets) => [...buckets].sort().join(',')
 
+/**
+ * Resolve brand codes to MC location IDs for the store stock queries.
+ * Builds a reverse map: for each location whose brand group matches one of
+ * the requested buckets, collect its KST_ID.
+ */
+async function locationIdsForBrands(buckets) {
+  if (!mcOracleConfigured()) return null
+  try {
+    const bmap = await mcBrandMap()
+    const wanted = new Set(buckets)
+    const ids = []
+    for (const [name, group] of bmap) {
+      if (wanted.has(group)) ids.push(name)
+    }
+    return ids.length ? ids : null
+  } catch {
+    return null
+  }
+}
+
 async function stockOn(date, buckets) {
   // A balance AS AT a past date is settled; as at today it moves all day.
-  return cached(`store-stock:on:${date}:${bucketKey(buckets)}`, () => stockOnLive(date, buckets), {
+  return cached(`store-stock:on:${date}:${bucketKey(buckets)}`, async () => {
+    const mc = await storeSohFromMc(date).catch((err) => {
+      console.warn(`  [store-stock] MC Oracle failed for stockOn, falling back to Power BI: ${String(err.message).slice(0, 80)}`)
+      return null
+    })
+    if (mc) return mc
+    return stockOnLive(date, buckets)
+  }, {
     seconds: ttlForWindow(date),
   })
 }
@@ -238,7 +267,14 @@ SUMMARIZECOLUMNS(
 async function purchasesOver(from, to, buckets) {
   return cached(
     `store-stock:intake:${from}:${to}:${bucketKey(buckets)}`,
-    () => purchasesOverLive(from, to, buckets),
+    async () => {
+      const mc = await storeInboundFromMc(from, to).catch((err) => {
+        console.warn(`  [store-stock] MC Oracle failed for purchasesOver, falling back to Power BI: ${String(err.message).slice(0, 80)}`)
+        return null
+      })
+      if (mc) return mc
+      return purchasesOverLive(from, to, buckets)
+    },
     { seconds: ttlForWindow(to) }
   )
 }
@@ -486,6 +522,20 @@ ADDCOLUMNS(
  * days ago, all 27 read zero.
  */
 export async function warehouseStockNow() {
+  const mc = await warehouseSohDetailed().catch((err) => {
+    console.warn(`  [wh-stock-now] MC Oracle failed, falling back to Power BI: ${String(err.message).slice(0, 80)}`)
+    return null
+  })
+  if (mc) {
+    const soh = new Map()
+    const readOn = new Map()
+    for (const [article, held] of mc.byArticle) {
+      soh.set(article, held.soh)
+      readOn.set(article, held.readOn)
+    }
+    return { soh, asOf: mc.asOf, readOn }
+  }
+
   if (!isConfigured()) return null
 
   const map = await destinationBuckets()

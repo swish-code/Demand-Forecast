@@ -87,12 +87,14 @@ export function paBreakdown() {
  *   map   Map(key -> { consumption|null, potential })   the DIRECT figures, as MC books them
  *
  * Each entry gains `directConsumption`, `directPotential`, `derivedConsumption`,
- * `derivedPotential`; `consumption` and `potential` become direct + derived.
+ * `derivedPotential`. `consumption` and `potential` stay DIRECT — what MC
+ * actually recorded at the store. The derived fields are carried for
+ * reference but never added to the totals: MC's own figures are the source
+ * of truth, and fabricating an exploded total would show values MC never
+ * produced (e.g. Potential COS QTY = 0 for RAW ingredients in MC, or
+ * consumption that double-counts what the store already counted directly).
  * A component the store never books gets an entry of its own (direct 0, or
- * null consumption when the window is uncounted). Derived quantities come only
- * from a PA's own direct figures, never from another derived figure, so
- * nothing is counted twice. A null PA consumption (uncounted) makes the
- * derived consumption null, never zero.
+ * null consumption when the window is uncounted).
  */
 export function explodeMap(map, perUnit, { uncounted = false } = {}) {
   const direct = new Map()
@@ -119,17 +121,14 @@ export function explodeMap(map, perUnit, { uncounted = false } = {}) {
     h.directPotential = d.p
     h.derivedConsumption = x ? x.c : 0
     h.derivedPotential = x ? x.p : 0
-    h.consumption = d.c === null || h.derivedConsumption === null ? null : d.c + h.derivedConsumption
-    // Potential stays DIRECT: MC does not calculate a theoretical for ingredients
-    // it does not track at the store level (RAW articles show Potential COS QTY = 0
-    // in MC). Adding derived potential would fabricate a theoretical MC never produced.
+    h.consumption = d.c
     h.potential = d.p
   }
   for (const [k, x] of derived) {
     if (direct.has(k)) continue
     const dc = uncounted ? null : 0
     map.set(k, {
-      consumption: dc === null || x.c === null ? null : x.c,
+      consumption: dc,
       potential: 0,
       directConsumption: dc,
       directPotential: 0,

@@ -33,6 +33,7 @@ import { config } from '../config.js'
 import { executeQuery } from '../powerbi/client.js'
 import * as cube from '../cube/query.js'
 import { cached } from '../cache.js'
+import { warehouseSohAtDates } from '../mc/warehouse.js'
 
 const DAY = 86_400_000
 const iso = (d) => new Date(d).toISOString().slice(0, 10)
@@ -87,6 +88,13 @@ const median = (xs) => {
  */
 async function stockAt(dates) {
   if (!dates.length) return new Map()
+
+  const mc = await warehouseSohAtDates(dates).catch((err) => {
+    console.warn(`  [soh-trend] MC Oracle failed, falling back to Power BI: ${String(err.message).slice(0, 80)}`)
+    return null
+  })
+  if (mc?.size) return mc
+
   const rows = await executeQuery(
     `EVALUATE
 SUMMARIZECOLUMNS(cc_daily_inventory[Article No.], cc_daily_inventory[Movement Date],
