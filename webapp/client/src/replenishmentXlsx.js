@@ -57,12 +57,12 @@ const B = {
  */
 export const FORMULAS = {
   WH_Accuracy: (c, r) => {
-    const f = `${c.WH_Constant_Forecast_Qty}${r}`
+    const f = `${c.Effective_Forecast ?? c.WH_Constant_Forecast_Qty}${r}`
     const o = `${c.Consumed_Qty}${r}`
     return `IF(OR(NOT(ISNUMBER(${f})),NOT(ISNUMBER(${o}))),"",IF(MAX(${f},${o})=0,"",1-ABS(${f}-${o})/MAX(${f},${o})))`
   },
   Per_Day_Qty: (c, r) => {
-    const f = `${c.WH_Constant_Forecast_Qty}${r}`
+    const f = `${c.Effective_Forecast ?? c.WH_Constant_Forecast_Qty}${r}`
     return `IF(OR(NOT(ISNUMBER(${f})),${f}<=0,${B.days}<=0),"",${f}/${B.days})`
   },
   SS_Qty: (c, r) => {
@@ -107,7 +107,7 @@ export const FORMULAS = {
     return `IF(AND(NOT(ISNUMBER(${soh})),NOT(ISNUMBER(${out}))),"",${zero(soh)}+${zero(`${c.Open_PO_Qty}${r}`)}+${zero(out)})`
   },
   New_WH_Forecast: (c, r) => {
-    const f = `${c.WH_Constant_Forecast_Qty}${r}`
+    const f = `${c.Effective_Forecast ?? c.WH_Constant_Forecast_Qty}${r}`
     return `IF(NOT(ISNUMBER(${f})),"",${f}+${zero(`${c.SS_Qty}${r}`)})`
   },
   New_ACC: (c, r) => {
@@ -142,8 +142,11 @@ export const FORMULAS = {
  */
 const NOT_REBUILDABLE = {
   WH_Accuracy: (row) => {
-    const raw = Number(row.WH_Forecast_Unrounded)
-    const shown = Number(row.WH_Constant_Forecast_Qty)
+    const hasTheo = Number(row.MC_Theoretical) > 0
+    const raw = hasTheo
+      ? Number(row.Component_Forecast_Unrounded ?? row.Component_Forecast_Qty)
+      : Number(row.WH_Forecast_Unrounded)
+    const shown = Number(row.Effective_Forecast)
     return Number.isFinite(raw) && Number.isFinite(shown) && raw !== shown
   },
 }
@@ -174,6 +177,7 @@ const ssDays = (c, r) => {
 /** How each exported column is formatted, and whether it is a date. */
 const STYLE = {
   WH_Constant_Forecast_Qty: S.QTY,
+  Effective_Forecast: S.QTY,
   Consumed_Qty: S.QTY,
   WH_Accuracy: S.PCT,
   Per_Day_Qty: S.RATE,

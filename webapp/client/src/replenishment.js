@@ -241,7 +241,9 @@ export function planFor(row, { dateFrom, dateTo, today }) {
   const anchored = anchor ? Date.parse(`${anchor}T00:00:00Z`) : NaN
   const nowMs = Number.isFinite(anchored) ? anchored : null
 
-  const forecast = num(row.WH_Forecast_Unrounded) ?? num(row.WH_Constant_Forecast_Qty)
+  const hasTheoretical = num(row.MC_Theoretical) != null && num(row.MC_Theoretical) > 0
+  const forecast = (hasTheoretical ? num(row.Component_Forecast_Qty) : null)
+    ?? num(row.WH_Forecast_Unrounded) ?? num(row.WH_Constant_Forecast_Qty)
   const soh = num(row.WH_SOH_Now)
   const pending = Math.max(0, num(row.Open_PO_Qty) ?? 0)
   const outbound = num(row.Consumed_Qty)
