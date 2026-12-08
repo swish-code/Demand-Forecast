@@ -19,6 +19,52 @@
 import { mcSelect, mcOracleConfigured, chunks, intList } from './oracle.js'
 import { cached, ttlForWindow } from '../cache.js'
 
+// ─── Oracle health gate ─────────────────────────────────────────────────────
+//
+// If Oracle is unreachable (ORA-01033, NJS-040 timeout, etc.) every caller
+// that tries it first waits 60 s for the pool's queueTimeout before falling
+// back to Power BI. With 7+ callers during startup that is 7+ minutes of
+// dead time — enough to fail the deploy health check.
+//
+// The gate runs ONE fast probe on first use. If it fails, every function in
+// this module returns null immediately for BACKOFF_MS (5 minutes) so startup
+// is not blocked. After the backoff the next call retries.
+
+const BACKOFF_MS = 5 * 60_000
+let oracleDown = false
+let downUntil = 0
+
+function oracleAvailable() {
+  if (!mcOracleConfigured()) return false
+  if (oracleDown && Date.now() < downUntil) return false
+  if (oracleDown && Date.now() >= downUntil) oracleDown = false
+  return true
+}
+
+function markOracleDown(err) {
+  const msg = String(err?.message ?? '')
+  if (/NJS-040|ORA-01033|ORA-12541|ORA-12170|ECONNREFUSED|ETIMEDOUT|queueTimeout/i.test(msg)) {
+    oracleDown = true
+    downUntil = Date.now() + BACKOFF_MS
+    console.warn(`  [mc/warehouse] Oracle unreachable — skipping for ${BACKOFF_MS / 1000}s: ${msg.slice(0, 100)}`)
+    return true
+  }
+  return false
+}
+
+/**
+ * Run an Oracle query; if it fails with a connection error, mark Oracle as
+ * down so no other function in this module waits for another timeout.
+ */
+async function mcSelectSafe(sql, binds) {
+  try {
+    return await mcSelect(sql, binds)
+  } catch (err) {
+    markOracleDown(err)
+    throw err
+  }
+}
+
 const WH_PREFIX = 'AAAPAB%'
 const PROD_PREFIXES = ['AAAB', 'AAATAA', 'AAATAB', 'AAATAC']
 
@@ -67,7 +113,7 @@ let brandMapCache = null
 
 async function costCentreTree() {
   if (locationCache) return locationCache
-  const rows = await mcSelect(`
+  const rows = await mcSelectSafe(`
     SELECT KST_ID, KST_NAME, KST_PARENT, KST_TYPPROD, KST_INDEX, KST_TYPLAGER, AKTIV
       FROM KOSTST`)
   const tree = new Map()
@@ -142,10 +188,10 @@ export function clearLocationCache() {
  * so bp_menge - sb_gelief is the open quantity.
  */
 export async function openPoFromMc() {
-  if (!mcOracleConfigured()) return null
+  if (!oracleAvailable()) return null
 
   return cached('mc:open-po:warehouse', async () => {
-    const rows = await mcSelect(`
+    const rows = await mcSelectSafe(`
       SELECT a.ART_NUMMER AS ARTICLE_NO,
              SUM((s.BP_MENGE - s.SB_GELIEF) * v.VPK_GRMENGE) AS OPEN_QTY,
              SUM((s.BP_MENGE - s.SB_GELIEF) * s.BP_EKP) AS OPEN_VALUE
@@ -184,11 +230,11 @@ export async function openPoFromMc() {
  * for warehouse locations.
  */
 export async function warehouseSohFromMc(asOfDate = null) {
-  if (!mcOracleConfigured()) return null
+  if (!oracleAvailable()) return null
 
   const dateStr = asOfDate || todayKuwait()
   return cached(`mc:wh-soh:${dateStr}`, async () => {
-    const rows = await mcSelect(
+    const rows = await mcSelectSafe(
       `SELECT a.ART_NUMMER AS ARTICLE_NO,
               SUM(d.DAY_SOHEND) AS SOH
          FROM DAILYTOTALS d
@@ -217,12 +263,12 @@ export async function warehouseSohFromMc(asOfDate = null) {
  * Returns Map of date → Map of article → SOH.
  */
 export async function warehouseSohAtDates(dates) {
-  if (!mcOracleConfigured() || !dates.length) return new Map()
+  if (!oracleAvailable() || !dates.length) return new Map()
 
   const key = `mc:wh-soh-multi:${dates.sort().join(',')}`
   return cached(key, async () => {
     const dateList = dates.map((d) => `TO_DATE('${d}', 'YYYY-MM-DD')`).join(',')
-    const rows = await mcSelect(`
+    const rows = await mcSelectSafe(`
       SELECT a.ART_NUMMER AS ARTICLE_NO,
              TO_CHAR(d.DAY_DATE, 'YYYY-MM-DD') AS DAY_,
              SUM(d.DAY_SOHEND) AS SOH
@@ -258,7 +304,7 @@ export async function warehouseSohAtDates(dates) {
  * DAY_DATE) index. A broad date scan reads the entire 138M-row table.
  */
 export async function storeSohFromMc(date, brandLocationIds) {
-  if (!mcOracleConfigured()) return null
+  if (!oracleAvailable()) return null
 
   const ids = brandLocationIds ?? await storeLocationIds()
   if (!ids.length) return { soh: new Map(), known: new Set() }
@@ -270,7 +316,7 @@ export async function storeSohFromMc(date, brandLocationIds) {
 
     for (const batch of chunks(ids, 50)) {
       const idList = batch.join(',')
-      const rows = await mcSelect(
+      const rows = await mcSelectSafe(
         `SELECT a.ART_NUMMER AS ARTICLE_NO, SUM(d.DAY_SOHEND) AS SOH
            FROM DAILYTOTALS d
            JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
@@ -297,7 +343,7 @@ export async function storeSohFromMc(date, brandLocationIds) {
  * Returns Map of article → combined inbound qty.
  */
 export async function storeInboundFromMc(fromDate, toDate, brandLocationIds) {
-  if (!mcOracleConfigured()) return null
+  if (!oracleAvailable()) return null
 
   const ids = brandLocationIds ?? await storeLocationIds()
   if (!ids.length) return new Map()
@@ -308,7 +354,7 @@ export async function storeInboundFromMc(fromDate, toDate, brandLocationIds) {
 
     for (const batch of chunks(ids, 50)) {
       const idList = batch.join(',')
-      const rows = await mcSelect(
+      const rows = await mcSelectSafe(
         `SELECT a.ART_NUMMER AS ARTICLE_NO,
                 SUM(d.DAY_QTYPURCH + d.DAY_QTYTRSFIN) AS COMBINED
            FROM DAILYTOTALS d
@@ -345,7 +391,7 @@ export async function storeInboundFromMc(fromDate, toDate, brandLocationIds) {
  * where `bucket` is the brand code from the MC tree, or OTHER_BUCKET.
  */
 export async function outboundFromMc(fromDate, toDate, { sitePrefix, brands, otherBucket = 'OTHER' } = {}) {
-  if (!mcOracleConfigured()) return null
+  if (!oracleAvailable()) return null
 
   const prefix = sitePrefix || 'AAAPAB%'
   const key = `mc:outbound:${prefix}:${fromDate}:${toDate}`
@@ -425,7 +471,7 @@ export async function outboundFromMc(fromDate, toDate, { sitePrefix, brands, oth
  *   { brand, month, article, qty }
  */
 export async function siteOutboundFromMc(months) {
-  if (!mcOracleConfigured() || !months?.length) return null
+  if (!oracleAvailable() || !months?.length) return null
 
   const key = `mc:site-outbound:${months.sort().join(',')}`
   return cached(key, async () => {
@@ -439,7 +485,7 @@ export async function siteOutboundFromMc(months) {
       const fromDate = `${month}-01`
       const toDate = `${month}-${String(lastDay).padStart(2, '0')}`
 
-      const rows = await mcSelect(
+      const rows = await mcSelectSafe(
         `SELECT q.ART_NO, q.TO_CC, SUM(q.QTY_BU) AS QTY_BU
            FROM (
              SELECT a.ART_NUMMER AS ART_NO, k1.KST_NAME AS TO_CC,
@@ -502,11 +548,11 @@ export async function siteOutboundFromMc(months) {
  * them, so their last reading is earlier).
  */
 export async function warehouseSohDetailed(asOfDate = null) {
-  if (!mcOracleConfigured()) return null
+  if (!oracleAvailable()) return null
 
   const dateStr = asOfDate || todayKuwait()
   return cached(`mc:wh-soh-detail:${dateStr}`, async () => {
-    const rows = await mcSelect(
+    const rows = await mcSelectSafe(
       `SELECT a.ART_NUMMER AS ARTICLE_NO,
               d.DAY_SOHEND AS SOH,
               TO_CHAR(d.DAY_DATE, 'YYYY-MM-DD') AS READ_ON,
