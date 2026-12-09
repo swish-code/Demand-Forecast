@@ -514,11 +514,13 @@ const shutdown = async (signal) => {
    */
   try {
     if (driver) {
-      const { exportEntered } = await import('./backup.js')
-      await Promise.race([
-        exportEntered(),
-        new Promise((resolve) => setTimeout(resolve, 4000)),
-      ])
+      const { exportEntered, AUTO_BACKUP } = await import('./backup.js')
+      if (AUTO_BACKUP) {
+        await Promise.race([
+          exportEntered(),
+          new Promise((resolve) => setTimeout(resolve, 4000)),
+        ])
+      }
     }
   } catch {
     // Never delay or block an exit over a backup.
