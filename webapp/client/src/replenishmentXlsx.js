@@ -142,10 +142,7 @@ export const FORMULAS = {
  */
 const NOT_REBUILDABLE = {
   WH_Accuracy: (row) => {
-    const hasTheo = Number(row.MC_Theoretical) > 0
-    const raw = hasTheo
-      ? Number(row.Component_Forecast_Unrounded ?? row.Component_Forecast_Qty)
-      : Number(row.WH_Forecast_Unrounded)
+    const raw = Number(row.WH_Forecast_Unrounded ?? row.Effective_Forecast)
     const shown = Number(row.Effective_Forecast)
     return Number.isFinite(raw) && Number.isFinite(shown) && raw !== shown
   },

@@ -947,11 +947,38 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
   const planned = useMemo(() => {
     if (!rows?.length) return []
 
-    const held = new Map()
+    // Pass 1: per article, decide the forecast source.
+    //   Non-recipe → always WH forecast.
+    //   Recipe + MC Theoretical > 0 → Product Mix forecast.
+    //   Recipe + MC Theoretical 0/null → WH forecast.
+    const recipeArticles = new Set()
+    const mcTheoByArticle = new Map()
     for (const r of rows) {
       const article = String(r['Item No.'] ?? '').trim()
-      // No article number, nothing to order. Prep steps are not purchased.
       if (!article) continue
+      if (r.Source === 'Recipe') recipeArticles.add(article)
+      const v = Number(r.Sys_Potential_COS ?? r.MC_Theoretical)
+      if (v > 0) mcTheoByArticle.set(article, (mcTheoByArticle.get(article) ?? 0) + v)
+    }
+    const useProductMix = new Set(
+      [...recipeArticles].filter(a => (mcTheoByArticle.get(a) ?? 0) > 0)
+    )
+
+    // Pass 2: fold rows per article, selecting the forecast source per row
+    // BEFORE aggregation so Product Mix and WH forecasts are never added.
+    const held = new Map()
+    const add = (a, b) => {
+      if ((a === null || a === undefined) && (b === null || b === undefined)) return null
+      return (Number(a) || 0) + (Number(b) || 0)
+    }
+    for (const r of rows) {
+      const article = String(r['Item No.'] ?? '').trim()
+      if (!article) continue
+
+      const usePM = useProductMix.has(article)
+      const rowForecast = usePM
+        ? (r.Component_Forecast_Qty ?? null)
+        : (r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty ?? null)
 
       const seen = held.get(article)
       if (!seen) {
@@ -965,34 +992,25 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
           Safety_Stock_Days: r.Safety_Stock_Days ?? null,
           Lead_Time_Days: r.Lead_Time_Days ?? null,
           Delivery_Freq: r.Delivery_Freq ?? null,
-          // Per-article, stamped the same on every row of the article: taken
-          // once, never added. See the note at the top of this file.
           WH_SOH_Now: r.WH_SOH_Now ?? null,
           WH_SOH_As_Of: r.WH_SOH_As_Of ?? null,
-          // This article's own reading day, set only when it is earlier than the
-          // feed's last day - which happens when the article has run out.
           WH_SOH_Read_On: r.WH_SOH_Read_On ?? null,
           Open_PO_Qty: r.Open_PO_Qty ?? null,
-          // Summed across the article's rows, brands included.
           Component_Forecast_Qty: r.Component_Forecast_Qty ?? null,
           WH_Constant_Forecast_Qty: r.WH_Constant_Forecast_Qty ?? null,
           WH_Forecast_Unrounded: r.WH_Forecast_Unrounded ?? null,
           MC_Theoretical: r.MC_Theoretical ?? null,
           Consumed_Qty: r.Consumed_Qty ?? null,
+          Effective_Forecast: rowForecast,
         })
         continue
-      }
-      const add = (a, b) => {
-        if ((a === null || a === undefined) && (b === null || b === undefined)) return null
-        return (Number(a) || 0) + (Number(b) || 0)
       }
       seen.Component_Forecast_Qty = add(seen.Component_Forecast_Qty, r.Component_Forecast_Qty)
       seen.WH_Constant_Forecast_Qty = add(seen.WH_Constant_Forecast_Qty, r.WH_Constant_Forecast_Qty)
       seen.WH_Forecast_Unrounded = add(seen.WH_Forecast_Unrounded, r.WH_Forecast_Unrounded)
       seen.MC_Theoretical = add(seen.MC_Theoretical, r.MC_Theoretical)
       seen.Consumed_Qty = add(seen.Consumed_Qty, r.Consumed_Qty)
-      // First non-null wins for everything per-article: only one row of the
-      // article carries them, and which one is not knowable from here.
+      seen.Effective_Forecast = add(seen.Effective_Forecast, rowForecast)
       for (const k of [
         'Item',
         'Warehouse_ID',
@@ -1019,22 +1037,13 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
         dateTo: filters?.dateTo,
         today: todayIso,
       })
-      /*
-       * Accuracy is re-derived here rather than carried over, because the
-       * forecast and outbound above were summed across the article's rows and a
-       * ratio taken from one of them would not describe the row on screen.
-       */
-      const hasTheoretical = r.MC_Theoretical != null && r.MC_Theoretical > 0
-      const effectiveForecast = (hasTheoretical ? r.Component_Forecast_Qty : null)
-        ?? r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty
+      const effectiveForecast = r.Effective_Forecast
       const c = r.Consumed_Qty
       const f = plan.New_WH_Forecast === null ? null : effectiveForecast
       const bigger = c === null || f === null ? null : Math.max(Number(c), Number(f))
       return {
         ...r,
-        Effective_Forecast: effectiveForecast,
         ...plan,
-        // Stock rule on top, same as the other tables — see `whAccuracy.js`.
         WH_Accuracy: whAccuracy(
           bigger === null || bigger <= 0 ? null : 1 - Math.abs(Number(f) - Number(c)) / bigger,
           f,
