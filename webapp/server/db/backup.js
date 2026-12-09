@@ -105,6 +105,14 @@ export const MIRROR_DIRS = (
 /** The first mirror, for callers that want one name to report. */
 export const MIRROR_DIR = MIRROR_DIRS[0]
 
+/**
+ * Automatic backups (hourly after each extract, and on shutdown) are OFF since
+ * 9 Dec 2026, at the owner's request: they filled A:\Demand\data\backup and
+ * A:\backups. Set AUTO_BACKUP=on in the environment to switch them back on.
+ * Restoring from a file already there still works either way.
+ */
+export const AUTO_BACKUP = /^(on|1|true|yes)$/i.test(String(process.env.AUTO_BACKUP || '').trim())
+
 const LATEST = 'entered-latest.json'
 
 /** How many timestamped copies to keep beside the latest. */

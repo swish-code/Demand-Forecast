@@ -117,9 +117,11 @@ async function guarded(label, run) {
      * succeeded.
      */
     try {
-      const { exportEntered } = await import('../db/backup.js')
-      const done = await exportEntered()
-      console.log(`  [backup] entered tables saved - ${JSON.stringify(done.counts)}`)
+      const { exportEntered, AUTO_BACKUP } = await import('../db/backup.js')
+      if (AUTO_BACKUP) {
+        const done = await exportEntered()
+        console.log(`  [backup] entered tables saved - ${JSON.stringify(done.counts)}`)
+      }
     } catch (err) {
       console.warn(`  [backup] could not save entered tables: ${String(err.message).slice(0, 90)}`)
     }
