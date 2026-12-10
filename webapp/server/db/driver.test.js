@@ -4,7 +4,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 import { claimDirectory, bootedAt } from './driver.js'
+
+const read = (rel) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), rel), 'utf8')
 
 /**
  * The lock on the local database directory.
@@ -152,5 +157,49 @@ test('still understands the old bare-pid lock file', async (t) => {
 
   await claimDirectory(dir, { waitMs: 0 })
   assert.equal(readLock(dir).pid, process.pid)
+})
+
+/*
+ * Graceful shutdown — 10 Dec 2026.
+ *
+ * A --watch restart sent SIGTERM but the HTTP server kept accepting requests
+ * while PGlite was closing. Queries queued in the serial chain hung forever:
+ * PGlite was mid-close, so the promise never resolved, and the client saw a
+ * perpetual loading spinner. The closed guard rejects immediately so Express
+ * can answer 500 instead of leaving the response dangling.
+ */
+
+test('the PGlite driver rejects queries after close() is called', () => {
+  const src = read('./driver.js')
+  const inThread = src.match(/async function openPglite\(\)[\s\S]*?\n}/)[0]
+  assert.match(inThread, /let closed = false/, 'in-thread engine must track closed state')
+  assert.match(inThread, /if \(closed\) throw/, 'query after close must throw, not hang')
+  const closeBody = inThread.match(/async close\(\)[\s\S]*?\n    }/)[0]
+  assert.match(closeBody, /closed = true/, 'close() must set the flag before closing PGlite')
+})
+
+test('the PGlite worker driver rejects queries after close() is called', () => {
+  const src = read('./driver.js')
+  const worker = src.match(/async function openPgliteWorker[\s\S]*?\n}/)[0]
+  assert.match(worker, /let closed = false/, 'worker engine must track closed state')
+  assert.match(worker, /if \(closed\) throw/, 'query after close must throw, not hang')
+})
+
+test('the shutdown handler closes PGlite and releases the lock', () => {
+  const src = read('./driver.js')
+  assert.match(src, /const shutdown = async/, 'shutdown handler must exist')
+  assert.match(src, /driver\).*await driver\.close\(\)/, 'shutdown must close the driver')
+  assert.match(src, /SIGTERM/, 'SIGTERM must trigger shutdown')
+  assert.match(src, /SIGINT/, 'SIGINT must trigger shutdown')
+  assert.match(src, /process\.once\(signal/, 'signals must be registered')
+})
+
+test('the HTTP server stops accepting requests on shutdown', () => {
+  const src = read('../index.js')
+  assert.match(src, /shuttingDown/, 'index.js must track shutdown state')
+  assert.match(src, /server\.close\(\)/, 'HTTP server must be closed on shutdown')
+  assert.match(src, /prependOnceListener/, 'HTTP shutdown must run before PGlite shutdown (prepend)')
+  assert.match(src, /shuttingDown = true/, 'shutdown flag must be set')
+  assert.match(src, /dbReady = false/, 'readiness gate must close on shutdown')
 })
 

@@ -128,9 +128,16 @@ const app = express()
 let dbReady = false
 let dbFailed = false
 let dbError = null
+let shuttingDown = false
 
 app.use((req, res, next) => {
-  if (dbReady) return next()
+  if (dbReady && !shuttingDown) return next()
+
+  if (shuttingDown) {
+    res.set('Connection', 'close')
+    return res.status(503).json({ error: 'Server is shutting down.' })
+  }
+
   if (dbFailed) {
     return res.status(503).json({
       error: 'Database initialization failed — the server cannot serve requests.',
@@ -442,6 +449,29 @@ const server = app.listen(config.port, () => {
   console.log(`\n  Port ${config.port} open — waiting for database…`)
   initServer()
 })
+
+/*
+ * Stop accepting requests as soon as the process is asked to die.
+ *
+ * `--watch` sends SIGTERM on every code-change restart. Without this the old
+ * process kept its port open and accepted requests while PGlite was already
+ * closing, which made in-flight queries hang (the serial chain never resolved)
+ * and left the response unfinished. The client saw a perpetual loading spinner
+ * because useData swallows AbortErrors but never gets a response.
+ *
+ * The gate blocks new requests immediately; server.close() tells Node to stop
+ * accepting connections once every in-flight response has been sent. The actual
+ * exit comes from driver.js's shutdown handler, which calls process.exit(0)
+ * after closing PGlite — that terminates any connection still lingering.
+ */
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.prependOnceListener(sig, () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    dbReady = false
+    server.close()
+  })
+}
 
 async function initServer() {
   const t0 = Date.now()

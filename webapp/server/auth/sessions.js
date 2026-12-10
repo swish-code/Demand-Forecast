@@ -65,6 +65,7 @@ export async function resolveSession(raw) {
     role: row.role,
     status: row.status,
     department: row.department ?? null,
+    pages: row.pages ?? null,
   }
 }
 

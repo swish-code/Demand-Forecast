@@ -386,16 +386,21 @@ async function openPglite() {
     return run
   }
 
+  let closed = false
+
   return {
     kind: 'pglite',
     async query(sql, params = []) {
+      if (closed) throw new Error('database is closed')
       const res = await serial(() => lite.query(toPositional(sql), params))
       return { rows: res.rows ?? [], rowCount: res.affectedRows ?? (res.rows?.length ?? 0) }
     },
     async script(sql) {
+      if (closed) throw new Error('database is closed')
       await serial(() => lite.exec(sql))
     },
     async close() {
+      closed = true
       await lite.close()
       releaseLock()
     },
@@ -466,16 +471,21 @@ async function openPgliteWorker(dir) {
     return run
   }
 
+  let closed = false
+
   return {
     kind: 'pglite',
     async query(sql, params = []) {
+      if (closed) throw new Error('database is closed')
       const res = await serial(() => call('query', { sql: toPositional(sql), params }))
       return { rows: res.rows ?? [], rowCount: res.affectedRows ?? (res.rows?.length ?? 0) }
     },
     async script(sql) {
+      if (closed) throw new Error('database is closed')
       await serial(() => call('exec', { sql }))
     },
     async close() {
+      closed = true
       try {
         await serial(() => call('close'))
       } finally {
