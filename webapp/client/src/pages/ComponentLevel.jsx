@@ -3401,8 +3401,11 @@ export function ComponentLevel({
 
   // Stock Article asks for its RAW Level-1 PM forecast (1 Dec 2026); the
   // production pages do not, so they pay nothing for it.
+  // `rawL1` already implies nonRecipe on the server; production pages send
+  // `nonRecipe` explicitly so the NR Brand Forecast and Final Forecast columns
+  // are stamped there too (13 Dec 2026).
   const request = useMemo(
-    () => ({ ...filters, grain, ...(noWarehouse ? {} : { rawL1: true }) }),
+    () => ({ ...filters, grain, ...(noWarehouse ? { nonRecipe: true } : { rawL1: true }) }),
     [filters, grain, noWarehouse]
   )
 
