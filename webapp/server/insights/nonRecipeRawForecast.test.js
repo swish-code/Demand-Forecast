@@ -8,6 +8,9 @@ import {
   weightedConstant,
   articleForecast,
   stampNonRecipeForecast,
+  perBrandConsolidateMonths,
+  perBrandArticleForecast,
+  stampPerBrandForecast,
 } from './nonRecipeRawForecast.js'
 
 const MONTHS = ['2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09']
@@ -119,13 +122,13 @@ test('a month MC has not closed is not used', () => {
   assert.equal(m[5].why, 'month not closed in MC')
 })
 
-test('negative consumption is kept and flagged; abnormal ratios are flagged, not capped', () => {
+test('negative consumption is excluded; abnormal ratios are flagged, not capped', () => {
   const consumption = new Map([['BBT', new Map(MONTHS.map((m, i) => [m, [10, 10, -5, 10, 100, 10][i]]))]])
   const sales = new Map([['BBT', new Map(MONTHS.map((m) => [m, 1000]))]])
   const r = weightedConstant(consolidateMonths({ months: MONTHS, consumption, sales, closed }))
-  assert.ok(r.flags.some((f) => f.includes('negative consumption in 2026-06')))
   assert.ok(r.flags.some((f) => f.includes('2026-08')))
-  near(r.constant, (0.05 * 10 + 0.1 * 10 + 0.1 * -5 + 0.15 * 10 + 0.25 * 100 + 0.35 * 10) / 1000)
+  assert.equal(r.validMonths, 5)
+  near(r.constant, (0.05 * 10 + 0.1 * 10 + 0.15 * 10 + 0.25 * 100 + 0.35 * 10) / (0.05 + 0.1 + 0.15 + 0.25 + 0.35) / 1000)
 })
 
 test('no forecast sales for a brand that counted: no figure rather than a part figure', () => {
@@ -154,4 +157,67 @@ test('stamped on one row per article only, so totals count it once', () => {
   assert.equal(out[1].NR_Forecast_Qty, undefined)
   assert.equal(out[2].NR_Forecast_Qty, undefined)
   assert.equal(out.filter((r) => r.NR_Forecast_Qty).reduce((s, r) => s + r.NR_Forecast_Qty, 0), 12.5)
+})
+
+/* ---- per-brand NR_Brand_Forecast_Qty ---- */
+
+test('per-brand consolidation uses only that brand, not all brands', () => {
+  const brandConsumption = new Map(MONTHS.map((m) => [m, 8]))
+  const brandSales = new Map(MONTHS.map((m) => [m, 2000]))
+  const m = perBrandConsolidateMonths({ months: MONTHS, brandConsumption, brandSales, closed })
+  assert.equal(m.length, 6)
+  assert.ok(m.every((x) => x.valid))
+  near(m[0].consumption / m[0].sales, 8 / 2000)
+})
+
+test('per-brand consolidation: missing consumption is invalid', () => {
+  const brandConsumption = new Map([['2026-04', 5]])
+  const brandSales = new Map(MONTHS.map((m) => [m, 1000]))
+  const m = perBrandConsolidateMonths({ months: MONTHS, brandConsumption, brandSales, closed })
+  assert.equal(m[0].valid, true)
+  assert.equal(m[1].valid, false)
+  assert.equal(m[1].why, 'no consumption counted')
+})
+
+test('per-brand article forecast: worked example', () => {
+  const brandConsumption = new Map(MONTHS.map((m) => [m, 10]))
+  const brandSales = new Map(MONTHS.map((m) => [m, 1000]))
+  const r = perBrandArticleForecast({ months: MONTHS, brandConsumption, brandSales, closed, brandForecastSales: 5000 })
+  assert.equal(r.status, NR_STATUS.OK)
+  near(r.constant, 0.01)
+  near(r.qty, 50)
+})
+
+test('per-brand article forecast: insufficient history', () => {
+  const brandConsumption = new Map([['2026-08', 1], ['2026-09', 1]])
+  const brandSales = new Map(MONTHS.map((m) => [m, 1000]))
+  const r = perBrandArticleForecast({ months: MONTHS, brandConsumption, brandSales, closed, brandForecastSales: 5000 })
+  assert.equal(r.status, NR_STATUS.INSUFFICIENT)
+  assert.equal(r.qty, null)
+})
+
+test('per-brand article forecast: no forecast sales returns null', () => {
+  const brandConsumption = new Map(MONTHS.map((m) => [m, 10]))
+  const brandSales = new Map(MONTHS.map((m) => [m, 1000]))
+  const r = perBrandArticleForecast({ months: MONTHS, brandConsumption, brandSales, closed, brandForecastSales: null })
+  assert.equal(r.status, NR_STATUS.NO_FORECAST_SALES)
+  assert.equal(r.qty, null)
+})
+
+test('stampPerBrandForecast stamps one row per article only', () => {
+  const rows = [
+    { 'Item No.': '101600001', 'Recipe Kind': 'Non-recipe', 'Node Type': 'RAW' },
+    { 'Item No.': '101600001', 'Recipe Kind': 'Non-recipe', 'Node Type': 'RAW' },
+    { 'Item No.': '101600001', 'Recipe Kind': 'Recipe', 'Node Type': 'PA' },
+    { 'Item No.': '999', 'Recipe Kind': 'Non-recipe', 'Node Type': 'RAW' },
+  ]
+  const results = new Map([
+    ['101600001', { status: NR_STATUS.OK, qty: 42, constant: 0.005, months: [], flags: [] }],
+  ])
+  const isNR = (r) => r['Recipe Kind'] === 'Non-recipe' && r['Node Type'] === 'RAW'
+  const out = stampPerBrandForecast(rows, results, isNR)
+  assert.equal(out[0].NR_Brand_Forecast_Qty, 42)
+  assert.equal(out[1].NR_Brand_Forecast_Qty, undefined, 'second row for same article must not be stamped')
+  assert.equal(out[2].NR_Brand_Forecast_Qty, undefined)
+  assert.equal(out[3].NR_Brand_Forecast_Qty, undefined)
 })

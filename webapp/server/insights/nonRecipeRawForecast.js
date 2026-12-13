@@ -103,6 +103,7 @@ export function consolidateMonths({ months, consumption, sales, closed }) {
     }
     if (!counted) return { month, consumption: null, sales: null, brands: [], valid: false, why: 'no consumption counted' }
     if (!brands.length || !(sold > 0)) return { month, consumption: null, sales: null, brands: [], valid: false, why: 'no sales for the brands that counted it' }
+    if (cons < 0) return { month, consumption: cons, sales: sold, brands, valid: false, why: 'negative consumption (return/correction)' }
     return { month, consumption: cons, sales: sold, brands, valid: true, why: null }
   })
 }
@@ -176,7 +177,7 @@ const monthKey = (iso) => String(iso ?? '').slice(0, 7)
  * Shop consumption per article per brand per month, from the reader the
  * Consumption column's trend already uses. Indexed once and kept an hour.
  */
-function consumptionHistory(brands) {
+export function consumptionHistory(brands) {
   const list = [...new Set(brands.map((b) => String(b).toUpperCase()))].sort()
   return cached(
     `nr-raw-cons:${list.join(',')}`,
@@ -322,4 +323,164 @@ export async function withNonRecipeRawForecast(rows, { brands, filters, isTarget
     return null
   })
   return results ? stampNonRecipeForecast(rows, results, isTarget) : rows
+}
+
+/* ========================================================================
+ * PER-BRAND NON-RECIPE FORECAST — NR_Brand_Forecast_Qty — 10 Dec 2026.
+ *
+ * ONE FIGURE PER ARTICLE PER BRAND. Each brand's own MC shop consumption and
+ * own sales independently, same NR_WEIGHTS. Stamped inside the per-brand
+ * fan-out so each brand's non-recipe rows carry that brand's own forecast.
+ *
+ * The cross-brand NR_Forecast_Qty above is a whole-table figure; this column
+ * sits beside it and answers a different question: "what does THIS brand's
+ * consumption say about THIS brand's requirement?"
+ * ======================================================================== */
+
+export function perBrandConsolidateMonths({ months, brandConsumption, brandSales, closed }) {
+  return months.map((month) => {
+    if (closed && !closed.has(month)) return { month, consumption: null, sales: null, valid: false, why: 'month not closed in MC' }
+    const c = brandConsumption?.get(month)
+    if (!isNum(c)) return { month, consumption: null, sales: null, valid: false, why: 'no consumption counted' }
+    if (c < 0) return { month, consumption: c, sales: null, valid: false, why: 'negative consumption (return/correction)' }
+    const s = brandSales?.get(month)
+    if (!isNum(s) || !(s > 0)) return { month, consumption: null, sales: null, valid: false, why: 'no sales' }
+    return { month, consumption: c, sales: s, valid: true, why: null }
+  })
+}
+
+export function perBrandArticleForecast({ months, brandConsumption, brandSales, closed, brandForecastSales }) {
+  const monthly = perBrandConsolidateMonths({ months, brandConsumption, brandSales, closed })
+  const w = weightedConstant(monthly)
+  const out = { ...w, forecastSales: null, qty: null }
+  if (w.status !== NR_STATUS.OK) return out
+  if (!isNum(brandForecastSales) || !(brandForecastSales > 0)) return { ...out, status: NR_STATUS.NO_FORECAST_SALES }
+  return { ...out, forecastSales: brandForecastSales, qty: w.constant * brandForecastSales }
+}
+
+/**
+ * Per-brand forecasts for a set of articles, one brand.
+ *
+ * RATE-LIMIT FIX (13 Dec 2026): fetches salesHistory and forecastSalesFor
+ * for ALL brands at once (shared cache key with the cross-brand forecast)
+ * instead of per-brand, so 9 concurrent brands produce 0 extra queries
+ * rather than 18.
+ */
+export async function perBrandNonRecipeForecasts({ articles, brand, allBrands, filters, now = new Date() }) {
+  const out = new Map()
+  if (!articles?.size || !brand || !filters?.dateFrom || !filters?.dateTo) return out
+  const months = historyMonthsFor(filters, now)
+  const hist = await consumptionHistory(allBrands)
+  if (!hist) {
+    for (const a of articles) out.set(a, { status: NR_STATUS.UNAVAILABLE, qty: null, constant: null, months: [], flags: [] })
+    return out
+  }
+  const allSales = await salesHistory(allBrands, months)
+  const brandSales = allSales.get(brand) ?? new Map()
+  const allFS = await forecastSalesFor(allBrands, String(filters.dateFrom).slice(0, 10), String(filters.dateTo).slice(0, 10))
+  const brandFS = allFS.get(brand)
+  for (const a of articles) {
+    const brandConsumption = hist.byArticle.get(a)?.get(brand)
+    if (!brandConsumption) {
+      out.set(a, { status: NR_STATUS.UNAVAILABLE, qty: null, constant: null, months: [], flags: [] })
+      continue
+    }
+    out.set(a, perBrandArticleForecast({ months, brandConsumption, brandSales, closed: hist.closed, brandForecastSales: brandFS }))
+  }
+  return out
+}
+
+function perBrandInfoOf(res) {
+  return {
+    constant: res.constant ?? null,
+    forecastSales: res.forecastSales ?? null,
+    validMonths: res.validMonths ?? 0,
+    flags: res.flags ?? [],
+    months: (res.months ?? []).map((m) => ({
+      month: m.month,
+      consumption: m.consumption,
+      sales: m.sales,
+      constant: m.constant,
+      weight: m.weight,
+      why: m.why,
+    })),
+  }
+}
+
+export function stampPerBrandForecast(rows, results, isTarget) {
+  const placed = new Set()
+  return rows.map((r) => {
+    if (!isTarget(r)) return r
+    const a = canonArticle(r['Item No.'])
+    if (!a || placed.has(a)) return r
+    placed.add(a)
+    const res = results.get(a)
+    if (!res) return r
+    return {
+      ...r,
+      NR_Brand_Forecast_Qty: res.status === NR_STATUS.OK ? res.qty : null,
+      NR_Brand_Forecast_Status: res.status,
+      NR_Brand_Forecast_Info: perBrandInfoOf(res),
+    }
+  })
+}
+
+export async function withPerBrandNonRecipeForecast(rows, { brand, allBrands, filters, isTarget, now = new Date() }) {
+  const articles = new Set()
+  for (const r of rows) {
+    if (!isTarget(r)) continue
+    const a = canonArticle(r['Item No.'])
+    if (a) articles.add(a)
+  }
+  if (!articles.size) return rows
+  const results = await perBrandNonRecipeForecasts({ articles, brand, allBrands, filters, now }).catch((err) => {
+    console.warn(`  [per-brand-forecast] ${brand}: ${String(err.message).slice(0, 200)}`)
+    return null
+  })
+  if (!results) return rows
+  return stampPerBrandForecast(rows, results, isTarget)
+}
+
+/* ========================================================================
+ * MC-CONSUMPTION NON-RECIPE ROWS — 10 Dec 2026.
+ *
+ * Creates non-recipe rows for articles a brand's shops consume (MC data)
+ * but that the warehouse never shipped to that brand (no outbound). These
+ * complement the outbound-based rows from nonRecipe.js.
+ * ======================================================================== */
+
+export async function nonRecipeRowsFromMcConsumption(brandCode, { allBrands, covered, outboundArticles }) {
+  const hist = await consumptionHistory(allBrands)
+  if (!hist?.byArticle) { console.warn(`  [mc-nr-rows] ${brandCode}: no consumption history`); return [] }
+  const [inAnyRecipe, names] = await Promise.all([
+    cube.recipeArticles().catch(() => new Set()),
+    cube.articleMaster().catch(() => new Map()),
+  ])
+  const already = covered ?? inAnyRecipe
+  const rows = []
+  for (const [article, brandMap] of hist.byArticle) {
+    if (already.has(article)) continue
+    if (outboundArticles.has(article)) continue
+    const brandData = brandMap.get(brandCode)
+    if (!brandData) continue
+    let hasData = false
+    for (const v of brandData.values()) {
+      if (typeof v === 'number' && Number.isFinite(v) && v !== 0) { hasData = true; break }
+    }
+    if (!hasData) continue
+    const known = names.get(article)
+    rows.push({
+      'Recipe Group': inAnyRecipe.has(article)
+        ? 'Recipe found no demand — from MC consumption'
+        : 'No recipe — from MC consumption',
+      'Recipe Kind': 'Non-recipe',
+      Item: known?.name || article,
+      'Item No.': article,
+      BU: known?.unit || '',
+      'Node Type': 'RAW',
+      Component_Forecast_Qty: null,
+      Component_Actual_Qty: null,
+    })
+  }
+  return rows
 }

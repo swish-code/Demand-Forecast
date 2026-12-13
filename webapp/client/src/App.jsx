@@ -675,7 +675,7 @@ const PAGES = [
       // Transaction Type and Transfer Status - see the note on Production.
       // Transfer type slicer removed 30 Nov 2026, on request, here and on
       // Stock Article and Production, with its three columns.
-      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferType', 'transferStatus', 'recipeKind', 'newArticle'],
+      slicers: ['location', 'date', 'item', 'nodeType', 'supply', 'channel', 'transferType', 'transferStatus', 'status', 'recipeKind', 'newArticle'],
     },
     {
       /*

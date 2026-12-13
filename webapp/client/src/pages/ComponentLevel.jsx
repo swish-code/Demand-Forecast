@@ -61,12 +61,12 @@ const TARGET_COVER = 1.25
 /**
  * The tooltip for a stock balance, naming the day it was actually read on.
  *
- * `Stock_As_At` is the window's last day whenever the inventory feed has one,
+ * `Stock_As_At` is the window’s last day whenever the inventory feed has one,
  * and the newest day it does hold when that day has not happened yet. The two
  * cases read differently and the reader needs to be able to tell them apart,
  * so the sentence changes rather than the number being quietly relabelled.
  */
-function asAtTitle(row, what = 'The shops’ closing stock') {
+function asAtTitle(row, what = "The shops’ closing stock") {
   const day = row?.Stock_As_At
   if (!day) return `${what} on the last day of the selected range.`
   return (
@@ -136,7 +136,7 @@ const COLUMNS = [
     render: (v) => (v ? <BrandTag code={v} /> : <span className="muted" title="Issued to the central kitchen or another internal destination, so it belongs to no single brand">–</span>),
   },
   /*
-   * Where the row's requirement comes from.
+   * Where the row’s requirement comes from.
    *
    * Two quite different things sit in this table: components a recipe asks for,
    * and articles the warehouse ships that no recipe mentions at all. They are
@@ -183,7 +183,7 @@ const COLUMNS = [
     width: 116,
     hiddenByDefault: true,
     /*
-     * Rendered from the row's own `Source` value, not derived here.
+     * Rendered from the row’s own `Source` value, not derived here.
      *
      * It used to test the recipe group inside the renderer and ignore the
      * value entirely — which looked identical on screen and exported an empty
@@ -207,9 +207,9 @@ const COLUMNS = [
    * The Responsible column was REMOVED on 22 Nov 2026, on request.
    *
    * It named the department a row was on the page for, and on a page already
-   * pinned to one department every row repeated that department's own name -
+   * pinned to one department every row repeated that department’s own name -
    * which is why it read as noise rather than information. The `+` cases it
-   * existed to surface, an article that is two departments' business, were a
+   * existed to surface, an article that is two departments’ business, were a
    * minority paying for a column on every row.
    *
    * The server-side stamp went with it. A value written onto every row and
@@ -267,7 +267,7 @@ const COLUMNS = [
    * What kind of thing the article is, from the Inventory Control article
    * master — the same list the category slicers elsewhere are fed from.
    *
-   * "Prepared" is this app's word, not the master's: a PURCHASING master has no
+   * "Prepared" is this app’s word, not the master’s: a PURCHASING master has no
    * category for something the kitchen makes rather than buys, and 359 of the
    * 389 PA items on this page are in that position. A dash would read as
    * missing data where "we make this" is the actual answer.
@@ -362,7 +362,7 @@ const COLUMNS = [
    * WHICH WAY THE PATH BESIDE IT RAN - 5 Dec 2026, on request.
    *
    * Read from the SAME leg the Path cell shows, so the two can never disagree,
-   * and relative to the page's own department rather than to any fixed brand:
+   * and relative to the page’s own department rather than to any fixed brand:
    * `Central Warehouse → BBT` is Outbound on Stock Article and would be
    * Inbound on a BBT page, from one movement record.
    *
@@ -374,7 +374,7 @@ const COLUMNS = [
    * only BUYS or only MAKES an article never sent or received it, and a
    * re-bin inside one cost centre is neither direction. Neither is hidden,
    * because the row is on the page for a responsibility reason that has
-   * nothing to do with this window's movements.
+   * nothing to do with this window’s movements.
    */
   {
     key: 'Transfer Type',
@@ -443,7 +443,7 @@ const COLUMNS = [
    * spillage, because none of those are in a recipe.
    *
    * This one is measured: what the warehouse and the kitchens actually issued to
-   * this brand's shops, in the article's own base unit.
+   * this brand’s shops, in the article’s own base unit.
    *
    * It is not totalled, and that is deliberate. Consumption belongs to an
    * article, while these rows are split by recipe group, so the figure sits on
@@ -536,15 +536,15 @@ const COLUMNS = [
      *
      * Two rules do the work, and they differ per side:
      *
-     *   forecast  SUMMED across an article's rows - the requirement really is
+     *   forecast  SUMMED across an article’s rows - the requirement really is
      *             split across recipe lines.
      *   outbound  taken ONCE per article, because the same per-article figure is
      *             stamped on every one of those rows. This is what stops the
      *             double-counting across recipe lines.
      *
      * Then a mean of per-article scores weighted by what moved - not a ratio of
-     * the two column totals, which would let one article's over-issue cancel
-     * another's under-issue and report a healthier figure than any single
+     * the two column totals, which would let one article’s over-issue cancel
+     * another’s under-issue and report a healthier figure than any single
      * article achieved. Each score is floored at 0, as `weightedScore` floors
      * them, so one pathological article cannot drag the mean below zero.
      *
@@ -607,10 +607,10 @@ const COLUMNS = [
    * whatever the kitchen had room for that week. That is why
    * `Outbound/PM Forecast` reads 42-96% across articles while ACC% beside it
    * sits at 92-99%. Scoring the forecast against consumption takes the
-   * kitchen's shipping behaviour out of the comparison, so what is left is the
-   * forecast's own error.
+   * kitchen’s shipping behaviour out of the comparison, so what is left is the
+   * forecast’s own error.
    *
-   * IT IS MEASURED, AND IT IS THE ONLY MEASURED THING HERE. Oracle's figure is
+   * IT IS MEASURED, AND IT IS THE ONLY MEASURED THING HERE. Oracle’s figure is
    * Opening + Transfers + Purchase - Closing + Usage, derived from a physical
    * count, so it carries waste, over-portioning and shrinkage. Neither PM
    * Actual nor Outbound can.
@@ -621,11 +621,11 @@ const COLUMNS = [
      *
      * The same recipe explosion as PM Forecast, stopped at prepared articles:
      * a shop receives and books `Marinated BBT Chicken tender (PA)`, not that
-     * article's own raw ingredients, which are consumed at the kitchen. The
-     * full explosion asks for both, so the prepared article's own requirement
+     * article’s own raw ingredients, which are consumed at the kitchen. The
+     * full explosion asks for both, so the prepared article’s own requirement
      * reads far too small beside its real usage.
      *
-     * Measured over October 2026, PA articles, this page's own formula:
+     * Measured over October 2026, PA articles, this page’s own formula:
      * 52.8% on the full explosion against 89.3% on this basis, all nine
      * brands. BBT alone moves 22.2% -> 93.6%.
      *
@@ -652,7 +652,7 @@ const COLUMNS = [
   {
     /*
      * PM THEORETICAL beside consumption - 2 Dec 2026, on request, Stock Article
-     * and the production pages. The server's `withPmTheoretical`: the figure
+     * and the production pages. The server’s `withPmTheoretical`: the figure
      * Variance Analysis shows (`level1ByArticle`), stamped once per article
      * per brand.
      */
@@ -676,7 +676,7 @@ const COLUMNS = [
   },
   /*
    * THE COMPLETE BREAKDOWN - 2 Dec 2026, Stock Article only. Consumption and
-   * MC Theoretical carry every PA down to its ingredients through MC's own PA
+   * MC Theoretical carry every PA down to its ingredients through MC’s own PA
    * recipe (server/mc/paBreakdown.js). The direct / from-PA split was shown as
    * three columns and removed the same day, on request; the split still rides
    * on the rows (`Shop_Consumption_Direct` scores PM Forecast (store)).
@@ -713,9 +713,9 @@ const COLUMNS = [
   {
     /*
      * STOCK ARTICLE ONLY - 1 Dec 2026. The Product mix forecast of RAW articles
-     * at Level 1 (what goes directly to stores), from the server's
-     * `rawL1ForecastByArticle`: Power BI's forecast method over every till PLU
-     * x MC's store recipe. Stamped once per article per brand.
+     * at Level 1 (what goes directly to stores), from the server’s
+     * `rawL1ForecastByArticle`: Power BI’s forecast method over every till PLU
+     * x MC’s store recipe. Stamped once per article per brand.
      */
     key: 'PM_Forecast_L1',
     label: 'PM Forecast (store)',
@@ -729,7 +729,7 @@ const COLUMNS = [
     render: (v, row) =>
       v === null || v === undefined ? (
         row?.PM_Forecast_L1_Pending ? (
-          <span className="muted" title="This brand's forecast is still being built (it reads Snowflake and MC). The page refreshes itself until it is in.">
+          <span className="muted" title="This brand’s forecast is still being built (it reads Snowflake and MC). The page refreshes itself until it is in.">
             building…
           </span>
         ) : (
@@ -774,8 +774,8 @@ const COLUMNS = [
      *   1 - |Forecast qty - Consumption| / MAX(the two)
      *
      * Scored per article in `stampSiteAcc` - forecast summed over the
-     * article's recipe rows against its one consumption figure - and shown on
-     * each of the article's rows.
+     * article’s recipe rows against its one consumption figure - and shown on
+     * each of the article’s rows.
      */
     key: 'SA_Cons_Acc',
     label: 'Consumption Acc%',
@@ -807,14 +807,14 @@ const COLUMNS = [
      *
      * Deliberately the SAME formula as `Site_Acc`, not a better one. The two
      * columns are meant to be read side by side - where this is higher, the
-     * gap in `Outbound/PM Forecast` was the kitchen's shipping and not the
+     * gap in `Outbound/PM Forecast` was the kitchen’s shipping and not the
      * forecast - and that comparison only holds while both are scored the same
      * way. WAPE was offered on 27 Nov 2026 and the current formula was kept.
      *
      * Worked out PER ARTICLE in `stampSiteAcc`, never per row: PM Forecast is
-     * split across an article's recipe lines while consumption is anchored
-     * once, so a row-by-row score would read one recipe line's requirement
-     * against the whole article's usage. That is the mistake that once made
+     * split across an article’s recipe lines while consumption is anchored
+     * once, so a row-by-row score would read one recipe line’s requirement
+     * against the whole article’s usage. That is the mistake that once made
      * Actual ACC% print 387.7%.
      */
     key: 'Cons_Acc',
@@ -841,7 +841,7 @@ const COLUMNS = [
   {
     /*
      * PRODUCT MIX FORECAST vs CONSUMPTION - 2 Dec 2026, on request. Two keys,
-     * one per page, because each scores the way its page's consumption column
+     * one per page, because each scores the way its page’s consumption column
      * beside it already does: the production pages the bounded score
      * (`Cons_Acc`'s), Stock Article 1 - SUM|F - A| / SUM A (`SA_Cons_Acc`'s).
      * Product mix forecast = `Component_Forecast_Qty`, every recipe level -
@@ -855,7 +855,7 @@ const COLUMNS = [
     hint:
       'How close the Product mix forecast (PM Forecast, every recipe level) came to what the shops actually used: 1 − |PM Forecast − Consumption| ÷ the larger of the two, per article — the same formula as Consumption/PM Forecast (PA) beside it, so the two bases can be compared. PM Forecast includes the raw ingredients of prepared articles, which the kitchen uses, not the shops, so it reads lower for those. The total is a mean weighted by what was used, leaving out 0% rows. Blank with no consumption on record or on a branch or day split.',
     render: (v, r) =>
-      // The negative-consumption filter's verdict first (2 Dec 2026).
+      // The negative-consumption filter’s verdict first (2 Dec 2026).
       negBadge(r) ??
       (v === null || v === undefined ? (
         <span className="muted" title="Nothing to score: no consumption on record, both sides are zero, or the view is split by day or by branch.">
@@ -897,32 +897,23 @@ const COLUMNS = [
     renderTotal: renderAccTotal,
   },
   {
-    /*
-     * NON-RECIPE FORECAST QTY - 3 Dec 2026, on request. Stock Article only, in
-     * the Shop consumption band. A new, independent forecast for the RAW
-     * articles no recipe names, one consolidated figure per article across the
-     * brands on screen (server/insights/nonRecipeRawForecast.js). The server
-     * stamps it on ONE row per article, so the total counts each article once.
-     * Nothing else on the page reads it.
-     */
-    key: 'NR_Forecast_Qty',
-    label: 'Non-Recipe Forecast Qty',
+    key: 'NR_Brand_Forecast_Qty',
+    label: 'NR Brand Forecast Qty',
     group: 'shopuse',
     autoWidth: true,
     num: true,
     total: 'sum',
     renderTotal: fmtQty,
     hint:
-      'Forecast for RAW articles no recipe names (gloves, cleaning, packaging no recipe lists), one figure per article across every brand on screen that stocks it - never split by brand or branch. For each of the six completed months before the window: shop consumption (MC) ÷ actual sales (KWD) of the brands that counted it. Weighted 5%, 10%, 10%, 15%, 25%, 35% from oldest to latest; a month with no count, no sales or not closed in MC is left out and the weights rescaled. × the window’s FORECAST sales (KWD, FORECAST (2): the run rate made before each day - never actual sales) of the same brands. “Insufficient History” with fewer than three usable months. ⚠ marks negative consumption or a month whose ratio is more than 3× from the median - shown, not corrected. Blank for recipe articles and on a day or branch split.',
+      "Per-brand consumption forecast for RAW articles this brand consumes but no recipe names for it. Same 6-month weighted method as Non-Recipe Forecast Qty, but using only this brand’s own shop consumption and sales. For mixed recipe/non-recipe articles (e.g. cups that have a recipe for some brands but not others), this is the forecast for the brands with no recipe.",
     render: (v, r) => {
-      const st = r?.NR_Forecast_Status
-      const info = r?.NR_Forecast_Info
-      if (!st) return <span className="muted" title="Not a non-recipe RAW article (or a day / branch split).">–</span>
+      const st = r?.NR_Brand_Forecast_Status
+      const info = r?.NR_Brand_Forecast_Info
+      if (!st) return <span className="muted" title="Not a per-brand non-recipe RAW article.">–</span>
       const lines = info
         ? [
-            info.constant !== null && info.constant !== undefined ? `Weighted constant ${Number(info.constant).toPrecision(4)} per KWD` : null,
-            info.forecastSales ? `Forecast sales KWD ${fmtQty(info.forecastSales)}` : null,
-            info.brands?.length ? `Brands: ${info.brands.join(', ')}` : null,
+            info.constant != null ? `Weighted constant: ${Number(info.constant).toPrecision(4)}` : null,
+            info.forecastSales != null ? `Forecast sales (KWD): ${fmtQty(info.forecastSales)}` : null,
             `Usable months: ${info.validMonths ?? 0} of 6`,
             ...(info.months ?? []).map((m) =>
               m.constant === null || m.constant === undefined
@@ -942,11 +933,108 @@ const COLUMNS = [
       )
     },
   },
+  {
+    key: 'NR_Brand_Forecast_Cons_Acc',
+    label: 'NR Brand Acc%',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    hint:
+      "1 − |NR Brand Forecast Qty − Consumption| ÷ Consumption. 100% is a perfect forecast. Blank where either value is missing or consumption is zero/negative.",
+    render: (v) => {
+      if (v == null) return <span className="muted">–</span>
+      return fmtPct(v, 1)
+    },
+    total: (list) => {
+      let wSum = 0, cSum = 0
+      for (const r of list) {
+        if (r?.NR_Brand_Forecast_Cons_Acc == null) continue
+        const c = r.Shop_Consumption ?? 0
+        if (!(c > 0)) continue
+        wSum += r.NR_Brand_Forecast_Cons_Acc * c
+        cSum += c
+      }
+      if (!(cSum > 0)) return null
+      return wSum / cSum
+    },
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
+  {
+    key: 'Final_Forecast_Qty',
+    label: 'Final Forecast Qty',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    strong: true,
+    total: 'sum',
+    renderTotal: fmtQty,
+    hint:
+      'The best available forecast for this article and brand. Recipe rows with non-zero MC Theoretical use the Product Mix forecast. Non-recipe rows, and recipe rows where MC Theoretical is zero across all brands (e.g. Swish Sunflower Oil), use the WH Forecast when available, otherwise the NR Brand Forecast. Exactly one source is selected per row; they are never added together.',
+    render: (v, r) => {
+      const src = r?.Final_Forecast_Source
+      if (v == null) return <span className="muted" title="No applicable forecast available.">–</span>
+      return <span title={src ? `Source: ${src}` : ''}>{fmtQty(v)}</span>
+    },
+  },
+  {
+    key: 'Final_Forecast_Acc',
+    label: 'Final Forecast Acc%',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    strong: true,
+    hint:
+      '1 − |Final Forecast Qty − Consumption| ÷ Consumption. Measures how close the selected forecast came to actual shop consumption. 100% is a perfect forecast. Blank where either value is missing or consumption is zero/negative.',
+    render: (v) => {
+      if (v == null) return <span className="muted">–</span>
+      return fmtPct(v, 1)
+    },
+    total: (list) => {
+      let wSum = 0, cSum = 0
+      for (const r of list) {
+        if (r?.Final_Forecast_Acc == null) continue
+        const c = r.Shop_Consumption ?? 0
+        if (!(c > 0)) continue
+        wSum += r.Final_Forecast_Acc * c
+        cSum += c
+      }
+      if (!(cSum > 0)) return null
+      return wSum / cSum
+    },
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
+  {
+    key: 'Final_Forecast_Adj_Acc',
+    label: 'Final Forecast Adj Acc%',
+    group: 'shopuse',
+    autoWidth: true,
+    num: true,
+    strong: true,
+    hint:
+      'Adjusted accuracy: for recipe rows, measures Final Forecast against MC Theoretical (1 - |Forecast - MC Theo| / MC Theo). Isolates our calculation accuracy from MC recipe errors. For non-recipe rows (no MC Theoretical), falls back to accuracy against consumption.',
+    render: (v) => {
+      if (v == null) return <span className="muted">–</span>
+      return fmtPct(v, 1)
+    },
+    total: (list) => {
+      let wSum = 0, cSum = 0
+      for (const r of list) {
+        if (r?.Final_Forecast_Adj_Acc == null) continue
+        const c = r.Shop_Consumption ?? 0
+        if (!(c > 0)) continue
+        wSum += r.Final_Forecast_Adj_Acc * c
+        cSum += c
+      }
+      if (!(cSum > 0)) return null
+      return wSum / cSum
+    },
+    renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
   /*
-   * MC THEORETICAL - its own band, 2 Dec 2026, on request: MC's own
+   * MC THEORETICAL - its own band, 2 Dec 2026, on request: MC’s own
    * theoretical (Potential COS, INP_SALES, the recipe MC posted each sale with)
    * and how close it came to Consumption. The server already stamps it on the
-   * article's consumption row (`Sys_Potential_COS`, the same MC read), so it
+   * article’s consumption row (`Sys_Potential_COS`, the same MC read), so it
    * is a column, not a new read. Two score keys, one per page, as for the
    * Product mix score above.
    */
@@ -1012,7 +1100,7 @@ const COLUMNS = [
   {
     /*
      * PRODUCT MIX ACC. ADJ. - 2 Dec 2026, on request: the Product mix score
-     * plus the gap MC's own theoretical leaves to 100%. MC at 95% adds 5
+     * plus the gap MC’s own theoretical leaves to 100%. MC at 95% adds 5
      * points: 85% + (100% - 95%) = 90%. An additional column; the Product mix
      * score itself is unchanged. Blank wherever either score is blank.
      */
@@ -1043,7 +1131,7 @@ const COLUMNS = [
   {
     /*
      * PRODUCT MIX ACC. ADJ. - 2 Dec 2026, on request: the Product mix score
-     * plus the gap MC's own theoretical leaves to 100%. MC at 95% adds 5
+     * plus the gap MC’s own theoretical leaves to 100%. MC at 95% adds 5
      * points: 85% + (100% - 95%) = 90%. An additional column; the Product mix
      * score itself is unchanged. Blank wherever either score is blank.
      */
@@ -1065,7 +1153,7 @@ const COLUMNS = [
         fmtPct(v, 1)
       ),
     total: (list) => {
-      // The two columns' own totals (3 Dec 2026), so the three agree.
+      // The two columns’ own totals (3 Dec 2026), so the three agree.
       const mix = simpleOfShown(list, 'SA_Mix_Cons_Acc', 'Mix_F_Basis', 'Mix_C_Basis')?.value
       const mc = weightedOfShown(list, 'SA_MC_Cons_Acc', 'MC_Theoretical', 'Shop_Consumption')?.value
       // Capped at 100% - 2 Dec 2026, on request.
@@ -1076,7 +1164,7 @@ const COLUMNS = [
   {
     key: 'Consumed_Qty',
     // Outbound, not "consumed" — asked for on 1 Sep 2026, and it is the more
-    // exact word. This is what left the warehouse for this brand's shops. What
+    // exact word. This is what left the warehouse for this brand’s shops. What
     // the shops then actually used is a different quantity nothing measures.
     label: 'Outbound',
     autoWidth: true,
@@ -1124,7 +1212,7 @@ const COLUMNS = [
                 ? `Nothing was issued to this brand. The warehouse does ship this article — ${fmtInt(row.Consumed_Elsewhere.qty)} units, mostly to ${row.Consumed_Elsewhere.destination} — but that is an internal transfer, not a shop, so it cannot be attributed to any brand. It reaches the shops later inside a prepared item.`
                 : row?.Consumed_Unknown
                   ? 'The warehouse has never issued this article, to this brand or anywhere else. The article code may not match, or it may be bought locally.'
-                  : "Counted on this article's largest line. Outbound belongs to an article, so it is shown once rather than repeated on every recipe that uses it — and it is not available at all when the table is split by branch."
+                  : "Counted on this article’s largest line. Outbound belongs to an article, so it is shown once rather than repeated on every recipe that uses it — and it is not available at all when the table is split by branch."
           }
         >
           –
@@ -1134,12 +1222,12 @@ const COLUMNS = [
       ),
   },
   /*
-   * The forecast dashboard's own three figures, banded together.
+   * The forecast dashboard’s own three figures, banded together.
    *
    * Forecast qty and Actual qty come out of the same recipe at the same
    * quantities, so the recipe cancels and the only difference between them is
    * which sales figure was multiplied by it — predicted or actual. Their
-   * accuracy is therefore the sales forecast's accuracy, and nothing to do with
+   * accuracy is therefore the sales forecast’s accuracy, and nothing to do with
    * the warehouse. Shading them as one block says so without a legend.
    */
   /*
@@ -1185,12 +1273,12 @@ const COLUMNS = [
      * it - asked for on 29 Sep 2026 so the two can be compared row by row.
      *
      * Forecast qty to the left multiplies forecast sales by what the recipes
-     * say each sale needs. This asks the warehouse forecast's question of the
+     * say each sale needs. This asks the warehouse forecast’s question of the
      * kitchens instead: for every dinar this brand sold, how much of this
      * article did the production sites have to issue? No recipe is consulted.
      *
      * Backtested on PA articles over four months, both methods on identical
-     * rows: 85.3% per article against the explosion's 64.8%, 89.8% against
+     * rows: 85.3% per article against the explosion’s 64.8%, 89.8% against
      * 70.7% by volume, and it removed a standing 24% UNDER-forecast. See
      * server/insights/siteForecast.js for the full measurements and for what
      * this method is NOT - it learns behaviour, not requirement.
@@ -1260,7 +1348,7 @@ const COLUMNS = [
     // Named for what it is rather than how it is built. "Forecast constant WH"
     // described the method; beside a column simply called "Forecast qty" what a
     // reader needs is the difference between them, which is where each figure
-    // came from — the recipes, or the warehouse's own history.
+    // came from — the recipes, or the warehouse’s own history.
     label: 'WH forecast',
     autoWidth: true,
     num: true,
@@ -1324,7 +1412,7 @@ const COLUMNS = [
       ),
   },
   /*
-   * The same measurement, against the warehouse's own forecast.
+   * The same measurement, against the warehouse’s own forecast.
    *
    * Accuracy beside it scores the recipe explosion: forecast sales multiplied
    * by what the recipes say each sale needs. This one scores the requirement
@@ -1344,7 +1432,7 @@ const COLUMNS = [
    * and well on ACC has a demand problem rather than a recipe problem.
    */
   /*
-   * How the day's sales went, not how this article's did.
+   * How the day’s sales went, not how this article’s did.
    *
    * One number per trading day — total actual sales against total forecast
    * sales — repeated on every row of that day, because that is what it is: a
@@ -1352,12 +1440,12 @@ const COLUMNS = [
    * point rather than a fault.
    *
    * It answers a different question from every other accuracy here. ACC% beside
-   * it is this article's own demand error; this is the trading day's. A day that
+   * it is this article’s own demand error; this is the trading day’s. A day that
    * went badly explains a whole column of poor article scores at once, and no
    * per-article figure can show you that.
    *
    * Split the table by Date in Build view and it varies by day. Left whole, it
-   * is the window's total, which is the same calculation over a longer period.
+   * is the window’s total, which is the same calculation over a longer period.
    */
   {
     key: 'Sales_Day_Accuracy',
@@ -1374,9 +1462,9 @@ const COLUMNS = [
       ),
     /*
      * Weighted over the days on screen (3 Dec 2026, on request): 1 − Σ|A − F| ÷
-     * Σ A, one record per day - every row of a day carries that day's figure.
-     * Unsplit, it is the window's own figure, as before. It took the first
-     * row's figure, which on a day split was whichever day sorted first.
+     * Σ A, one record per day - every row of a day carries that day’s figure.
+     * Unsplit, it is the window’s own figure, as before. It took the first
+     * row’s figure, which on a day split was whichever day sorted first.
      */
     total: (list) => {
       const seen = new Set()
@@ -1414,7 +1502,7 @@ const COLUMNS = [
         <AccPct value={v} dir={r?.Sales_Acc_Dir} />
       ),
     /*
-     * The totals compared, not the average of the rows' scores.
+     * The totals compared, not the average of the rows’ scores.
      *
      * Averaging gave a figure nothing else on screen could produce: two rows at
      * 99.0% and 92.6% averaged to 95.8%, while the column totals directly above
@@ -1526,7 +1614,7 @@ const COLUMNS = [
      */
     /*
      * Weighted by the forecast it divides by (3 Dec 2026, on request; it was
-     * the plain mean of the rows' ratios): Σ(ratio × F) ÷ Σ F, one per article,
+     * the plain mean of the rows’ ratios): Σ(ratio × F) ÷ Σ F, one per article,
      * which is Σ Outbound ÷ Σ Forecast where the stock rule did not fire.
      */
     total: (list) => {
@@ -1695,7 +1783,7 @@ const COLUMNS = [
           –
         </span>
       ) : (
-        <span title="Forecast qty minus WH forecast. Positive means the recipe explosion asks for more than the warehouse's own history does.">
+        <span title="Forecast qty minus WH forecast. Positive means the recipe explosion asks for more than the warehouse’s own history does.">
           {fmtVariance(v)}
         </span>
       ),
@@ -1928,7 +2016,7 @@ const COLUMNS = [
    * Two things it does not do, both deliberate and both in the tooltip. It does
    * not move with the date slicer, because an open PO has no "as at" date - it
    * is the book as it stands, the same way Outbound MTD is a fixed window. And
-   * it does not tie to the Inventory Control dashboard's own pending-PO figure;
+   * it does not tie to the Inventory Control dashboard’s own pending-PO figure;
    * `server/insights/openPo.js` records why, and why that measure could not be
    * read per article at all.
    */
@@ -1951,7 +2039,7 @@ const COLUMNS = [
           –
         </span>
       ) : (
-        <span title="Units ordered from suppliers and not yet received, in the article's base unit. From the Inventory Control model's own [CC Open PO Qty] measure, which nets deliveries off through the PO lifecycle. Warehouse locations only, counting POs raised on or before the end of the selected range.">
+        <span title="Units ordered from suppliers and not yet received, in the article’s base unit. From the Inventory Control model’s own [CC Open PO Qty] measure, which nets deliveries off through the PO lifecycle. Warehouse locations only, counting POs raised on or before the end of the selected range.">
           {fmtQty(v)}
         </span>
       ),
@@ -2009,8 +2097,8 @@ const COLUMNS = [
       "— or, where that day has not happened yet, on the most recent day the " +
       "inventory feed has reported. Stock is a balance, so a future day has none " +
       "of its own and the latest known one is the only figure that can be acted " +
-      "on; the cell says which day it came from. This is the shops' own stock, " +
-      "not the warehouse's, and it is never used in any warehouse calculation.",
+      "on; the cell says which day it came from. This is the shops’ own stock, " +
+      "not the warehouse’s, and it is never used in any warehouse calculation.",
     autoWidth: true,
     num: true,
     /*
@@ -2025,7 +2113,7 @@ const COLUMNS = [
      * floating outside it.
      *
      * The group is a heading, not a claim that these figures are
-     * interchangeable. Store SOH is the shops' stock and cannot be issued by the
+     * interchangeable. Store SOH is the shops’ stock and cannot be issued by the
      * warehouse; every tooltip in the group says which side it describes.
      */
     group: 'whstock',
@@ -2035,7 +2123,7 @@ const COLUMNS = [
       v === null || v === undefined ? (
         <span
           className="muted"
-          title="No closing-stock reading for this article in these brands' shops. That is not the same as zero stock — it means nothing is known, so nothing is claimed."
+          title="No closing-stock reading for this article in these brands’ shops. That is not the same as zero stock — it means nothing is known, so nothing is claimed."
         >
           –
         </span>
@@ -2055,7 +2143,7 @@ const COLUMNS = [
          * Stock is a balance, and the inventory feed only reaches yesterday -
          * so a range ending today or later is answered with the newest reading
          * there is. Saying so is the whole point: a figure shown against a
-         * future month is today's shelf, not a prediction of that month's, and
+         * future month is today’s shelf, not a prediction of that month’s, and
          * nothing else on the row would tell the reader which.
          */
         <span title={asAtTitle(r)}>{fmtQty(v)}</span>
@@ -2063,7 +2151,7 @@ const COLUMNS = [
   },
   {
     /*
-     * How many days of intake the shops' shelf is currently worth.
+     * How many days of intake the shops’ shelf is currently worth.
      *
      *   Combined Purchase = Purchase Qty + Transfer In Qty, over the selected
      *                       range, summed across the shops in scope
@@ -2110,7 +2198,7 @@ const COLUMNS = [
      * Stock in months of demand, because raw stock says nothing on its own.
      *
      * Ten thousand units is a fortnight of one article and two years of
-     * another. Dividing by the article's own monthly requirement is what makes
+     * another. Dividing by the article’s own monthly requirement is what makes
      * the column comparable down its length.
      */
     key: 'Stock_Cover',
@@ -2203,8 +2291,8 @@ const COLUMNS = [
  * shading only works if they are adjacent to begin with.
  *
  * The two that follow belong to neither. Outbound MTD is a different window
- * entirely, and ACC compares across the groups — the recipe's forecast against
- * the warehouse's issue — so putting it inside either would claim it belongs
+ * entirely, and ACC compares across the groups — the recipe’s forecast against
+ * the warehouse’s issue — so putting it inside either would claim it belongs
  * to one of them.
  *
  * Editing this list is how the table is rearranged; the definitions below can
@@ -2242,7 +2330,7 @@ const COLUMN_ORDER = [
   // What has been bought and not yet arrived. After the balances, because it
   // looks forward rather than reporting a balance.
   'Open_PO_Qty',
-  // What the shops hold, immediately after the warehouse's own readings so the
+  // What the shops hold, immediately after the warehouse’s own readings so the
   // two stock figures can be compared without looking away. Last of the Stock
   // group: the four planning settings that used to follow it now live in the
   // Replenishment Planning table, where they are acted on.
@@ -2250,7 +2338,7 @@ const COLUMN_ORDER = [
   // The same figure divided by the rate the shops take stock in — kept beside
   // its own numerator so the ratio can be checked without looking away.
   'Store_DTL',
-  // What the shops' stock implies should be sent. Read left to right the four
+  // What the shops’ stock implies should be sent. Read left to right the four
   // blocks are: what was needed, what moved, what is in stock and on order,
   // what to do about it.
   'Stock_Cover',
@@ -2352,7 +2440,6 @@ const NO_WAREHOUSE_COLUMNS = new Set([
   'Actual_Variance',
   'New_Variance',
   'Actual_Accuracy',
-  'Status',
   'Category',
 ])
 
@@ -2485,9 +2572,9 @@ function BandChart({ label, bands, counts, active, total, onPick, split = null }
   )
 }
 
-/** Mirrors the report's COMPONENT LEVEL page. */
+/** Mirrors the report’s COMPONENT LEVEL page. */
 /*
- * Whether this row's requirement came from a recipe at all.
+ * Whether this row’s requirement came from a recipe at all.
  *
  * Declared above the component, not merely at column zero inside it. Sitting
  * unindented among the other helpers made it look like module scope while it
@@ -2550,7 +2637,7 @@ const HELP = {
     },
     {
       term: 'Store SOH',
-      text: "What the shops of the brands on screen are holding, added together. The shops' stock, not the warehouse's.",
+      text: "What the shops of the brands on screen are holding, added together. The shops’ stock, not the warehouse’s.",
       formula:
         'Closing stock qty in the inventory model, shop locations only, on the LAST day of the selected range.',
       example:
@@ -2626,7 +2713,7 @@ const HELP = {
     },
   ],
   /*
-   * The production pages' measured half. Written to be read straight after
+   * The production pages’ measured half. Written to be read straight after
    * `fcst` above, because the whole point of the two bands is the comparison.
    */
   siteout: [
@@ -2664,7 +2751,7 @@ const HELP = {
       text: 'What this brand’s shops actually used of this article, from MC’s stock counts — the only quantity on this page that includes waste, over-portioning and shrinkage. At every recipe level, like Forecast qty: what the shops counted of the article itself, plus its share of the prepared (PA) articles they used, carried down through MC’s own production recipe for each PA.',
       formula: 'Counted: opening stock + transfers in and out + purchases + usage − closing stock. Plus, for each PA the shops used: PA consumption × this article per unit of the PA.',
       example:
-        'Known per calendar MONTH, never per day: a part-month window is answered with the whole months it touches and the month in progress stays blank until the count closes — “not counted yet”, never zero. Split or filtered by branch, it is that branch’s own count. Catering is included.',
+        'Known per calendar MONTH, never per day: a part-month window is answered with the whole months it touches and the month in progress stays blank until the count closes — "not counted yet", never zero. Split or filtered by branch, it is that branch’s own count. Catering is included.',
     },
     {
       term: 'Forecast / Cons acc%',
@@ -2680,7 +2767,7 @@ const HELP = {
     },
   ],
   /*
-   * MC's own theoretical - 2 Dec 2026, on request: a band of its own beside
+   * MC’s own theoretical - 2 Dec 2026, on request: a band of its own beside
    * Shop consumption.
    */
   mctheo: [
@@ -2784,7 +2871,7 @@ Step 3 — multiply by the forecast sales for the dates on screen.`,
  *
  * The recipe-group test is a DEFAULT: it asks whether the row was stamped
  * "No recipe - from outbound" when appended, which every FM article is,
- * because no forecast brand's explosion can produce one. The server looks
+ * because no forecast brand’s explosion can produce one. The server looks
  * those up in the recipe master and sets `Recipe Kind` where a recipe really
  * does name the article - see `withFmArticles`. One test, in two places, so
  * the badge and the slicer cannot disagree.
@@ -2809,7 +2896,7 @@ const fromRecipe = (r) =>
  * under-issuing count as the same size of miss.
  *
  * Defined in ONE place because it is computed twice - once per row, and again on
- * a folded row's own totals - and two copies would eventually disagree.
+ * a folded row’s own totals - and two copies would eventually disagree.
  *
  * Every blank is a refusal to state something the data cannot support:
  *
@@ -2841,7 +2928,7 @@ const fromRecipe = (r) =>
  *
  * Two rules, and they differ per side:
  *
- *   forecast  SUMMED across the article's rows. The recipe forecast really is
+ *   forecast  SUMMED across the article’s rows. The recipe forecast really is
  *             split across recipe lines; the site forecast sits on one row and
  *             the others contribute nothing, so the same sum is correct for both.
  *   outbound  taken ONCE per article, because the same per-article figure is
@@ -2849,7 +2936,7 @@ const fromRecipe = (r) =>
  *             double-counting across recipe lines.
  *
  * Then a mean weighted by what moved - not a ratio of the two column totals,
- * which would let one article's over-issue cancel another's under-issue and
+ * which would let one article’s over-issue cancel another’s under-issue and
  * report a figure no article achieved.
  *
  * Articles scoring exactly 0% are left out, on request - see the loop for why
@@ -2912,7 +2999,7 @@ const siteAccTotal = (list, key) => {
 }
 
 /**
- * The Consumption/PM Forecast column's footer - 29 Nov 2026.
+ * The Consumption/PM Forecast column’s footer - 29 Nov 2026.
  *
  * Deliberately NOT `weightedScore(list, 'Cons_Acc', ...)`. The row scores are
  * blank on every row of an article but its anchor, so a mean over the column
@@ -2923,7 +3010,7 @@ const siteAccTotal = (list, key) => {
  *
  * Two rules, differing per side:
  *
- *   forecast     SUMMED across the article's rows. The requirement really is
+ *   forecast     SUMMED across the article’s rows. The requirement really is
  *                split across recipe lines.
  *   consumption  SUMMED as well, and that is correct rather than sloppy: the
  *                server anchors it on ONE row per article per brand, so the
@@ -2938,7 +3025,7 @@ const siteAccTotal = (list, key) => {
  * accuracy for an absence of evidence.
  */
 // `basis`: 'pa' scores PM Forecast (PA); 'mix' (2 Dec 2026) the Product mix
-// forecast; 'mc' (2 Dec 2026) MC's own theoretical.
+// forecast; 'mc' (2 Dec 2026) MC’s own theoretical.
 const consAccTotal = (list, basis = 'pa') => {
   const seen = new Map()
   for (const r of list) {
@@ -2992,7 +3079,7 @@ const consAccTotal = (list, basis = 'pa') => {
   return weight > 0 ? sum / weight : null
 }
 /**
- * Stock Article's Consumption Acc% footer: the same rule as `consAccTotal`,
+ * Stock Article’s Consumption Acc% footer: the same rule as `consAccTotal`,
  * scored on the full Product mix Forecast qty instead of the PA basis.
  */
 // `basis`: 'l1' scores PM Forecast (store); 'mix' (2 Dec 2026) Product mix
@@ -3057,19 +3144,14 @@ const simpleOfShown = (list, key, fKey, rKey) => {
 // A function declaration, not a const: the column list near the top of this
 // file reads it while the module loads, before a const here would exist.
 function renderAccTotal(t) {
-  return t ? (
-    <AccPct
-      value={t.value}
-      dir={t.direction}
-      title={t.method === 'simple' ? `Simple average of ${t.count} articles (each counts once, scores floored at 0%)` : `Weighted by volume over ${t.count} scored`}
-    />
-  ) : (
-    '–'
-  )
+  if (!t) return '–'
+  const v = typeof t === 'number' ? t : t.value
+  if (v === null || v === undefined) return '–'
+  return fmtPct(v, 1)
 }
 
 /**
- * The production pages' Outbound/Forecast and site Acc% totals with their
+ * The production pages’ Outbound/Forecast and site Acc% totals with their
  * direction (3 Dec 2026): the value is `siteAccTotal`'s, unchanged (weighted by
  * what moved, 0% rows left out); the arrow is Σ forecast against Σ outbound
  * over the same articles.
@@ -3098,7 +3180,7 @@ const siteAccTotalDir = (list, key) => {
   return { value, direction: n ? direction(F, O) : null, count: n }
 }
 
-/** The warehouse forecast a row's WH ACC% was scored on. */
+/** The warehouse forecast a row’s WH ACC% was scored on. */
 const whForecastOf = (r) => r?.WH_Forecast_Unrounded ?? r?.WH_Constant_Forecast_Qty ?? null
 /**
  * A volume-weighted score total (weighted by outbound, one per article, as
@@ -3180,7 +3262,7 @@ const saConsAccTotal = (list, basis = 'l1') => {
   return A > 0 ? 1 - gap / A : null
 }
 /**
- * The negative-consumption filter's helpers - 2 Dec 2026.
+ * The negative-consumption filter’s helpers - 2 Dec 2026.
  *
  * `Neg_Excl` is stamped by the server on every row of an article that had
  * negative consumption in at least one branch of a brand in a month of the
@@ -3225,7 +3307,7 @@ function mergeNegExcl(a, b) {
   return { months: Math.max(a.months ?? 0, b.months ?? 0), caught }
 }
 /**
- * The share of a row's forecast the rule sets aside. The server measures it on
+ * The share of a row’s forecast the rule sets aside. The server measures it on
  * the unrounded forecast; the production pages score the rounded one, so the
  * same SHARE is taken off that.
  */
@@ -3305,6 +3387,7 @@ export function ComponentLevel({
    */
   const [negMode, setNegMode] = useState('include')
   const excludeNeg = negMode === 'exclude'
+  const negOnly = negMode === 'only'
 
   const grain = useMemo(
     () =>
@@ -3334,7 +3417,7 @@ export function ComponentLevel({
   const rows = data?.rows ?? []
 
   /*
-   * Stock Article: while any brand's PM Forecast (L1 RAW) is still being built
+   * Stock Article: while any brand’s PM Forecast (L1 RAW) is still being built
    * on the server, ask again every 30 seconds until it is in (1 Dec 2026) -
    * a cold build takes up to two minutes a brand, and the table is not held
    * for it.
@@ -3359,7 +3442,7 @@ export function ComponentLevel({
    * the same footing, and that is what accuracy is computed from.
    */
   /*
-   * The day's sales, forecast against actual, keyed by date.
+   * The day’s sales, forecast against actual, keyed by date.
    *
    * Comes down with the rows from the same request, so it is always the same
    * window and the same brands as the table it sits beside.
@@ -3371,7 +3454,7 @@ export function ComponentLevel({
       if (!t) return null
       const actual = Number(t.actual) || 0
       const forecast = Number(t.forecast) || 0
-      // The report's own shape: 1 − |variation|, divided by what actually sold.
+      // The report’s own shape: 1 − |variation|, divided by what actually sold.
       // No sales means no answer — a forecast against nothing is not a hit.
       if (actual <= 0) return null
       return 1 - Math.abs(actual - forecast) / actual
@@ -3384,7 +3467,7 @@ export function ComponentLevel({
       const d = r.Date ? String(r.Date).slice(0, 10) : null
       return d && byDate.has(d) ? byDate.get(d) : whole
     }
-    // The day's two totals, for the direction and the weighted total (3 Dec 2026).
+    // The day’s two totals, for the direction and the weighted total (3 Dec 2026).
     get.figures = (r) => {
       const d = r.Date ? String(r.Date).slice(0, 10) : null
       const t = d && byDate.has(d) ? sales?.byDate?.[d] : sales?.total
@@ -3396,7 +3479,7 @@ export function ComponentLevel({
 
   const priced = useMemo(() => {
     /*
-     * Keyed on the article number, or on the name when there isn't one.
+     * Keyed on the article number, or on the name when there isn’t one.
      *
      * All 941 PREP steps have a blank `Item No.` — a kitchen step is not
      * something the ERP stocks — and they were being skipped here entirely.
@@ -3463,7 +3546,7 @@ export function ComponentLevel({
        */
       if (r.WH_Constant_Forecast_Qty !== null && r.WH_Constant_Forecast_Qty !== undefined) {
         /*
-         * The engine's figure, not the package figure.
+         * The engine’s figure, not the package figure.
          *
          * WH ACC% compares the forecast with what the warehouse issued. Once
          * the displayed forecast is rounded up to a whole pack, scoring against
@@ -3546,14 +3629,14 @@ export function ComponentLevel({
        * recipe cancels: the only thing that differs is which sales figure was
        * multiplied by it. Forecast qty uses the sales we predicted, Implied by
        * sales uses the sales that happened. The gap between them is the sales
-       * forecast's error, expressed in this article's own unit.
+       * forecast’s error, expressed in this article’s own unit.
        *
        * That makes it the one accuracy on the row that is not about the
        * warehouse at all — and the only one a better sales forecast would move.
        */
       const implied = held?.implied ?? null
       /*
-       * Divided by the actual, matching the report's own measure.
+       * Divided by the actual, matching the report’s own measure.
        *
        *   Variation % MTD = DIVIDE(ActualSales - MonthRunrate, ActualSales)
        *
@@ -3566,7 +3649,7 @@ export function ComponentLevel({
        * The rough edge is inherited: with actual on the bottom, a forecast more
        * than twice the actual scores below zero, and an actual of zero has no
        * answer at all. The first is clamped to zero, the second left blank —
-       * DIVIDE's fallback would call it 0% variation, i.e. a perfect forecast
+       * DIVIDE’s fallback would call it 0% variation, i.e. a perfect forecast
        * against sales that never happened, which is the one reading that is
        * certainly wrong.
        */
@@ -3580,7 +3663,7 @@ export function ComponentLevel({
       const salesAccuracy = salesClose
 
       /*
-       * Does this row hold the article's warehouse figures, or point at another?
+       * Does this row hold the article’s warehouse figures, or point at another?
        */
       const carriesWarehouse =
         (r.Consumed_Qty !== null && r.Consumed_Qty !== undefined) ||
@@ -3645,8 +3728,8 @@ export function ComponentLevel({
          * warehouse figures, because its three inputs do not share a row.
          * Actual qty is per recipe line - an article used by eleven products
          * has eleven of them - while Store SOH and Outbound are anchored once
-         * per article. Computed row by row it would have read one recipe line's
-         * actual against the whole article's outbound, which is the mistake
+         * per article. Computed row by row it would have read one recipe line’s
+         * actual against the whole article’s outbound, which is the mistake
          * that made Actual ACC% print 387.7% in September.
          *
          * `held.implied` is that per-article sum of Actual qty and
@@ -3665,7 +3748,7 @@ export function ComponentLevel({
           ? whAccuracy(score(held?.wh ?? null), held?.wh ?? null, r.Store_SOH, r.Stock_Covered)
           : null,
         // So the column can say WHY a row reads 100%.
-        // The server's answer where it sent one - see `ruleFired`. An account
+        // The server’s answer where it sent one - see `ruleFired`. An account
         // that may not see the quantity still gets the dot that explains the
         // 100%, which is the whole point of sending the boolean.
         WH_Acc_Covered:
@@ -3738,7 +3821,7 @@ export function ComponentLevel({
    * something you can see and act on.
    *
    * Accuracy is not summed — it is a ratio, and adding ratios is meaningless.
-   * A group covering one article keeps that article's score, which is already
+   * A group covering one article keeps that article’s score, which is already
    * measured across every recipe group it appears in. A group that has merged
    * several articles is re-scored on its own totals, which is the only figure
    * that matches what the row now shows.
@@ -3765,15 +3848,15 @@ export function ComponentLevel({
    *
    * Site outbound is an article-level fact - the server can only ever read it
    * per article, never per recipe line - and it is already repeated on each of
-   * the article's rows. The score beside it has to be built the same way, or the
+   * the article’s rows. The score beside it has to be built the same way, or the
    * two columns describe different things on the same line.
    *
    * WHY IT IS NOT SCORED FROM THE ROW'S OWN FORECAST
    *
    * A row is one article within one recipe group, so its forecast is a SHARE of
-   * the requirement while the outbound beside it is the whole article's. An
+   * the requirement while the outbound beside it is the whole article’s. An
    * article with lines of 100, 50 and 30 against 300 issued would score three
-   * different, all-wrong numbers. Summing the article's forecast first is what
+   * different, all-wrong numbers. Summing the article’s forecast first is what
    * makes the comparison legitimate.
    *
    * This replaced a first attempt on 29 Sep 2026 that blanked the column
@@ -3786,7 +3869,7 @@ export function ComponentLevel({
    * THE KEY
    *
    * Brand joins the article in the key when the table is split by brand, because
-   * outbound is read per brand in the server's fan-out - two brands' rows for one
+   * outbound is read per brand in the server’s fan-out - two brands’ rows for one
    * article carry two different figures and must not be pooled.
    *
    * Date is different: outbound is a single figure for the whole selected range
@@ -3800,7 +3883,7 @@ export function ComponentLevel({
   const stampSiteAcc = useCallback(
     (rows) => {
       /*
-       * SHARED SINCE 2 DEC 2026: Stock Article's consumption block now scores
+       * SHARED SINCE 2 DEC 2026: Stock Article’s consumption block now scores
        * the production pages too (Production, Swish Bakery and the other site
        * pages), on request - one Forecast / Cons acc%, Adjusted acc% and MC
        * Acc% for every page, on the complete (every level) consumption.
@@ -3809,7 +3892,7 @@ export function ComponentLevel({
         /*
          * CONSUMPTION ON STOCK ARTICLE - 1 Dec 2026, on request.
          *
-         * This column ONLY. The page's standing instruction not to change is
+         * This column ONLY. The page’s standing instruction not to change is
          * lifted for `Shop_Consumption` and for nothing else: `Site_Acc` keeps
          * the pinned behaviour described above, and `PM_Forecast_PA` and
          * `Cons_Acc` stay filtered out below, so the score and its basis are
@@ -3823,8 +3906,8 @@ export function ComponentLevel({
          * are properties of the figure and not of the page. Oracle knows
          * consumption per article per brand per calendar MONTH and no finer:
          * split by day and there is nothing to apportion, split by branch and
-         * one brand's whole usage would land on whichever branch happens to
-         * hold the anchor row and read as that branch's own.
+         * one brand’s whole usage would land on whichever branch happens to
+         * hold the anchor row and read as that branch’s own.
          */
         // The columns this branch places, all blank together.
         const blankSA = {
@@ -3849,11 +3932,16 @@ export function ComponentLevel({
           Shop_Consumption_Direct: null,
           Shop_Consumption_Derived: null,
           MC_Theoretical_Derived: null,
+          Final_Forecast_Qty: null,
+          Final_Forecast_Source: null,
+          Final_Forecast_Acc: null,
+          Final_Forecast_Adj_Acc: null,
+          Final_Forecast_Dir: null,
         }
         if (visibleDims.includes('Date')) return rows.map((r) => ({ ...r, ...blankSA }))
         /*
          * BY BRANCH - 2 Dec 2026, on request. The server now sends PM Forecast
-         * (store) and MC's consumption and theoretical per article per branch,
+         * (store) and MC’s consumption and theoretical per article per branch,
          * so a Location split is scored like the brand view with the branch in
          * the key. PM Theoretical is a brand figure and stays blank; the
          * negative-consumption filter works on brand-months, so it is not
@@ -3862,8 +3950,8 @@ export function ComponentLevel({
         const byLoc = visibleDims.includes('LocationID')
         /*
          * Anchored on ONE row per article, exactly as the server anchors it,
-         * so the column's `total: 'sum'` counts each article once. Brand joins
-         * the key only when the table is split by brand - two brands' rows for
+         * so the column’s `total: 'sum'` counts each article once. Brand joins
+         * the key only when the table is split by brand - two brands’ rows for
          * one article carry two different figures and must not be pooled.
          */
         const byBrand = visibleDims.includes('CHAINID')
@@ -3886,11 +3974,15 @@ export function ComponentLevel({
         // forecast (on every row, summed per article) for their own scores.
         const theo = new Map()
         const mix = new Map()
-        const mcTheo = new Map() // MC's own theoretical, anchored with consumption
-        // The negative-consumption rule's set-asides and why (2 Dec 2026).
+        const mixRounded = new Map() // rounded Component_Forecast_Qty, for Final_Forecast_Qty
+        const mcTheo = new Map() // MC’s own theoretical, anchored with consumption
+        const whFc = new Map()  // WH forecast per article, for Final_Forecast_Qty
+        const nrBrand = new Map() // NR Brand forecast per article, for Final_Forecast_Qty
+        // The negative-consumption rule’s set-asides and why (2 Dec 2026).
         const mixEx = new Map()
         const consEx = new Map()
         const negInfo = new Map()
+        const obMap = new Map()
         for (const r of rows) {
           const key = keyOf(r)
           if (!key) continue
@@ -3901,18 +3993,26 @@ export function ComponentLevel({
             if (r.Neg_Excl_Fc !== null && r.Neg_Excl_Fc !== undefined)
               mixEx.set(key, (mixEx.get(key) ?? 0) + (Number(r.Neg_Excl_Fc) || 0))
           }
+          if (r.Site_Outbound_Qty != null && !obMap.has(key))
+            obMap.set(key, Number(r.Site_Outbound_Qty) || 0)
           if (r.Sys_Potential_COS !== null && r.Sys_Potential_COS !== undefined)
             mcTheo.set(key, (mcTheo.get(key) ?? 0) + Number(r.Sys_Potential_COS))
           if (r.Sys_Potential_Derived !== null && r.Sys_Potential_Derived !== undefined)
             mcDerived.set(key, (mcDerived.get(key) ?? 0) + Number(r.Sys_Potential_Derived))
           if (!byLoc && r.PM_Theoretical !== null && r.PM_Theoretical !== undefined)
             theo.set(key, (theo.get(key) ?? 0) + Number(r.PM_Theoretical))
-          if (r.Component_Forecast_Qty !== null && r.Component_Forecast_Qty !== undefined)
+          if (r.Component_Forecast_Qty !== null && r.Component_Forecast_Qty !== undefined) {
             mix.set(key, (mix.get(key) ?? 0) + (Number(r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty) || 0))
+            mixRounded.set(key, (mixRounded.get(key) ?? 0) + (Number(r.Component_Forecast_Qty) || 0))
+          }
           if (r.PM_Forecast_L1 !== null && r.PM_Forecast_L1 !== undefined)
             forecast.set(key, (forecast.get(key) ?? 0) + Number(r.PM_Forecast_L1))
           if (r.PM_Forecast_L1_Adj !== null && r.PM_Forecast_L1_Adj !== undefined)
             adjusted.set(key, (adjusted.get(key) ?? 0) + Number(r.PM_Forecast_L1_Adj))
+          if (r.WH_Constant_Forecast_Qty != null)
+            whFc.set(key, (whFc.get(key) ?? 0) + (Number(r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty) || 0))
+          if (r.NR_Brand_Forecast_Qty != null)
+            nrBrand.set(key, (nrBrand.get(key) ?? 0) + (Number(r.NR_Brand_Forecast_Qty) || 0))
           if (r.Sys_Consumption === null || r.Sys_Consumption === undefined) continue
           used.set(key, (used.get(key) ?? 0) + Number(r.Sys_Consumption))
           usedDirect.set(key, (usedDirect.get(key) ?? 0) + Number(r.Sys_Consumption_Direct ?? r.Sys_Consumption))
@@ -3927,7 +4027,7 @@ export function ComponentLevel({
           /*
            * Forecast, consumption and score on ONE row per article (reported 1
            * Dec 2026: a score on a row without its consumption reads as
-           * nonsense). Score: 1 - |F - A| / A, the footer's formula for one
+           * nonsense). Score: 1 - |F - A| / A, the footer’s formula for one
            * article; blank outside RAW Level 1 or with nothing consumed.
            */
           const t = key ? theo.get(key) : undefined
@@ -3945,7 +4045,7 @@ export function ComponentLevel({
           const score = !(mt > 0) ? null : f === undefined || total === undefined || !(total > 0) ? null : 1 - Math.abs(f - total) / total
           /*
            * The negative-consumption filter (2 Dec 2026). Include: the figures
-           * as they are. Exclude: the caught brand-months' forecast and
+           * as they are. Exclude: the caught brand-months’ forecast and
            * consumption set aside - all of it for a one-month, one-brand view,
            * so the article leaves the score entirely. Display only.
            */
@@ -3974,6 +4074,25 @@ export function ComponentLevel({
               : needsWhFallback || cBasis === undefined || !(cBasis > 0) ? null : mBasis / cBasis
           const mcScore = noMcTheo || total === undefined || !(total > 0) ? null : 1 - Math.abs(mt - total) / total
           const mcRatioV = noMcTheo || total === undefined || !(total > 0) ? null : mt / total
+          // Final Forecast: select the best available forecast per row.
+          // Recipe rows (with non-zero MC_Theoretical) → Product Mix;
+          // otherwise (non-recipe, or recipe with zero MC_Theoretical across all brands) → WH, then NR Brand.
+          const isRecipeRow = fromRecipe(r)
+          const articleHasMcTheo = mt > 0
+          const useProductMix = isRecipeRow && articleHasMcTheo
+          const artWh = whFc.get(key)
+          const artNr = nrBrand.get(key)
+          const artMix = mix.get(key)
+          const finalQty = useProductMix
+            ? (artMix ?? null)
+            : artWh != null ? artWh : artNr ?? null
+          const finalSource = useProductMix
+            ? 'Product Mix'
+            : artWh != null ? 'WH Forecast' : artNr != null ? 'NR Brand' : null
+          const ob = obMap.get(key)
+          const finalRef = neg && ob != null && ob > 0 ? ob : total
+          const finalAcc = finalQty != null && finalRef != null && finalRef > 0
+            ? 1 - Math.abs(finalQty - finalRef) / finalRef : null
           return {
             ...r,
             Shop_Consumption: total ?? null,
@@ -4001,6 +4120,17 @@ export function ComponentLevel({
             // PRODUCT MIX ACC. ADJ. (2 Dec 2026): mix score + (100% - MC score).
             // Capped at 100% (2 Dec 2026, on request).
             SA_Mix_Adj: mixScore === null || mcScore === null ? null : Math.min(1, mixScore + (1 - mcScore)),
+            NR_Brand_Forecast_Cons_Acc: r.NR_Brand_Forecast_Qty != null && total != null && total > 0
+              ? 1 - Math.abs(r.NR_Brand_Forecast_Qty - total) / total : null,
+            NR_Brand_Forecast_Cons_Dir: r.NR_Brand_Forecast_Qty != null && total != null && total > 0
+              ? direction(r.NR_Brand_Forecast_Qty, total) : null,
+            Final_Forecast_Qty: finalQty,
+            Final_Forecast_Source: finalSource,
+            Final_Forecast_Acc: finalAcc,
+            Final_Forecast_Dir: finalAcc != null ? direction(finalQty, total) : null,
+            Final_Forecast_Adj_Acc: useProductMix && finalQty != null && mt > 0
+              ? Math.max(0, 1 - Math.abs(finalQty - mt) / mt)
+              : finalAcc != null ? Math.max(0, finalAcc) : null,
           }
         })
       }
@@ -4026,6 +4156,13 @@ export function ComponentLevel({
           MC_Theoretical: null,
           MC_Cons_Acc: null,
           Mix_Adj: null,
+          NR_Brand_Forecast_Cons_Acc: null,
+          NR_Brand_Forecast_Cons_Dir: null,
+          Final_Forecast_Qty: null,
+          Final_Forecast_Source: null,
+          Final_Forecast_Acc: null,
+          Final_Forecast_Adj_Acc: null,
+          Final_Forecast_Dir: null,
         })))
 
       /*
@@ -4033,9 +4170,9 @@ export function ComponentLevel({
        * case, which is why it is tested at all.
        *
        * Consumption arrives from the server anchored on one row per article
-       * per brand. Split by branch and that whole brand's usage lands on
+       * per brand. Split by branch and that whole brand’s usage lands on
        * whichever branch happens to hold the anchor row, reading as that
-       * branch's own. `withConsumption` refuses the same question for the same
+       * branch’s own. `withConsumption` refuses the same question for the same
        * reason: a plainly wrong number is worse than a missing one.
        *
        * The two columns above are untouched here, exactly as they were - they
@@ -4051,7 +4188,7 @@ export function ComponentLevel({
         }`
 
       /*
-       * Forecast sums across the article's rows; outbound is taken once, since
+       * Forecast sums across the article’s rows; outbound is taken once, since
        * the same per-article figure sits on each of them.
        *
        * `sf` is the SITE forecast, summed the same way. It is stamped on one row
@@ -4065,7 +4202,7 @@ export function ComponentLevel({
         if (!key) continue
         const o = r.Site_Outbound_Qty
         const seen = held.get(key)
-        // The negative-consumption set-asides (2 Dec 2026), on this page's
+        // The negative-consumption set-asides (2 Dec 2026), on this page’s
         // forecast basis (the rounded figure) - see `negForecastShare`.
         const fxRow = (Number(r.Component_Forecast_Qty) || 0) * negForecastShare(r)
         const cxRow = Number(r.Neg_Excl_Cons) || 0
@@ -4083,6 +4220,10 @@ export function ComponentLevel({
             seen.pa = (seen.pa ?? 0) + Number(r.PM_Forecast_PA)
           if (r.Sys_Potential_COS !== null && r.Sys_Potential_COS !== undefined)
             seen.mt = (seen.mt ?? 0) + Number(r.Sys_Potential_COS)
+          if (r.WH_Constant_Forecast_Qty != null)
+            seen.wh = (seen.wh ?? 0) + (Number(r.WH_Constant_Forecast_Qty) || 0)
+          if (r.NR_Brand_Forecast_Qty != null)
+            seen.nr = (seen.nr ?? 0) + (Number(r.NR_Brand_Forecast_Qty) || 0)
           continue
         }
         held.set(key, {
@@ -4117,18 +4258,20 @@ export function ComponentLevel({
             r.PM_Forecast_PA === null || r.PM_Forecast_PA === undefined
               ? null
               : Number(r.PM_Forecast_PA),
-          // MC's own theoretical (2 Dec 2026), anchored with consumption.
+          // MC’s own theoretical (2 Dec 2026), anchored with consumption.
           mt:
             r.Sys_Potential_COS === null || r.Sys_Potential_COS === undefined
               ? null
               : Number(r.Sys_Potential_COS),
+          wh: r.WH_Constant_Forecast_Qty != null ? Number(r.WH_Constant_Forecast_Qty) || 0 : null,
+          nr: r.NR_Brand_Forecast_Qty != null ? Number(r.NR_Brand_Forecast_Qty) || 0 : null,
         })
       }
 
       return storeBlock(rows.map((r) => {
         const pair = held.get(keyOf(r))
         /*
-         * PER ARTICLE, then shown on every one of the article's rows.
+         * PER ARTICLE, then shown on every one of the article’s rows.
          *
          * The quantity stays on its anchor row - a measured figure repeated
          * down recipe lines is a trap for every total that meets it, which is
@@ -4141,7 +4284,7 @@ export function ComponentLevel({
          * SCORED ON THE STOP-AT-PA BASIS where there is one - 29 Nov 2026.
          *
          * `pair.f` is the full explosion, which double-counts a prepared
-         * article's food against a shop that only ever books the article
+         * article’s food against a shop that only ever books the article
          * itself. Measured over October, all nine brands: 52.8% on `pair.f`
          * against 89.3% on `pair.pa`. Falls back to `pair.f` only where the
          * PA basis has nothing to say, so no row loses a score it had.
@@ -4151,13 +4294,13 @@ export function ComponentLevel({
          *
          * This used to fall back to `pair.f`, the full recipe explosion, where
          * no PA figure existed. The two are not the same quantity: the
-         * explosion charges a prepared article's raw ingredients to a shop
+         * explosion charges a prepared article’s raw ingredients to a shop
          * that only ever books the finished article, so it double-counts.
          * Measured over October, all nine brands, the same rows score 52.8% on
          * `pair.f` against 89.3% on `pair.pa` - mixing them put two different
          * measurements in one column and one total.
          *
-         * Measured cost of the fallback on the page's own scope: 52 rows,
+         * Measured cost of the fallback on the page’s own scope: 52 rows,
          * 60,121 units, 0.5 accuracy points. Small, but it was the wrong
          * number rather than a less precise one.
          *
@@ -4204,6 +4347,35 @@ export function ComponentLevel({
           MC_Cons_Acc:
             // Only where MC has a theoretical (> 0), as on Stock Article.
             perBrandOnly || !pair || pair.c === null || !(pair.mt > 0) ? null : siteAcc(pair.mt, pair.c, true),
+          ...(() => {
+            const cons = perBrandOnly ? null : pair?.c ?? null
+            const nrQty = r.NR_Brand_Forecast_Qty
+            const nrAcc = nrQty != null && cons != null && cons > 0 ? 1 - Math.abs(nrQty - cons) / cons : null
+            const isRecipeRow = fromRecipe(r)
+            const hasMcTheo = pair?.mt > 0
+            const usePM = isRecipeRow && hasMcTheo
+            const whVal = pair?.wh ?? null
+            const nrVal = pair?.nr ?? null
+            const finalQty = usePM ? (pair?.f ?? null) : whVal != null ? whVal : nrVal
+            const finalSrc = usePM ? 'Product Mix' : whVal != null ? 'WH Forecast' : nrVal != null ? 'NR Brand' : null
+            const ob = pair?.o ?? null
+            const negB = pair?.neg
+            const finalRef = negB && ob != null && ob > 0 ? ob : cons
+            const finalAcc = finalQty != null && finalRef != null && finalRef > 0 ? 1 - Math.abs(finalQty - finalRef) / finalRef : null
+            const mt = pair?.mt ?? 0
+            const finalAdjAcc = usePM && finalQty != null && mt > 0
+              ? Math.max(0, 1 - Math.abs(finalQty - mt) / mt)
+              : finalAcc != null ? Math.max(0, finalAcc) : null
+            return {
+              NR_Brand_Forecast_Cons_Acc: nrAcc,
+              NR_Brand_Forecast_Cons_Dir: nrAcc != null ? direction(nrQty, cons) : null,
+              Final_Forecast_Qty: finalQty,
+              Final_Forecast_Source: finalSrc,
+              Final_Forecast_Acc: finalAcc,
+              Final_Forecast_Adj_Acc: finalAdjAcc,
+              Final_Forecast_Dir: finalAcc != null ? direction(finalQty, cons) : null,
+            }
+          })(),
         }
       })
       .map((r) => ({
@@ -4220,7 +4392,7 @@ export function ComponentLevel({
 
   const grouped = useMemo(() => {
     /*
-     * Actual ACC% is scored per ARTICLE, then shown on each of the article's
+     * Actual ACC% is scored per ARTICLE, then shown on each of the article’s
      * rows - see `stampSiteAcc` below, which every return path runs through.
      */
 
@@ -4250,9 +4422,9 @@ export function ComponentLevel({
            * It is the only quantity on the row that is stamped on EVERY recipe
            * line of an article instead of on one - see `withSiteOutbound` - so
            * adding it the way the figures above are added would count one
-           * article's outbound once per recipe. Keeping the first value instead
+           * article’s outbound once per recipe. Keeping the first value instead
            * fixes that and breaks the other case: a fold that spans several
-           * ARTICLES would then report only the first one's outbound.
+           * ARTICLES would then report only the first one’s outbound.
            *
            * A map keyed on the article answers both. One article over three
            * recipe lines contributes one entry; three articles contribute three,
@@ -4262,7 +4434,7 @@ export function ComponentLevel({
           /*
            * WH opening, WH closing and Pending PO, kept once per article - the
            * same idea as `__siteOb`, see `whOnce.js`. They describe the one
-           * warehouse pool and arrive on every brand's row of the article, so
+           * warehouse pool and arrive on every brand’s row of the article, so
            * adding rows counted the same stock once per brand (1 Dec 2026).
            */
           __whOnce: rememberOnce(new Map(), r, out.size),
@@ -4273,7 +4445,7 @@ export function ComponentLevel({
       // Summed alongside it so a folded row can still be scored on what was
       // predicted rather than on what the packs rounded it up to. Taken BEFORE
       // the visible total below absorbs this row (3 Dec 2026): read after it,
-      // the fallback already held this row's forecast and added it twice.
+      // the fallback already held this row’s forecast and added it twice.
       held.Component_Forecast_Unrounded = add(
         held.Component_Forecast_Unrounded ?? held.Component_Forecast_Qty,
         r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty
@@ -4286,8 +4458,8 @@ export function ComponentLevel({
       /*
        * Safety stock quantity sums, unlike the policy beside it.
        *
-       * It is stamped once per article, on the row carrying that article's
-       * warehouse figures, so folding an article's recipe rows together adds
+       * It is stamped once per article, on the row carrying that article’s
+       * warehouse figures, so folding an article’s recipe rows together adds
        * nothing to it. Across several articles it adds up to the buffer the
        * group as a whole is meant to hold, which is the figure the row now
        * describes. It is not re-derived from the summed forecast below because
@@ -4309,22 +4481,22 @@ export function ComponentLevel({
        *
        * Added rather than taken once, for the same reason Safety_Stock_Qty is:
        * each article contributes its figure exactly once, on its own carrying
-       * row, so summing gives that article's value when the group is one
-       * article and the group's total when it is several. `add` keeps null as
+       * row, so summing gives that article’s value when the group is one
+       * article and the group’s total when it is several. `add` keeps null as
        * null, so "no reading" survives and does not become a zero.
        */
       /*
        * WH opening, WH closing and Pending PO are NOT added any more - 1 Dec
        * 2026. The note above assumed one carrying row per article; at brand
-       * level every brand's row carries the warehouse figures, so adding them
-       * doubled 2 OZ CLEAR SOUFFLE CUP's 116,000 to 232,000. Each article's
+       * level every brand’s row carries the warehouse figures, so adding them
+       * doubled 2 OZ CLEAR SOUFFLE CUP’s 116,000 to 232,000. Each article’s
        * figure is remembered once here and summed across articles below.
        */
       rememberOnce(held.__whOnce, r, `${held.__n}:${out.size}`)
       /*
        * The reading dates are NOT added - they are dates, and a fold can hold
        * several articles read on different days. The oldest is kept, because it
-       * is the one the reader needs to know about: a group's balance is only as
+       * is the one the reader needs to know about: a group’s balance is only as
        * current as its stalest member. A fold whose articles were all read on
        * the day asked for carries neither, and reads exactly as before.
        */
@@ -4336,8 +4508,8 @@ export function ComponentLevel({
       held.Store_SOH = add(held.Store_SOH, r.Store_SOH)
       /*
        * Shop consumption, Stock Article - 1 Dec 2026. Stamped once per article
-       * per brand, so summing counts each brand once; keeping the first row's
-       * value lost every other brand's consumption when Brand is not shown.
+       * per brand, so summing counts each brand once; keeping the first row’s
+       * value lost every other brand’s consumption when Brand is not shown.
        */
       if (!noWarehouse) {
         held.Sys_Consumption = add(held.Sys_Consumption, r.Sys_Consumption)
@@ -4346,31 +4518,38 @@ export function ComponentLevel({
         if (r.PM_Forecast_L1_Pending) held.PM_Forecast_L1_Pending = true
         // Non-Recipe Forecast Qty (3 Dec 2026): on one row per article, so
         // summed; its status and detail carried from the row that has them.
-        held.NR_Forecast_Qty = add(held.NR_Forecast_Qty, r.NR_Forecast_Qty)
-        if (r.NR_Forecast_Status && !held.NR_Forecast_Status) {
-          held.NR_Forecast_Status = r.NR_Forecast_Status
-          held.NR_Forecast_Info = r.NR_Forecast_Info
+        held.NR_Brand_Forecast_Qty = add(held.NR_Brand_Forecast_Qty, r.NR_Brand_Forecast_Qty)
+        if (r.NR_Brand_Forecast_Status && !held.NR_Brand_Forecast_Status) {
+          held.NR_Brand_Forecast_Status = r.NR_Brand_Forecast_Status
+          held.NR_Brand_Forecast_Info = r.NR_Brand_Forecast_Info
         }
+        held.Final_Forecast_Qty = add(held.Final_Forecast_Qty, r.Final_Forecast_Qty)
       } else {
         /*
          * The production pages - 2 Dec 2026. Consumption and PM Forecast (PA)
          * are anchored on one row per article per brand too, so keeping the
-         * group's FIRST row lost them whenever the anchor was a later row.
+         * group’s FIRST row lost them whenever the anchor was a later row.
          */
         held.Sys_Consumption = add(held.Sys_Consumption, r.Sys_Consumption)
         held.PM_Forecast_PA = add(held.PM_Forecast_PA, r.PM_Forecast_PA)
+        held.NR_Brand_Forecast_Qty = add(held.NR_Brand_Forecast_Qty, r.NR_Brand_Forecast_Qty)
+        if (r.NR_Brand_Forecast_Status && !held.NR_Brand_Forecast_Status) {
+          held.NR_Brand_Forecast_Status = r.NR_Brand_Forecast_Status
+          held.NR_Brand_Forecast_Info = r.NR_Brand_Forecast_Info
+        }
+        held.Final_Forecast_Qty = add(held.Final_Forecast_Qty, r.Final_Forecast_Qty)
       }
       // PM theoretical, anchored the same way, on every page that shows it.
       held.PM_Theoretical = add(held.PM_Theoretical, r.PM_Theoretical)
-      // MC's theoretical, anchored on the consumption row (2 Dec 2026).
+      // MC’s theoretical, anchored on the consumption row (2 Dec 2026).
       held.Sys_Potential_COS = add(held.Sys_Potential_COS, r.Sys_Potential_COS)
-      // The negative-consumption rule's set-asides (2 Dec 2026): forecast per
+      // The negative-consumption rule’s set-asides (2 Dec 2026): forecast per
       // row, consumption on the anchor, and why - carried through the fold.
       held.Neg_Excl_Fc = add(held.Neg_Excl_Fc, r.Neg_Excl_Fc)
       held.Neg_Excl_Cons = add(held.Neg_Excl_Cons, r.Neg_Excl_Cons)
       if (r.Neg_Excl) held.Neg_Excl = mergeNegExcl(held.Neg_Excl, r.Neg_Excl)
       /*
-       * The stock rule's answer, folded for readers who have no quantity.
+       * The stock rule’s answer, folded for readers who have no quantity.
        *
        * An account permitted the stock uses the SUMMED Store SOH below, exactly
        * as before - a group judged on the stock of the articles actually in it.
@@ -4419,8 +4598,8 @@ export function ComponentLevel({
       held.Stock_As_At = held.Stock_As_At ?? r.Stock_As_At
       held.New_Required_Qty = add(held.New_Required_Qty, r.New_Required_Qty)
       held.__articles.add(String(r['Item No.'] ?? '').trim())
-      // First non-null wins per article: the value repeats across an article's
-      // recipe lines, so any one of them is that article's figure.
+      // First non-null wins per article: the value repeats across an article’s
+      // recipe lines, so any one of them is that article’s figure.
       {
         const art = String(r['Item No.'] ?? '').trim()
         const seen = held.__siteOb.get(art)
@@ -4439,7 +4618,7 @@ export function ComponentLevel({
        * Safety stock policy, lead time and delivery frequency are per-article
        * settings, not quantities: they cannot be added and there is no sense in
        * which a group of articles has "a" lead time. Showing whichever one the
-       * fold happened to keep would read as the group's own.
+       * fold happened to keep would read as the group’s own.
        */
       const oneArticle = r.__articles.size <= 1
       delete r.__articles
@@ -4470,18 +4649,41 @@ export function ComponentLevel({
         r.Safety_Stock_Days = null
         r.Lead_Time_Days = null
         r.Delivery_Freq = null
-        // Non-Recipe Forecast Qty: the group's sum stands; one article's
-        // breakdown and status would read as the group's, so they go.
-        r.NR_Forecast_Info = null
-        r.NR_Forecast_Status = r.NR_Forecast_Qty === null || r.NR_Forecast_Qty === undefined ? null : 'ok'
+        // Non-Recipe Forecast Qty: the group’s sum stands; one article’s
+        // breakdown and status would read as the group’s, so they go.
+        r.NR_Brand_Forecast_Info = null
+        r.NR_Brand_Forecast_Status = r.NR_Brand_Forecast_Qty === null || r.NR_Brand_Forecast_Qty === undefined ? null : 'ok'
+      }
+      {
+        const c = r.Shop_Consumption
+        const bf = r.NR_Brand_Forecast_Qty
+        r.NR_Brand_Forecast_Cons_Acc = bf != null && c != null && c > 0 ? 1 - Math.abs(bf - c) / c : null
+        r.NR_Brand_Forecast_Cons_Dir = bf != null && c != null && c > 0 ? direction(bf, c) : null
+      }
+      {
+        const c = r.Shop_Consumption
+        const ff = r.Final_Forecast_Qty
+        const ob = r.Site_Outbound_Qty
+        const negRef = r.Neg_Info && ob != null && ob > 0 ? ob : c
+        r.Final_Forecast_Acc = ff != null && negRef != null && negRef > 0 ? 1 - Math.abs(ff - negRef) / negRef : null
+        r.Final_Forecast_Dir = ff != null && negRef != null && negRef > 0 ? direction(ff, negRef) : null
+        const mt = r.MC_Theoretical
+        const isRecipe = fromRecipe(r)
+        const usePM = isRecipe && mt > 0
+        r.Final_Forecast_Adj_Acc = usePM && ff != null && mt > 0
+          ? Math.max(0, 1 - Math.abs(ff - mt) / mt)
+          : r.Final_Forecast_Acc != null ? Math.max(0, r.Final_Forecast_Acc) : null
+        if (!oneArticle) r.Final_Forecast_Source = ff != null ? 'Mixed' : null
+      }
+      if (!oneArticle) {
         /*
          * A ratio does not survive a fold across articles.
          *
          * Store SOH above is summed, because units add. Store DTL is days, and
          * the days of cover of a group is not the days of cover of any article
-         * in it — recomputing it would need the group's combined intake, which
-         * is not carried on the row. Keeping the first article's figure would
-         * silently label the group with one member's number, which is the worse
+         * in it — recomputing it would need the group’s combined intake, which
+         * is not carried on the row. Keeping the first article’s figure would
+         * silently label the group with one member’s number, which is the worse
          * of the two failures.
          */
         r.Store_DTL = null
@@ -4492,11 +4694,11 @@ export function ComponentLevel({
        * Re-derive whenever rows were actually combined.
        *
        * This used to test whether the fold spanned more than one ARTICLE, and
-       * that missed the commonest case on this page. An article's warehouse
+       * that missed the commonest case on this page. An article’s warehouse
        * figures arrive on their own row - "No recipe - from outbound" - beside
        * its recipe rows, all under the same article number. Folding those sums
        * the quantities onto one line but the article count stays at one, so the
-       * early return fired and every derived column kept the first row's value.
+       * early return fired and every derived column kept the first row’s value.
        *
        * Eggs was the case that showed it: article 102100003, whose warehouse
        * side sits almost entirely in the catch-all bucket. The folded row
@@ -4508,8 +4710,8 @@ export function ComponentLevel({
 
       const c = r.Consumed_Qty
       const known = c !== null && c !== undefined
-      // The same formula as `score` above, on a folded row's own totals.
-      // The same formula as `score` above, on a folded row's own totals.
+      // The same formula as `score` above, on a folded row’s own totals.
+      // The same formula as `score` above, on a folded row’s own totals.
       const rescore = (target) => {
         if (!known || target === null || target === undefined) return null
         const outbound = Number(c)
@@ -4525,7 +4727,7 @@ export function ComponentLevel({
             ? null
             : rescore(Number(r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty) || 0),
         // Unrounded, for the same reason `held.wh` is: see `priced` above.
-        // The stock rule uses the folded row's own summed Store SOH, so a
+        // The stock rule uses the folded row’s own summed Store SOH, so a
         // group is judged on the stock of the articles actually in it.
         // The summed quantity decides where there is one; the folded flag is
         // the fallback for a reader who may not see it. `undefined` means
@@ -4547,7 +4749,7 @@ export function ComponentLevel({
           r.Store_SOH === null || r.Store_SOH === undefined ? r.Stock_Covered : undefined
         ),
         /*
-         * Re-divided on the folded row's own totals, not carried over: a merged
+         * Re-divided on the folded row’s own totals, not carried over: a merged
          * row shows summed outbound against summed forecast, so its ratio has
          * to come from those sums.
          */
@@ -4558,12 +4760,12 @@ export function ComponentLevel({
         })(),
         /*
          * Actual ACC% is not re-derived here. `stampSiteAcc` runs over whatever
-         * this fold produces and scores every row from its article's totals,
+         * this fold produces and scores every row from its article’s totals,
          * which is the only grain the figure is meaningful at - so doing it on
-         * one row's numbers here would just be overwritten, or worse, disagree.
+         * one row’s numbers here would just be overwritten, or worse, disagree.
          */
         /*
-         * Re-scored on the row's own totals, like the other two.
+         * Re-scored on the row’s own totals, like the other two.
          *
          * This one was being carried over from whichever article the fold
          * happened to keep, so a merged row could show quantities from several
@@ -4583,7 +4785,7 @@ export function ComponentLevel({
         Sales_Acc_F: r.Component_Forecast_Qty ?? null,
         Sales_Acc_A: r.Component_Actual_Qty ?? null,
         /*
-         * The two variances, on the folded row's own totals.
+         * The two variances, on the folded row’s own totals.
          *
          * They were missing from this list entirely - added 16 Sep 2026 - so a
          * folded row carried whichever value the first row happened to hold.
@@ -4605,7 +4807,7 @@ export function ComponentLevel({
           r.Consumed_Qty === undefined
             ? null
             : Number(r.Component_Actual_Qty) - Number(r.Consumed_Qty),
-        // Re-scored on the folded row's own totals, like every other ratio here.
+        // Re-scored on the folded row’s own totals, like every other ratio here.
         Actual_Accuracy: (() => {
           if (
             r.Component_Actual_Qty === null ||
@@ -4632,7 +4834,7 @@ export function ComponentLevel({
    * worst hundred and work through them. Each band carries its own count, so
    * the shape of the problem is visible before anything is clicked.
    *
-   * Banded on WH Forecast ACC — asked for on 3 Sep 2026. That is the warehouse's
+   * Banded on WH Forecast ACC — asked for on 3 Sep 2026. That is the warehouse’s
    * own six-month rate measured against what it actually issued, so a low band
    * is an article whose usage does not behave the way its history says it
    * should: a supply change, a menu change, or a code that has drifted.
@@ -4796,9 +4998,11 @@ export function ComponentLevel({
           !r.WH_Acc_Covered && r.WH_Accuracy !== null && r.WH_Accuracy !== undefined
       )
     }
+    if (excludeNeg) out = out.filter((r) => !r.Neg_Info)
+    if (negOnly) out = out.filter((r) => r.Neg_Info)
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps -- BANDS is constant
-  }, [grouped, band, fcstBand, consBand, consKey, covered])
+  }, [grouped, band, fcstBand, consBand, consKey, covered, excludeNeg, negOnly])
 
   /*
    * What the table reports it is showing. Declared here rather than beside the
@@ -4821,7 +5025,7 @@ export function ComponentLevel({
    *
    * "bbt-component-level.csv" was wrong twice over: the page is Stock Articles
    * and has not been BBT-only since brands became a slicer. A download that
-   * cannot be told apart from last week's is a download somebody has to open to
+   * cannot be told apart from last week’s is a download somebody has to open to
    * identify, and browsers helpfully append "(7)" rather than complaining.
    */
   /*
@@ -4844,12 +5048,12 @@ export function ComponentLevel({
   )
 
   /*
-   * The cards read the table's OWN rows, not a re-selection from the full set.
+   * The cards read the table’s OWN rows, not a re-selection from the full set.
    *
    * They used to take the article NUMBERS the table was showing and re-filter
    * `priced` by them. That was close enough while the only filters were the
-   * search box and the accuracy bands, neither of which can keep one brand's
-   * row of an article and drop another's.
+   * search box and the accuracy bands, neither of which can keep one brand’s
+   * row of an article and drop another’s.
    *
    * The Scoring slicer can. Article 101200028 is stock-covered for PAT and BUR
    * but not for BBT: the table correctly showed the two covered rows, and the
@@ -4858,7 +5062,7 @@ export function ComponentLevel({
    * column total and 95.2% on the card. Reported 27 Sep 2026; 41 rows across 32
    * articles were being pulled back that way.
    *
-   * Taking `view.rows` directly makes the cards exactly the table's dataset,
+   * Taking `view.rows` directly makes the cards exactly the table’s dataset,
    * whatever narrowed it - filters, bands, the slicer, the search box, or
    * anything added later. Nothing has to know which filters exist.
    *
@@ -4908,7 +5112,7 @@ export function ComponentLevel({
    * is totalled on its own. The card says so rather than pretending otherwise.
    *
    * Accuracy does not have that problem, and is deliberately computed a
-   * different way: per component, then averaged. Each component's accuracy is a
+   * different way: per component, then averaged. Each component’s accuracy is a
    * ratio of two figures in the same unit, so it is unit-free before anything
    * is added, and a kilogram of flour weighs the same as a box of gloves in the
    * average. Totalling first and dividing after would let the largest "Each"
@@ -4925,10 +5129,10 @@ export function ComponentLevel({
     /*
      * Outbound twice, because two questions want it.
      *
-     * `consumed` is every article's outbound in view, which is what the card
+     * `consumed` is every article’s outbound in view, which is what the card
      * above the table shows and what the Outbound column totals underneath it.
      * `consumedCovered` is only the part a recipe requirement covers, which is
-     * what the card's progress bar compares against that requirement - mixing
+     * what the card’s progress bar compares against that requirement - mixing
      * the two would measure outbound the recipes never asked for against a
      * requirement that never asked for it.
      */
@@ -4955,7 +5159,7 @@ export function ComponentLevel({
      * Kept separate rather than reusing the figures above, because the two are
      * scored over different sets: an article can have a recipe requirement and
      * no warehouse history, or warehouse history and no recipe. Comparing one
-     * method's total against the other's set would flatter or punish it for
+     * method’s total against the other’s set would flatter or punish it for
      * covering different articles.
      */
     // Components with a requirement the warehouse has no record of shipping.
@@ -4965,8 +5169,8 @@ export function ComponentLevel({
 
     /*
      * Scored per article, from the rolled-up figures, so the card and the
-     * column agree. Doing it per row compared an article's whole consumption
-     * against one recipe group's share of the requirement, which understated
+     * column agree. Doing it per row compared an article’s whole consumption
+     * against one recipe group’s share of the requirement, which understated
      * accuracy for every component used by more than one recipe.
      */
     const seen = new Set()
@@ -4982,7 +5186,7 @@ export function ComponentLevel({
        * "unmatched". That is not a bad forecast; it is not a forecast.
        *
        * WH accuracy is the opposite: the constant method is exactly how these
-       * articles are forecast, and excluding them would drop the measure's best
+       * articles are forecast, and excluding them would drop the measure’s best
        * evidence. So the test scopes the recipe side only, and the loop runs on
        * for both.
        */
@@ -5009,7 +5213,7 @@ export function ComponentLevel({
        * material, which is most of what the warehouse ships - left the card
        * reading "No transfers matched this view" directly above an Outbound
        * column reading 15. The card was answering a question about recipes
-       * while wearing the column's name.
+       * while wearing the column’s name.
        *
        * Added rather than taken once per article: an article used by different
        * recipe groups in different brands stays as separate rows, each carrying
@@ -5042,7 +5246,7 @@ export function ComponentLevel({
      * more use than a single averaged number was.
      *
      * Divided by what actually moved, and floored at zero, so it reads as a
-     * percentage of reality rather than of the forecast's own opinion.
+     * percentage of reality rather than of the forecast’s own opinion.
      */
     /*
      * Forecast qty against Actual qty — the two columns the card sits above.
@@ -5054,7 +5258,7 @@ export function ComponentLevel({
      *
      * Same formula as the column, same totals, so the card is now derivable by
      * hand from the totals row underneath it. Divided by actual, floored at
-     * zero, matching the report's Variation Percentage MTD.
+     * zero, matching the report’s Variation Percentage MTD.
      */
     /*
      * The average article, not the totals compared.
@@ -5095,7 +5299,7 @@ export function ComponentLevel({
 
     /*
      * ACC% for the card - 2 Dec 2026, on request: Σ Forecast ÷ Σ Actual over the
-     * scored recipe rows (the ACC% column's total), and how many articles were
+     * scored recipe rows (the ACC% column’s total), and how many articles were
      * over and under. Closeness stays on the card as its second line.
      */
     let mixF = 0
@@ -5113,7 +5317,7 @@ export function ComponentLevel({
      * volume-weighted closeness 1 − Σ|F − A| ÷ Σ A over the recipe articles,
      * with its direction, and how many articles were over and under.
      */
-    // The ACC% column's own total - the simple average since later on 3 Dec 2026, on request.
+    // The ACC% column’s own total - the simple average since later on 3 Dec 2026, on request.
     const mixWeighted = simpleOfShown(focused.filter(fromRecipe), 'Sales_Accuracy', 'Sales_Acc_F', 'Sales_Acc_A')
     const mixRatio = mixWeighted?.value ?? null
     const mixDir = mixWeighted?.direction ?? null
@@ -5130,7 +5334,7 @@ export function ComponentLevel({
     }
 
     /*
-     * The `New` column's figure for the whole set: outbound over forecast.
+     * The `New` column’s figure for the whole set: outbound over forecast.
      *
      * Summed then divided, never an average of the per-article ratios. An
      * article that shipped forty units would otherwise count as heavily as one
@@ -5153,7 +5357,7 @@ export function ComponentLevel({
      * Changed 26 Sep 2026 on request: the card now averages the New WH ACC%
      * column beneath it, so the headline and the column agree. It used to be
      * SUM(outbound) / SUM(forecast), which is a different question - that is
-     * the warehouse's overall fill rate, where this is how the typical article
+     * the warehouse’s overall fill rate, where this is how the typical article
      * did. On 1-23 Sep the two read 92.9% and 91.7%.
      *
      * The quantities are still summed for the footnote, because "7.3m out vs
@@ -5170,7 +5374,7 @@ export function ComponentLevel({
       newFc += f
       newOut += c
       newScored += 1
-      // The row's own score, stock rule included — the same number the column
+      // The row’s own score, stock rule included — the same number the column
       // shows, so the card cannot disagree with the rows it summarises.
       const a = whRatioAccuracy(c, f, r.Store_SOH, r.Stock_Covered)
       newAccSum += a === null ? 0 : a
@@ -5272,7 +5476,7 @@ export function ComponentLevel({
   /*
    * What the negative-consumption filter sets aside in this window (2 Dec
    * 2026): the pairs, the branches that caught them and the quantities. Read
-   * from the server's stamps, so it is the same whichever way the filter is set.
+   * from the server’s stamps, so it is the same whichever way the filter is set.
    */
   const negSummary = useMemo(() => {
     const pairs = new Map()
@@ -5356,10 +5560,10 @@ export function ComponentLevel({
       list = list.filter((c) => !NO_WAREHOUSE_COLUMNS.has(c.key))
 
       /*
-       * The Production page's own column order - asked for on 29 Sep 2026.
+       * The Production page’s own column order - asked for on 29 Sep 2026.
        *
        * Done here rather than by moving entries in COLUMNS, because that array
-       * is shared with Stock Article and reordering it would move that page's
+       * is shared with Stock Article and reordering it would move that page’s
        * columns too. The bands follow the order of the list, so placing the
        * outbound pair directly after the Product mix run puts them beside it,
        * and putting the Stock run last leaves it at the far right.
@@ -5368,7 +5572,7 @@ export function ComponentLevel({
        * the recipes, which is a question about the menu rather than about
        * production, and it repeated for every row of an article.
        */
-      // `SA_Cons_Acc` is Stock Article's own (1 Dec 2026); these pages score
+      // `SA_Cons_Acc` is Stock Article’s own (1 Dec 2026); these pages score
       // consumption with Cons_Acc on the stop-at-PA basis.
       list = list.filter(
         (c) =>
@@ -5387,9 +5591,7 @@ export function ComponentLevel({
           c.key !== 'PM_Theoretical' &&
           c.key !== 'Mix_Cons_Acc' &&
           c.key !== 'MC_Cons_Acc' &&
-          c.key !== 'Mix_Adj' &&
-          // Stock Article's own (3 Dec 2026).
-          c.key !== 'NR_Forecast_Qty'
+          c.key !== 'Mix_Adj'
       )
 
       /*
@@ -5412,7 +5614,7 @@ export function ComponentLevel({
        * `Site_Acc` is deliberately NOT in the Outbound forecast band. It scores
        * the PRODUCT MIX forecast against what was issued, so it belongs with the
        * thing it judges; putting it under "Outbound forecast" would read as that
-       * forecast's own accuracy, which it is not. It was not named in the
+       * forecast’s own accuracy, which it is not. It was not named in the
        * request either way - it is kept rather than dropped because removing a
        * column nobody asked to remove is the worse mistake.
        */
@@ -5460,7 +5662,7 @@ export function ComponentLevel({
        * last and sort to the end of the table. That is harmless while they are
        * ungrouped, and wrong the moment they carry a group: `Site_Acc` would
        * have landed at the far right while the rest of Product mix sat on the
-       * left, leaving the band in two pieces - and a group's shading and its
+       * left, leaving the band in two pieces - and a group’s shading and its
        * collapse control both need its columns to be contiguous.
        *
        * Adding the keys to COLUMN_ORDER would have fixed the order and moved
@@ -5488,7 +5690,7 @@ export function ComponentLevel({
       // PM Theoretical next to Consumption, and the Product mix score after
       // the PA one - 2 Dec 2026, on request.
       // As on Stock Article (2 Dec 2026): Consumption, Forecast / Cons acc%, Adjusted acc%.
-      const shopUse = take(['Shop_Consumption', 'SA_Mix_Cons_Acc', 'SA_Mix_Adj'])
+      const shopUse = take(['Shop_Consumption', 'SA_Mix_Cons_Acc', 'SA_Mix_Adj', 'NR_Brand_Forecast_Qty', 'NR_Brand_Forecast_Cons_Acc', 'Final_Forecast_Qty', 'Final_Forecast_Acc', 'Final_Forecast_Adj_Acc'])
       // MC, its own band straight after consumption.
       const mcRun = take(['MC_Theoretical', 'SA_MC_Cons_Acc'])
       const stockRun = list.filter((c) => c.group === 'whstock')
@@ -5514,7 +5716,7 @@ export function ComponentLevel({
        * this one would sit beside it answering a question nobody asked there.
        */
       /*
-       * Site outbound goes, and so do both of the PA forecast's own columns.
+       * Site outbound goes, and so do both of the PA forecast’s own columns.
        *
        * `Site_Forecast_Qty` and `Site_Fc_Acc` are new on 29 Sep 2026 and belong
        * to the production pages: this page is the BOUGHT half, where the
@@ -5545,10 +5747,10 @@ export function ComponentLevel({
            */
           c.key !== 'Site_Acc' &&
           /*
-           * The shop-consumption band is the production pages' own - 29 Nov
+           * The shop-consumption band is the production pages’ own - 29 Nov
            * 2026. These articles are bought and shipped from the warehouse,
            * and the Outbound column beside them already measures that journey;
-           * Oracle's consumption would be a second measured quantity answering
+           * Oracle’s consumption would be a second measured quantity answering
            * a question this page does not ask. Filtered rather than never
            * stamped, so the server keeps one code path for both pages - the
            * same arrangement the four Site_* columns above use.
@@ -5556,12 +5758,12 @@ export function ComponentLevel({
            * CONSUMPTION STAYS FROM 1 DEC 2026, on request - `Shop_Consumption`
            * is no longer dropped here. The reasoning above still holds for the
            * other two: the SCORE and the PA forecast it is built on remain the
-           * production pages' own, so this page gains the measured quantity
+           * production pages’ own, so this page gains the measured quantity
            * without gaining a second accuracy column beside the warehouse one.
            */
           c.key !== 'PM_Forecast_PA' &&
           c.key !== 'Cons_Acc' &&
-          // The production pages' own Product mix score; here it is SA_Mix_Cons_Acc.
+          // The production pages’ own Product mix score; here it is SA_Mix_Cons_Acc.
           c.key !== 'Mix_Cons_Acc' &&
           // Likewise their MC theoretical score; here it is SA_MC_Cons_Acc.
           c.key !== 'MC_Cons_Acc' &&
@@ -5569,7 +5771,7 @@ export function ComponentLevel({
           // PM Forecast adj. (usage) removed - 2 Dec 2026, on request.
           c.key !== 'PM_Forecast_L1_Adj' &&
           // PM Forecast (store) and its Consumption Acc% removed - 2 Dec 2026, on
-          // request: Forecast qty is the page's one forecast, scored against
+          // request: Forecast qty is the page’s one forecast, scored against
           // consumption by Product mix Cons. Acc%.
           c.key !== 'PM_Forecast_L1' &&
           c.key !== 'SA_Cons_Acc' &&
@@ -5590,15 +5792,18 @@ export function ComponentLevel({
        * COLUMN_ORDER, so it would otherwise sort to the far right. Placed here,
        * on this page only, so the production pages keep their own order.
        */
-      // With its Consumption Acc% straight after it, the band's two columns.
+      // With its Consumption Acc% straight after it, the band’s two columns.
       // PM Theoretical next to Consumption; the Product mix score last - 2 Dec 2026.
       // ...then the MC theoretical band straight after it (2 Dec 2026).
       const consumption = [
         'Shop_Consumption',
         'SA_Mix_Cons_Acc',
         'SA_Mix_Adj',
-        // The last column of Shop consumption - 3 Dec 2026, on request.
-        'NR_Forecast_Qty',
+        'NR_Brand_Forecast_Qty',
+        'NR_Brand_Forecast_Cons_Acc',
+        'Final_Forecast_Qty',
+        'Final_Forecast_Acc',
+        'Final_Forecast_Adj_Acc',
         'MC_Theoretical',
         'SA_MC_Cons_Acc',
       ]
@@ -5650,7 +5855,7 @@ export function ComponentLevel({
   return (
     /*
      * The Stock Article restyle is scoped to this class, exactly as the
-     * Overview's is to `.ovr`. `.scroll` is a spaced flex column and this
+     * Overview’s is to `.ovr`. `.scroll` is a spaced flex column and this
      * div becomes its only child, so the class reproduces that column.
      */
     <div className="cmp">
@@ -5660,7 +5865,7 @@ export function ComponentLevel({
         *
         * FM has no forecast model, so nothing here covers it — and it draws on
         * the same warehouse stock: 166 raw articles shared with these brands,
-        * some of them almost entirely FM's (eggs read 26,172 here against
+        * some of them almost entirely FM’s (eggs read 26,172 here against
         * 497,672 actually issued). A quantity that is 5% of the truth looks
         * exactly like one that is right.
         */}
@@ -5876,7 +6081,7 @@ export function ComponentLevel({
         /*
          * On the PANEL, not on the table inside it.
          *
-         * The table's own `busy` only fires once the table renders - and on a
+         * The table’s own `busy` only fires once the table renders - and on a
          * first load it does not render at all, the skeleton stands in its
          * place. So the page showed a grey box with nothing saying it was
          * loading, which is the case this was meant to cover. The panel wraps
@@ -5929,6 +6134,7 @@ export function ComponentLevel({
               <select value={negMode} onChange={(e) => setNegMode(e.target.value)}>
                 <option value="include">Include all articles</option>
                 <option value="exclude">Exclude articles with negative consumption</option>
+                <option value="only">Show only negative consumption articles</option>
               </select>
             </label>
           ) : null}
@@ -6094,7 +6300,7 @@ export function ComponentLevel({
               /*
                 * The production pages get their own text - 30 Sep 2026.
                 *
-                * `HELP.fcst` describes Stock Article's columns: "Forecast qty",
+                * `HELP.fcst` describes Stock Article’s columns: "Forecast qty",
                 * "Actual qty", and an ACC% with nothing else beside it. On these
                 * pages the same columns are renamed PM Forecast and PM Actual
                 * and a fourth one sits with them, so the panel was explaining
@@ -6136,8 +6342,8 @@ export function ComponentLevel({
                * and therefore permanently on screen.
                */
               shopuse: { label: 'Shop consumption', help: HELP.shopuse },
-              // MC's own theoretical and its score against consumption - 2 Dec 2026.
-              // Stock Article's heading renamed "MC" - 2 Dec 2026, on request.
+              // MC’s own theoretical and its score against consumption - 2 Dec 2026.
+              // Stock Article’s heading renamed "MC" - 2 Dec 2026, on request.
               mctheo: { label: 'MC', help: HELP.mctheo },
               ...(noWarehouse ? {} : { wh: { label: 'Warehouse', help: HELP.wh } }),
               /*
@@ -6155,8 +6361,8 @@ export function ComponentLevel({
                 * "Stock", renamed 16 Sep 2026.
                 *
                 * It was "Warehouse stock" while every column under it was the
-                * warehouse's. Store SOH now sits in the same run, so the
-                * heading has to cover both sides - and each column's own
+                * warehouse’s. Store SOH now sits in the same run, so the
+                * heading has to cover both sides - and each column’s own
                 * tooltip says which side it describes, which is where that
                 * distinction belongs rather than in a heading nobody can fit
                 * it into.
@@ -6194,7 +6400,7 @@ export function ComponentLevel({
         * Prepare Purchase Request - 3 Dec 2026, on request: directly below
         * Replenishment Planning, on the same footing (it is built from the same
         * plan), but with its OWN request and controls - independent of the
-        * page's filters. See components/PurchaseRequest.jsx.
+        * page’s filters. See components/PurchaseRequest.jsx.
         */}
       {stockDetail && !noWarehouse && <PurchaseRequest filters={filters} ready={ready} />}
       {/*

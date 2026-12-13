@@ -83,8 +83,11 @@ function stable(_k, v) {
  * 9: Stock Article carries Non-Recipe Forecast Qty (3 Dec 2026).
  * 10: MC Theoretical (potential) no longer exploded through recipes - stays
  *     direct only, matching what MC actually shows (7 Dec 2026).
+ * 11: NR Forecast Qty on all articles, per-brand NR_Brand_Forecast_Qty,
+ *     MC-consumption non-recipe rows, negative consumption excluded
+ *     (13 Dec 2026).
  */
-const ANSWER_SHAPE = 10
+const ANSWER_SHAPE = 12
 
 export function keyOf(route, req) {
   const u = req.user ?? {}

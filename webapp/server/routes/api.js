@@ -75,7 +75,7 @@ import { pmByArticle, toFoodics } from '../insights/powerbiMethod.js'
 import { rawL1ForecastByArticle } from '../insights/rawL1Forecast.js'
 import { pmForecastByArticle } from '../insights/pmForecast.js'
 import { negativeConsumptionFlags, stampNegativeForecast, stampNegativeConsumption } from '../insights/negativeConsumption.js'
-import { withNonRecipeRawForecast } from '../insights/nonRecipeRawForecast.js'
+import { withNonRecipeRawForecast, withPerBrandNonRecipeForecast, nonRecipeRowsFromMcConsumption } from '../insights/nonRecipeRawForecast.js'
 import { storeProducts, storeArticles } from '../insights/storeWorkspace.js'
 import { snowflakeSalesDaily } from '../snowflake/foodicsSales.js'
 
@@ -2478,6 +2478,7 @@ function merged(results) {
       'WH_Constant_Forecast_Qty',
       // The negative-consumption rule's forecast, per brand (2 Dec 2026).
       'Neg_Excl_Fc',
+      'NR_Brand_Forecast_Qty',
     ],
     /*
      * The demand side needs the same protection, added 13 Sep 2026.
@@ -2505,6 +2506,7 @@ function merged(results) {
       'Component_Forecast_Qty',
       'Component_Actual_Qty',
       'Neg_Excl_Fc',
+      'NR_Brand_Forecast_Qty',
     ],
     sort: (a, b) => Number(b.Component_Forecast_Qty) - Number(a.Component_Forecast_Qty),
   })
@@ -2919,6 +2921,7 @@ async function withRecipeFile(rows) {
   for (const r of rows) {
     const article = String(r['Item No.'] ?? '').trim()
     if (!article) continue
+    if (String(r['Recipe Group'] ?? '').includes('from MC consumption')) continue
     const asNumber = Number(article)
     const inFile =
       named.has(article) || (Number.isFinite(asNumber) && named.has(String(asNumber)))
@@ -5756,6 +5759,23 @@ export async function componentLevel(req, res) {
     const extra = await nonRecipeFor({ ds, f, brand, rows, grain })
 
     /*
+     * NON-RECIPE ROWS FROM MC CONSUMPTION — 10 Dec 2026. Articles a brand's
+     * shops consume (MC data) but the warehouse never shipped to that brand.
+     * Same guards as the outbound-based rows above: monthly, brand-level only.
+     */
+    const mcExtra =
+      wantNonRecipe && !grain.date && !grain.location && !f.items?.length && !f.recipeGroups?.length && allowsRaw(f)
+        ? await nonRecipeRowsFromMcConsumption(brand.code, {
+            allBrands: g.parts.map((p) => p.brand.code),
+            covered: new Set(rows.map((r) => String(r['Item No.'] ?? '').trim()).filter(Boolean)),
+            outboundArticles: new Set(extra.map((r) => String(r['Item No.'] ?? '').trim()).filter(Boolean)),
+          }).catch((err) => {
+            console.warn(`  [mc-non-recipe] ${brand.code}: ${String(err.message).slice(0, 90)}`)
+            return []
+          })
+        : []
+
+    /*
      * The site-classified articles the recipe explosion never returned.
      *
      * Only for a request that pins a production source - the four per-site
@@ -5830,7 +5850,7 @@ export async function componentLevel(req, res) {
      * per brand - the destination filter is what makes a quantity this brand's
      * rather than another's. After the merge there is no brand to ask with.
      */
-    const consumed = await withConsumption([...rows, ...extra, ...siteOnly], brand, f, grain, mine)
+    const consumed = await withConsumption([...rows, ...extra, ...mcExtra, ...siteOnly], brand, f, grain, mine)
     /*
      * All destinations on the YELO Factory page only - asked for 30 Sep 2026.
      * Tested on the sources the request actually resolved to, so a page grant
@@ -5897,6 +5917,20 @@ export async function componentLevel(req, res) {
       : withPaScope2
 
     /*
+     * PER-BRAND NR_Brand_Forecast_Qty — 10 Dec 2026. Each brand's own MC
+     * consumption forecast, stamped inside the fan-out where the brand is known.
+     */
+    const withBrandForecast =
+      wantNonRecipe && !grain.date && !grain.location
+        ? await withPerBrandNonRecipeForecast(withPaScope, {
+            brand: brand.code,
+            allBrands: g.parts.map((p) => p.brand.code),
+            filters: f,
+            isTarget: (r) => Boolean(String(r['Item No.'] ?? '').trim()),
+          })
+        : withPaScope
+
+    /*
      * Only stamped when the table is actually split by brand: carrying it
      * otherwise would make every row look brand-specific after the merge.
      *
@@ -5910,10 +5944,10 @@ export async function componentLevel(req, res) {
      * the brand column has nothing true to say and now says nothing.
      */
     return grain.brand
-      ? withPaScope.map((r) =>
+      ? withBrandForecast.map((r) =>
           r.__unattributed ? r : { ...r, CHAINID: brand.code }
         )
-      : withPaScope
+      : withBrandForecast
   })
   const window = g.parts[0].f
   /*
@@ -6049,7 +6083,7 @@ export async function componentLevel(req, res) {
       ? withNonRecipeRawForecast(rows, {
           brands: brandCodes,
           filters: window,
-          isTarget: (r) => RECIPE_KIND(r) === 'Non-recipe' && String(r['Node Type'] ?? '').trim().toUpperCase() === 'RAW',
+          isTarget: (r) => Boolean(String(r['Item No.'] ?? '').trim()),
         })
       : rows
 
