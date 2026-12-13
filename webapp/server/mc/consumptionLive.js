@@ -39,15 +39,42 @@
  * (which matched Power BI's Potential COS exactly, brand by brand, month by
  * month); catering's THEORETICAL left out when asked, its consumption kept.
  */
+import fs from 'node:fs'
+import path from 'node:path'
 import { cached } from '../cache.js'
 import { mcSelect, mcOracleConfigured } from './oracle.js'
 import { mcPotentialCos, mcPotentialCosSettled } from './potentialCos.js'
 import { canonArticle, UNMAPPED_BRAND } from '../powerbi/consumption.js'
 import { kstMap, kstKey } from '../insights/theoreticalDrivers.js'
 import { paBreakdown, explodeMap } from './paBreakdown.js'
+import { DATA_DIR } from '../db/driver.js'
 
 const MONTHS_BACK = 9
-const TTL = 3600
+const TTL = 5 * 3600
+
+const CONS_DISK_DIR = () => path.join(DATA_DIR, 'mc-consumption-cache')
+
+async function readConsDisk(key) {
+  try {
+    const file = path.join(CONS_DISK_DIR(), `${key}.json`)
+    const d = JSON.parse(await fs.promises.readFile(file, 'utf8'))
+    if (!d || Date.now() - d.at > TTL * 1000) return null
+    const records = new Map(d.entries)
+    return { records, months: d.months }
+  } catch { return null }
+}
+
+async function writeConsDisk(key, records, months) {
+  try {
+    const dir = CONS_DISK_DIR()
+    await fs.promises.mkdir(dir, { recursive: true })
+    const entries = [...records.entries()]
+    const file = path.join(dir, `${key}.json`)
+    const tmp = `${file}.${process.pid}.tmp`
+    await fs.promises.writeFile(tmp, JSON.stringify({ at: Date.now(), months, entries }), 'utf8')
+    await fs.promises.rename(tmp, file)
+  } catch { /* best effort */ }
+}
 
 const firstOfMonthsAgo = (n, now = new Date()) =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - n, 1)).toISOString().slice(0, 10)
@@ -97,50 +124,89 @@ export function foldCounts(wes, art) {
   return out
 }
 
-/** Every closed month in the last nine, at month x outlet x article. Cached an hour. */
+function refreshConsBehind(f, diskKey) {
+  Promise.all([
+    mcSelect(
+      `SELECT TO_CHAR(TRUNC(i.inv_datum, 'MM'), 'YYYY-MM-DD') AS m, k.kst_name, a.art_nummer,
+              MAX(a.art_name) AS art_name,
+              SUM(X.inp_act1) AS opening, SUM(X.inp_trsfin) AS trin, SUM(X.inp_trsfout) AS trout,
+              SUM(X.inp_usage) AS usg, SUM(X.inp_purch) AS purch, SUM(X.inp_sales) AS pot
+         FROM invposwes X
+         ${JOINS}
+        WHERE ${CLOSED}
+        GROUP BY TRUNC(i.inv_datum, 'MM'), k.kst_name, a.art_nummer`,
+      { f }
+    ),
+    mcSelect(
+      `SELECT TO_CHAR(TRUNC(i.inv_datum, 'MM'), 'YYYY-MM-DD') AS m, k.kst_name, a.art_nummer,
+              MAX(a.art_name) AS art_name, SUM(X.inp_ist) AS closing
+         FROM invposart X
+         ${JOINS}
+        WHERE ${CLOSED}
+        GROUP BY TRUNC(i.inv_datum, 'MM'), k.kst_name, a.art_nummer`,
+      { f }
+    ),
+  ]).then(([wes, art]) => {
+    const records = foldCounts(wes, art)
+    const months = new Set()
+    for (const h of records.values()) if (h.potential) months.add(h.month)
+    writeConsDisk(diskKey, records, [...months].sort()).catch(() => {})
+    console.log(`  [mc-consumption] background refresh: ${records.size} records written to disk`)
+  }).catch(() => {})
+}
+
+/** Every closed month in the last nine, at month x outlet x article. Cached five hours. */
 function closedCounts() {
   const f = firstOfMonthsAgo(MONTHS_BACK)
+  const diskKey = `mc-consumption-${f}`
   return cached(
     `mc-consumption:${f}`,
     async () => {
+      const disk = await readConsDisk(diskKey)
+      if (disk) {
+        console.log(`  [mc-consumption] served ${disk.records.size} records from disk (MC refreshes behind)`)
+        refreshConsBehind(f, diskKey)
+        return disk
+      }
       const started = Date.now()
-      const [wes, art] = await Promise.all([
-        mcSelect(
-          `SELECT TO_CHAR(TRUNC(i.inv_datum, 'MM'), 'YYYY-MM-DD') AS m, k.kst_name, a.art_nummer,
-                  MAX(a.art_name) AS art_name,
-                  SUM(X.inp_act1) AS opening, SUM(X.inp_trsfin) AS trin, SUM(X.inp_trsfout) AS trout,
-                  SUM(X.inp_usage) AS usg, SUM(X.inp_purch) AS purch, SUM(X.inp_sales) AS pot
-             FROM invposwes X
-             ${JOINS}
-            WHERE ${CLOSED}
-            GROUP BY TRUNC(i.inv_datum, 'MM'), k.kst_name, a.art_nummer`,
-          { f }
-        ),
-        mcSelect(
-          `SELECT TO_CHAR(TRUNC(i.inv_datum, 'MM'), 'YYYY-MM-DD') AS m, k.kst_name, a.art_nummer,
-                  MAX(a.art_name) AS art_name, SUM(X.inp_ist) AS closing
-             FROM invposart X
-             ${JOINS}
-            WHERE ${CLOSED}
-            GROUP BY TRUNC(i.inv_datum, 'MM'), k.kst_name, a.art_nummer`,
-          { f }
-        ),
-      ])
+      let wes, art
+      try {
+        ;[wes, art] = await Promise.all([
+          mcSelect(
+            `SELECT TO_CHAR(TRUNC(i.inv_datum, 'MM'), 'YYYY-MM-DD') AS m, k.kst_name, a.art_nummer,
+                    MAX(a.art_name) AS art_name,
+                    SUM(X.inp_act1) AS opening, SUM(X.inp_trsfin) AS trin, SUM(X.inp_trsfout) AS trout,
+                    SUM(X.inp_usage) AS usg, SUM(X.inp_purch) AS purch, SUM(X.inp_sales) AS pot
+               FROM invposwes X
+               ${JOINS}
+              WHERE ${CLOSED}
+              GROUP BY TRUNC(i.inv_datum, 'MM'), k.kst_name, a.art_nummer`,
+            { f }
+          ),
+          mcSelect(
+            `SELECT TO_CHAR(TRUNC(i.inv_datum, 'MM'), 'YYYY-MM-DD') AS m, k.kst_name, a.art_nummer,
+                    MAX(a.art_name) AS art_name, SUM(X.inp_ist) AS closing
+               FROM invposart X
+               ${JOINS}
+              WHERE ${CLOSED}
+              GROUP BY TRUNC(i.inv_datum, 'MM'), k.kst_name, a.art_nummer`,
+            { f }
+          ),
+        ])
+      } catch (err) {
+        console.warn(`  [mc-consumption] MC failed: ${String(err.message).slice(0, 90)}`)
+        throw err
+      }
       const records = foldCounts(wes, art)
-      /*
-       * A month counts as closed when its counts carry a THEORETICAL - the rule
-       * potentialCos.js uses. Stock figures alone are not enough: on 25 Nov
-       * 2026 one count dated 1 Nov was closed with opening and closing stock
-       * and no INP_SALES, and taking it as "November closed" hid November's
-       * month-to-date theoretical and claimed a consumption for it.
-       */
       const months = new Set()
       for (const h of records.values()) if (h.potential) months.add(h.month)
+      const sortedMonths = [...months].sort()
       console.log(
-        `  [mc-consumption] ${records.size} month-outlet-articles, ${[...months].sort().join(',')} ` +
+        `  [mc-consumption] ${records.size} month-outlet-articles, ${sortedMonths.join(',')} ` +
           `in ${((Date.now() - started) / 1000).toFixed(1)}s`
       )
-      return { records, months: [...months].sort() }
+      writeConsDisk(diskKey, records, sortedMonths).catch(() => {})
+      return { records, months: sortedMonths }
     },
     { seconds: TTL }
   )

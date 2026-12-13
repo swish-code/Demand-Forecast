@@ -215,7 +215,7 @@ export async function openPoFromMc() {
       })
     }
     return out.size ? out : null
-  }, { seconds: 600 })
+  }, { seconds: 5 * 3600 })
 }
 
 // ─── 2. Warehouse SOH (closing stock) ───────────────────────────────────────
@@ -289,7 +289,7 @@ export async function warehouseSohAtDates(dates) {
       out.get(date).set(article, Number(r.SOH) || 0)
     }
     return out
-  }, { seconds: 300 })
+  }, { seconds: 5 * 3600 })
 }
 
 // ─── 3. Store SOH and store inbound ─────────────────────────────────────────
@@ -535,7 +535,7 @@ export async function siteOutboundFromMc(months) {
     }
 
     return out
-  }, { seconds: 300 })
+  }, { seconds: 5 * 3600 })
 }
 
 // ─── 6. Warehouse SOH per location (for Replenishment Planning) ─────────────

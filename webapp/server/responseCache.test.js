@@ -51,6 +51,20 @@ test('only a whole, finished 200 is kept', () => {
   assert.equal(worthKeeping(200, '{"rows":[{"PM_Forecast_L1_Pending":true}]}'), false)
 })
 
+test('rows without consumption are not kept (startup without MC)', () => {
+  assert.equal(worthKeeping(200, '{"rows":[{"Article_ID":"1234","WH_Constant_Forecast_Qty":10}]}'), false)
+  assert.equal(worthKeeping(200, '{"rows":[{"Article_ID":"1234","Consumed_Qty":null}]}'), false, 'all-null consumption')
+  assert.equal(worthKeeping(200, '{"rows":[{"Article_ID":"1234","Consumed_Qty":5}]}'), true)
+  assert.equal(worthKeeping(200, '{"rows":[{"Article_ID":"1234","Consumed_Qty":-3}]}'), true, 'negative consumption')
+})
+
+test('Stock Article without Sys_Consumption (MC down) is not kept', () => {
+  assert.equal(worthKeeping(200, '{"rows":[{"WH_Constant_Forecast_Qty":10,"Consumed_Qty":5}]}'), false, 'SA with consumption but no Sys_Consumption')
+  assert.equal(worthKeeping(200, '{"rows":[{"WH_Constant_Forecast_Qty":10,"Consumed_Qty":5,"Sys_Consumption":7}]}'), true, 'SA with Sys_Consumption')
+  assert.equal(worthKeeping(200, '{"rows":[{"WH_Constant_Forecast_Qty":10,"Consumed_Qty":5,"Sys_Consumption":-3}]}'), true, 'SA with negative Sys_Consumption')
+  assert.equal(worthKeeping(200, '{"rows":[{"WH_Constant_Forecast_Qty":10,"Consumed_Qty":5,"Sys_Consumption":null}]}'), false, 'SA with null Sys_Consumption')
+})
+
 test('the second ask is served the kept answer without running the route', async () => {
   let runs = 0
   const route = remembered('t1', async (_req, res) => res.json({ n: ++runs }))

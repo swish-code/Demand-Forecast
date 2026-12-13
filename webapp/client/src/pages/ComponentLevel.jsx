@@ -962,7 +962,7 @@ const COLUMNS = [
   {
     key: 'Final_Forecast_Qty',
     label: 'Final Forecast Qty',
-    group: 'shopuse',
+    group: 'final',
     autoWidth: true,
     num: true,
     strong: true,
@@ -979,12 +979,12 @@ const COLUMNS = [
   {
     key: 'Final_Forecast_Acc',
     label: 'Final Forecast Acc%',
-    group: 'shopuse',
+    group: 'final',
     autoWidth: true,
     num: true,
     strong: true,
     hint:
-      '1 − |Final Forecast Qty − Consumption| ÷ Consumption. Measures how close the selected forecast came to actual shop consumption. 100% is a perfect forecast. Blank where either value is missing or consumption is zero/negative.',
+      '1 − |Final Forecast Qty − Actual| ÷ max(Final Forecast Qty, Actual). Measures how close the selected forecast came to actual usage. 100% is a perfect forecast, 0% is the worst. Blank where either value is missing or zero/negative.',
     render: (v) => {
       if (v == null) return <span className="muted">–</span>
       return fmtPct(v, 1)
@@ -993,10 +993,13 @@ const COLUMNS = [
       let wSum = 0, cSum = 0
       for (const r of list) {
         if (r?.Final_Forecast_Acc == null) continue
-        const c = r.Shop_Consumption ?? 0
-        if (!(c > 0)) continue
-        wSum += r.Final_Forecast_Acc * c
-        cSum += c
+        const ob = r.Site_Outbound_Qty ?? 0
+        const sc = r.Shop_Consumption ?? 0
+        const fc = r.Final_Forecast_Qty ?? 0
+        const w = r.Neg_Info ? Math.max(ob, fc) : Math.max(sc, fc)
+        if (!(w > 0)) continue
+        wSum += r.Final_Forecast_Acc * w
+        cSum += w
       }
       if (!(cSum > 0)) return null
       return wSum / cSum
@@ -1006,7 +1009,7 @@ const COLUMNS = [
   {
     key: 'Final_Forecast_Adj_Acc',
     label: 'Final Forecast Adj Acc%',
-    group: 'shopuse',
+    group: 'final',
     autoWidth: true,
     num: true,
     strong: true,
@@ -1353,30 +1356,25 @@ const COLUMNS = [
     autoWidth: true,
     num: true,
     group: 'wh',
-    total: 'sum',
+    total: (list) => {
+      let s = 0, any = false
+      for (const r of list) {
+        const v = r?.WH_Forecast_Unrounded ?? r?.WH_Constant_Forecast_Qty
+        if (v !== null && v !== undefined) { s += Number(v) || 0; any = true }
+      }
+      return any ? { value: s } : null
+    },
     renderTotal: fmtQty,
-    /*
-     * A rounded figure is marked, because it is no longer the forecast.
-     *
-     * Where a standard package size exists this is the quantity rounded UP to
-     * whole packs — what you would order. The dot says so at a glance and the
-     * tooltip gives the original, so a reader is never left wondering whether a
-     * number is a prediction or a package.
-     */
-    render: (v, r) =>
-      v === null || v === undefined ? (
+    render: (v, r) => {
+      const display = r?.WH_Forecast_Unrounded ?? v
+      return display === null || display === undefined ? (
         <span className="muted" title="No warehouse history for this article in the last six months, so there is no ratio to forecast from.">
           –
         </span>
-      ) : r?.WH_Rounded ? (
-        <span
-          title={`Rounded up to whole packs of ${r.Pack_Size} ${r.Pack_Unit ?? ''}. The forecast itself was ${fmtQty(r.WH_Forecast_Unrounded)}. WH ACC% is still scored on that unrounded figure.`.replace('  ', ' ')}
-        >
-          {fmtQty(v)} <span className="pill pill--blue">pkg</span>
-        </span>
       ) : (
-        fmtQty(v)
-      ),
+        fmtQty(display)
+      )
+    },
   },
   /*
    * This month, so far — and only ever this month.
@@ -1685,10 +1683,8 @@ const COLUMNS = [
       let f = 0
       let c = 0
       for (const r of list) {
-        const fv = Number(r.WH_Constant_Forecast_Qty)
+        const fv = Number(r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty)
         const cv = Number(r.Consumed_Qty)
-        // Both sides, or neither — a row contributing outbound with no forecast
-        // beside it would push the ratio up without belonging to it.
         if (!Number.isFinite(fv) || !Number.isFinite(cv) || fv <= 0) continue
         f += fv
         c += cv
@@ -3996,8 +3992,9 @@ export function ComponentLevel({
             if (r.Neg_Excl_Fc !== null && r.Neg_Excl_Fc !== undefined)
               mixEx.set(key, (mixEx.get(key) ?? 0) + (Number(r.Neg_Excl_Fc) || 0))
           }
-          if (r.Site_Outbound_Qty != null && !obMap.has(key))
-            obMap.set(key, Number(r.Site_Outbound_Qty) || 0)
+          const obVal = r.Site_Outbound_Qty ?? r.Consumed_Qty
+          if (obVal != null && !obMap.has(key))
+            obMap.set(key, Number(obVal) || 0)
           if (r.Sys_Potential_COS !== null && r.Sys_Potential_COS !== undefined)
             mcTheo.set(key, (mcTheo.get(key) ?? 0) + Number(r.Sys_Potential_COS))
           if (r.Sys_Potential_Derived !== null && r.Sys_Potential_Derived !== undefined)
@@ -4022,6 +4019,18 @@ export function ComponentLevel({
           if (r.Sys_Consumption_Derived !== null && r.Sys_Consumption_Derived !== undefined)
             usedDerived.set(key, (usedDerived.get(key) ?? 0) + Number(r.Sys_Consumption_Derived))
         }
+        // Client-side fallback: when the server had no MC negative-consumption
+        // flags (MC down), detect negative articles from Sys_Consumption directly.
+        // An article is flagged if ANY row has negative consumption (per-brand).
+        if (!negInfo.size) {
+          for (const r of rows) {
+            const key = keyOf(r)
+            if (!key) continue
+            const c = r.Sys_Consumption
+            if (c !== null && c !== undefined && c < 0)
+              negInfo.set(key, { consumption: used.get(key) ?? c, caught: [{ brand: String(r.CHAINID ?? '').trim(), month: '?', code: '(row)', name: '(row)', qty: c }] })
+          }
+        }
         const placed = new Set()
         return rows.map((r) => {
           const key = keyOf(r)
@@ -4037,7 +4046,7 @@ export function ComponentLevel({
           const m = key ? mix.get(key) : undefined
           const mt = key ? mcTheo.get(key) : undefined
           if ((total === undefined && f === undefined && t === undefined && m === undefined && mt === undefined) || placed.has(key))
-            return { ...r, ...blankSA }
+            return { ...r, ...blankSA, Neg_Info: negInfo.get(key) ?? null }
           placed.add(key)
           /*
            * PM Forecast (store) runs through every recipe level since 2 Dec 2026
@@ -4093,9 +4102,11 @@ export function ComponentLevel({
             ? 'Product Mix'
             : artWh != null ? 'WH Forecast' : artNr != null ? 'NR Brand' : null
           const ob = obMap.get(key)
-          const finalRef = neg && ob != null && ob > 0 ? ob : total
-          const finalAcc = finalQty != null && finalRef != null && finalRef > 0
-            ? 1 - Math.abs(finalQty - finalRef) / finalRef : null
+          const finalRef = neg ? (ob != null && ob > 0 ? ob : null) : total
+          const finalCovered = neg && finalSource === 'WH Forecast' && coveredByStock(finalQty, r.Store_SOH)
+          const finalAcc = finalCovered ? 1
+            : finalQty != null && finalRef != null && finalRef > 0
+              ? 1 - Math.abs(finalQty - finalRef) / Math.max(finalQty, finalRef) : null
           return {
             ...r,
             Shop_Consumption: total ?? null,
@@ -4130,7 +4141,7 @@ export function ComponentLevel({
             Final_Forecast_Qty: finalQty,
             Final_Forecast_Source: finalSource,
             Final_Forecast_Acc: finalAcc,
-            Final_Forecast_Dir: finalAcc != null ? direction(finalQty, total) : null,
+            Final_Forecast_Dir: finalCovered ? null : finalAcc != null ? direction(finalQty, finalRef) : null,
             Final_Forecast_Adj_Acc: useProductMix && finalQty != null && mt > 0
               ? Math.max(0, 1 - Math.abs(finalQty - mt) / mt)
               : finalAcc != null ? Math.max(0, finalAcc) : null,
@@ -4203,7 +4214,7 @@ export function ComponentLevel({
       for (const r of rows) {
         const key = keyOf(r)
         if (!key) continue
-        const o = r.Site_Outbound_Qty
+        const o = r.Site_Outbound_Qty ?? r.Consumed_Qty
         const seen = held.get(key)
         // The negative-consumption set-asides (2 Dec 2026), on this page’s
         // forecast basis (the rounded figure) - see `negForecastShare`.
@@ -4363,8 +4374,11 @@ export function ComponentLevel({
             const finalSrc = usePM ? 'Product Mix' : whVal != null ? 'WH Forecast' : nrVal != null ? 'NR Brand' : null
             const ob = pair?.o ?? null
             const negB = pair?.neg
-            const finalRef = negB && ob != null && ob > 0 ? ob : cons
-            const finalAcc = finalQty != null && finalRef != null && finalRef > 0 ? 1 - Math.abs(finalQty - finalRef) / finalRef : null
+            const finalRef = negB ? (ob != null && ob > 0 ? ob : null) : cons
+            const finalCovered = negB && finalSrc === 'WH Forecast' && coveredByStock(finalQty, r.Store_SOH)
+            const finalAcc = finalCovered ? 1
+              : finalQty != null && finalRef != null && finalRef > 0
+                ? 1 - Math.abs(finalQty - finalRef) / Math.max(finalQty, finalRef) : null
             const mt = pair?.mt ?? 0
             const finalAdjAcc = usePM && finalQty != null && mt > 0
               ? Math.max(0, 1 - Math.abs(finalQty - mt) / mt)
@@ -4376,7 +4390,7 @@ export function ComponentLevel({
               Final_Forecast_Source: finalSrc,
               Final_Forecast_Acc: finalAcc,
               Final_Forecast_Adj_Acc: finalAdjAcc,
-              Final_Forecast_Dir: finalAcc != null ? direction(finalQty, cons) : null,
+              Final_Forecast_Dir: finalCovered ? null : finalAcc != null ? direction(finalQty, finalRef) : null,
             }
           })(),
         }
@@ -4551,6 +4565,7 @@ export function ComponentLevel({
       held.Neg_Excl_Fc = add(held.Neg_Excl_Fc, r.Neg_Excl_Fc)
       held.Neg_Excl_Cons = add(held.Neg_Excl_Cons, r.Neg_Excl_Cons)
       if (r.Neg_Excl) held.Neg_Excl = mergeNegExcl(held.Neg_Excl, r.Neg_Excl)
+      if (r.Neg_Info && !held.Neg_Info) held.Neg_Info = r.Neg_Info
       /*
        * The stock rule’s answer, folded for readers who have no quantity.
        *
@@ -4666,10 +4681,14 @@ export function ComponentLevel({
       {
         const c = r.Shop_Consumption
         const ff = r.Final_Forecast_Qty
-        const ob = r.Site_Outbound_Qty
-        const negRef = r.Neg_Info && ob != null && ob > 0 ? ob : c
-        r.Final_Forecast_Acc = ff != null && negRef != null && negRef > 0 ? 1 - Math.abs(ff - negRef) / negRef : null
-        r.Final_Forecast_Dir = ff != null && negRef != null && negRef > 0 ? direction(ff, negRef) : null
+        const ob = r.Site_Outbound_Qty ?? r.Consumed_Qty
+        const negRef = r.Neg_Info ? (ob != null && ob > 0 ? ob : null) : c
+        const finalCovered = r.Neg_Info && r.Final_Forecast_Source === 'WH Forecast' && coveredByStock(ff, r.Store_SOH)
+        r.Final_Forecast_Acc = finalCovered ? 1
+          : ff != null && negRef != null && negRef > 0
+            ? 1 - Math.abs(ff - negRef) / Math.max(ff, negRef) : null
+        r.Final_Forecast_Dir = finalCovered ? null
+          : ff != null && negRef != null && negRef > 0 ? direction(ff, negRef) : null
         const mt = r.MC_Theoretical
         const isRecipe = fromRecipe(r)
         const usePM = isRecipe && mt > 0
@@ -4802,7 +4821,7 @@ export function ComponentLevel({
           r.WH_Constant_Forecast_Qty === null ||
           r.WH_Constant_Forecast_Qty === undefined
             ? null
-            : Number(r.Component_Forecast_Qty) - Number(r.WH_Constant_Forecast_Qty),
+            : Number(r.Component_Forecast_Qty) - Number(r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty),
         Actual_Variance:
           r.Component_Actual_Qty === null ||
           r.Component_Actual_Qty === undefined ||

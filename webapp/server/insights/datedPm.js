@@ -33,7 +33,7 @@ import { kstMap, kstKey } from './theoreticalDrivers.js'
 import { salesFromSnowflake, snowflakeSalesDaily, canonPlu } from '../snowflake/foodicsSales.js'
 import { versionStore, inForce, stateKnownAt, uncertainIn, unloggedWindows, postingTime, kuwaitNow } from '../mc/recipeVersions.js'
 
-const TTL = 3600
+const TTL = 5 * 3600
 const CATERING = new Set(CATERING_BRANCHES.map((b) => String(b).toUpperCase()))
 
 const val = (r, name) => {

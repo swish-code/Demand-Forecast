@@ -163,12 +163,22 @@ export function createDiskCache({ dir = DEFAULT_DIR(), now = Date.now, enabled =
     }
     try {
       const held = JSON.parse(text)
-      if (!held || !Array.isArray(held.rows) || !(held.expires > now())) {
+      if (!held || !Array.isArray(held.rows)) {
         await fs.promises.unlink(file).catch(() => {})
         return null
       }
-      // Too old for this caller, though still good for the one that wrote it.
-      if (!(now() - Number(held.at ?? -Infinity) < maxAgeMs)) return null
+      // When the caller passes a finite maxAgeMs, use that — a TTL
+      // increase takes effect immediately so entries written under the
+      // old, shorter TTL are still served while the new one covers them.
+      // When maxAgeMs is Infinity (the default), honour the stored expiry.
+      const age = now() - Number(held.at ?? -Infinity)
+      const limit = Number.isFinite(maxAgeMs)
+        ? maxAgeMs
+        : Number(held.expires) - Number(held.at ?? 0)
+      if (age >= limit) {
+        if (!(held.expires > now())) await fs.promises.unlink(file).catch(() => {})
+        return null
+      }
       return held.rows
     } catch {
       // A torn or corrupt file is a miss, never an error on the page.

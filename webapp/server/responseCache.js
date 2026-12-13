@@ -98,9 +98,22 @@ export function keyOf(route, req) {
   return crypto.createHash('sha256').update(text).digest('hex')
 }
 
-/** An answer that is still being built is not one to keep. */
+/** An answer that is still being built, or missing consumption, is not one to keep. */
 export function worthKeeping(status, text) {
-  return status === 200 && !text.includes('"PM_Forecast_L1_Pending":true')
+  if (status !== 200) return false
+  if (text.includes('"PM_Forecast_L1_Pending":true')) return false
+  // A page response with data rows but no consumption was built during a
+  // restart before MC was available.  Caching it serves blank columns until
+  // the entry expires — the recurring "blank consumption" bug.  Check for
+  // a numeric value (not just the key, which appears as "Consumed_Qty":null).
+  if (text.includes('"rows":[{') && !/"Consumed_Qty":-?\d/.test(text))
+    return false
+  // Stock Article responses (identified by WH_Constant_Forecast_Qty) need
+  // Sys_Consumption from MC.  Without it the client can't compute
+  // Shop_Consumption and the consumption columns show blank.
+  if (text.includes('"WH_Constant_Forecast_Qty"') && !/"Sys_Consumption":-?\d/.test(text))
+    return false
+  return true
 }
 
 /* ------------------------------------------------------------------------ */

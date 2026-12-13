@@ -4945,6 +4945,16 @@ table.dt thead th:hover .th__sort--idle {
    what the forecast said and how close it came, then what the warehouse did
    and how close that came. Deliberately faint — this is a grouping cue, not a
    highlight, and it sits behind numbers that must stay easy to read. */
+table.dt th.dt--shopuse,
+table.dt td.dt--shopuse {
+  background: color-mix(in srgb, #0d9488 3.5%, var(--surface));
+}
+
+table.dt th.dt--final,
+table.dt td.dt--final {
+  background: color-mix(in srgb, #6366f1 3.5%, var(--surface));
+}
+
 table.dt th.dt--fcst,
 table.dt td.dt--fcst {
   background: color-mix(in srgb, var(--green, #16a34a) 3.5%, var(--surface));
@@ -5097,6 +5107,8 @@ table.dt td.dt--gend {
 }
 
 /* The row hover still has to win, or a shaded column looks unhoverable. */
+table.dt tbody tr:hover td.dt--shopuse,
+table.dt tbody tr:hover td.dt--final,
 table.dt tbody tr:hover td.dt--fcst,
 table.dt tbody tr:hover td.dt--wh,
 table.dt tbody tr:hover td.dt--stock,

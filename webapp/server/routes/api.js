@@ -356,11 +356,25 @@ async function withOracleConsumption(
    */
   const mcFirst = (mc, pbi, label) => async (args) => {
     if (fullTable) return mc(args)
-    const v = await mc(args).catch((err) => {
-      console.warn(`  [${label}] MC unavailable, using Power BI: ${String(err.message).slice(0, 90)}`)
+    const mcPromise = mc(args)
+    const fast = new Promise((_, reject) => setTimeout(() => reject(new Error('MC slow')), 3_000))
+    const v = await Promise.race([mcPromise, fast]).catch((err) => {
+      if (err.message !== 'MC slow') return null
+      console.warn(`  [${label}] MC slow, trying Power BI`)
+      return 'FALLBACK'
+    })
+    if (v !== 'FALLBACK') return v ?? pbi(args)
+    const pbiFast = new Promise((_, reject) => setTimeout(() => reject(new Error('PBI slow')), 3_000))
+    const pv = await Promise.race([pbi(args), pbiFast]).catch((err) => {
+      console.warn(`  [${label}] Power BI also unavailable: ${String(err.message).slice(0, 90)}`)
       return null
     })
-    return v ?? pbi(args)
+    if (pv) return pv
+    const mcLong = new Promise((_, reject) => setTimeout(() => reject(new Error('MC timeout')), 30_000))
+    return Promise.race([mcPromise, mcLong]).catch((err) => {
+      console.warn(`  [${label}] both sources failed: ${String(err.message).slice(0, 90)}`)
+      return null
+    })
   }
   const byArticleRead = mcFirst(mcConsumptionByArticle, oracleConsumptionByArticle, 'consumption')
   const trendRead = mcFirst(mcConsumptionTrend, oracleConsumptionTrend, 'consumption-trend')
@@ -5713,12 +5727,15 @@ export async function componentLevel(req, res) {
    * insights/negativeConsumption.js.
    */
   const negFlags =
-    (sourcesAsked?.length || wantRawL1) && !grain.date && !grain.location
-      ? await negativeConsumptionFlags({
-          from: g.parts[0]?.f?.dateFrom ?? null,
-          to: g.parts[0]?.f?.dateTo ?? null,
-          brands: g.parts.map((p) => p.brand.code),
-        }).catch((err) => {
+    (sourcesAsked === null || sourcesAsked?.length || wantRawL1) && !grain.date && !grain.location
+      ? await Promise.race([
+          negativeConsumptionFlags({
+            from: g.parts[0]?.f?.dateFrom ?? null,
+            to: g.parts[0]?.f?.dateTo ?? null,
+            brands: g.parts.map((p) => p.brand.code),
+          }),
+          new Promise((r) => setTimeout(() => r(null), 5_000)),
+        ]).catch((err) => {
           console.warn(`  [negative-consumption] unavailable: ${String(err.message).slice(0, 90)}`)
           return null
         })

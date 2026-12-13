@@ -29,22 +29,52 @@
  * on the outlet name, and catering's theoretical (CAT) is left out as it is
  * everywhere on the page.
  */
+import fs from 'node:fs'
+import path from 'node:path'
 import { cached, withLifetime } from '../cache.js'
 import { mcSelect, mcOracleConfigured } from './oracle.js'
 import { CATERING_BRANCHES, canonArticle } from '../powerbi/consumption.js'
 import { kstMap, kstKey } from '../insights/theoreticalDrivers.js'
+import { DATA_DIR } from '../db/driver.js'
 
 /** How far back the read goes. The page draws at most six complete months. */
 const MONTHS_BACK = 9
 
 /**
- * Held for an hour. A closed count can be reopened and closed again - MC has
+ * Held for five hours. A closed count can be reopened and closed again - MC has
  * status 9 counts beside the 8s - so the figure is not frozen forever.
  */
-const TTL = 3600
+const TTL = 5 * 3600
 
 const firstOfMonthsAgo = (n, now = new Date()) =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - n, 1)).toISOString().slice(0, 10)
+
+const COS_DISK_DIR = () => path.join(DATA_DIR, 'mc-potential-cos-cache')
+
+async function readCosDisk(key) {
+  try {
+    const file = path.join(COS_DISK_DIR(), `${key}.json`)
+    const d = JSON.parse(await fs.promises.readFile(file, 'utf8'))
+    if (!d || Date.now() - d.at > TTL * 1000) return null
+    const series = new Map(d.series.map(([k, v]) => [k, new Map(v)]))
+    return { months: d.months, series, byBranch: d.byBranch ? new Map(d.byBranch.map(([k, v]) => [k, new Map(v)])) : new Map(), branchNames: d.branchNames ? new Map(d.branchNames) : new Map(), names: d.names ? new Map(d.names) : new Map() }
+  } catch { return null }
+}
+
+async function writeCosDisk(key, out) {
+  try {
+    const dir = COS_DISK_DIR()
+    await fs.promises.mkdir(dir, { recursive: true })
+    const series = [...out.series.entries()].map(([k, v]) => [k, [...v.entries()]])
+    const byBranch = out.byBranch ? [...out.byBranch.entries()].map(([k, v]) => [k, [...v.entries()]]) : []
+    const branchNames = out.branchNames ? [...out.branchNames.entries()] : []
+    const names = out.names ? [...out.names.entries()] : []
+    const file = path.join(dir, `${key}.json`)
+    const tmp = `${file}.${process.pid}.tmp`
+    await fs.promises.writeFile(tmp, JSON.stringify({ at: Date.now(), months: out.months, series, byBranch, branchNames, names }), 'utf8')
+    await fs.promises.rename(tmp, file)
+  } catch { /* best effort */ }
+}
 
 /**
  * Fold MC's rows into the page's keys. Pure, so the mapping rules are tested.
@@ -166,36 +196,74 @@ export async function mcPotentialCos() {
  * it took 4 minutes, which is why it is separate. A pair both reads return is
  * kept once (`mergeRows`), so nothing is counted twice.
  */
-const OPEN_TTL_MS = 60 * 60 * 1000
+const OPEN_TTL_MS = 5 * 60 * 60 * 1000
 const OPEN_PARTS = 4
 let open = null // { month, status, value, through, error, at, promise }
 
+function refreshCosBehind(from, diskKey) {
+  Promise.all([
+    kstMap(),
+    mcSelect(
+      `SELECT TO_CHAR(TRUNC(i.inv_datum, 'MM'), 'YYYY-MM-DD') AS m,
+              k.kst_name, a.art_nummer, MAX(a.art_name) AS art_name,
+              SUM(w.inp_sales) AS pot
+         FROM invposwes w
+         JOIN inventur i ON i.inv_id = w.inv_id
+         JOIN kostst k   ON k.kst_id = i.kst_id
+         JOIN artikel a  ON a.art_id = w.art_id
+        WHERE i.inv_typ = 1
+          AND i.inv_status = 8
+          AND i.inv_datum >= TO_DATE(:f, 'YYYY-MM-DD')
+        GROUP BY TRUNC(i.inv_datum, 'MM'), k.kst_name, a.art_nummer`,
+      { f: from }
+    ),
+  ]).then(([map, rows]) => {
+    const out = foldPotential(rows, map)
+    const withFigures = new Set()
+    for (const inner of out.series.values()) for (const m of inner.keys()) withFigures.add(m)
+    out.months = out.months.filter((m) => withFigures.has(m))
+    writeCosDisk(diskKey, out).catch(() => {})
+    console.log(`  [mc-potential-cos] background refresh: ${out.series.size} article-brands written to disk`)
+  }).catch(() => {})
+}
+
 function closedMonths() {
   const from = firstOfMonthsAgo(MONTHS_BACK)
+  const diskKey = `mc-potential-cos-${from}`
   return cached(
     `mc-potential-cos:${from}`,
     async () => {
+      const disk = await readCosDisk(diskKey)
+      if (disk) {
+        console.log(`  [mc-potential-cos] served ${disk.series.size} article-brands from disk (MC refreshes behind)`)
+        refreshCosBehind(from, diskKey)
+        return disk
+      }
       const started = Date.now()
-      const [map, rows] = await Promise.all([
-        kstMap(),
-        mcSelect(
-          `SELECT TO_CHAR(TRUNC(i.inv_datum, 'MM'), 'YYYY-MM-DD') AS m,
-                  k.kst_name, a.art_nummer, MAX(a.art_name) AS art_name,
-                  SUM(w.inp_sales) AS pot
-             FROM invposwes w
-             JOIN inventur i ON i.inv_id = w.inv_id
-             JOIN kostst k   ON k.kst_id = i.kst_id
-             JOIN artikel a  ON a.art_id = w.art_id
-            WHERE i.inv_typ = 1
-              AND i.inv_status = 8
-              AND i.inv_datum >= TO_DATE(:f, 'YYYY-MM-DD')
-            GROUP BY TRUNC(i.inv_datum, 'MM'), k.kst_name, a.art_nummer`,
-          { f: from }
-        ),
-      ])
+      let map, rows
+      try {
+        ;[map, rows] = await Promise.all([
+          kstMap(),
+          mcSelect(
+            `SELECT TO_CHAR(TRUNC(i.inv_datum, 'MM'), 'YYYY-MM-DD') AS m,
+                    k.kst_name, a.art_nummer, MAX(a.art_name) AS art_name,
+                    SUM(w.inp_sales) AS pot
+               FROM invposwes w
+               JOIN inventur i ON i.inv_id = w.inv_id
+               JOIN kostst k   ON k.kst_id = i.kst_id
+               JOIN artikel a  ON a.art_id = w.art_id
+              WHERE i.inv_typ = 1
+                AND i.inv_status = 8
+                AND i.inv_datum >= TO_DATE(:f, 'YYYY-MM-DD')
+              GROUP BY TRUNC(i.inv_datum, 'MM'), k.kst_name, a.art_nummer`,
+            { f: from }
+          ),
+        ])
+      } catch (err) {
+        console.warn(`  [mc-potential-cos] MC failed: ${String(err.message).slice(0, 90)}`)
+        throw err
+      }
       const out = foldPotential(rows, map)
-      // A month whose counts carry no INP_SALES at all is not closed in any
-      // sense that matters here - November's lone 1 Nov count is one.
       const withFigures = new Set()
       for (const inner of out.series.values()) for (const m of inner.keys()) withFigures.add(m)
       out.months = out.months.filter((m) => withFigures.has(m))
@@ -204,6 +272,7 @@ function closedMonths() {
           `${out.months[0] ?? '-'}..${out.months[out.months.length - 1] ?? '-'} ` +
           `in ${((Date.now() - started) / 1000).toFixed(1)}s`
       )
+      writeCosDisk(diskKey, out).catch(() => {})
       return out
     },
     { seconds: TTL }

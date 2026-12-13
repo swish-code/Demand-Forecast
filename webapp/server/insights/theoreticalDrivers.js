@@ -41,16 +41,19 @@
  * the article-brands of the month. Catering (CAT) is left out of MC's side, as
  * on the rest of the page.
  */
+import fs from 'node:fs'
+import path from 'node:path'
 import { executeQuery } from '../powerbi/client.js'
 import { config, missingMcOracle } from '../config.js'
 import { cached } from '../cache.js'
 import { mcSelect, chunks, intList, mcOracleConfigured } from '../mc/oracle.js'
 import { CATERING_BRANCHES, canonArticle } from '../powerbi/consumption.js'
 import { level1ByArticleMonth } from './recipeLevel.js'
+import { DATA_DIR } from '../db/driver.js'
 
 /** Closed months do not move; the open one does, so it is held for less. */
-const TTL_CLOSED = 3600
-const TTL_OPEN = 900
+const TTL_CLOSED = 5 * 3600
+const TTL_OPEN = 5 * 3600
 
 /** At most this many months per request. Each is a till read per brand. */
 const MAX_MONTHS = 6
@@ -100,11 +103,55 @@ const add = (m, k, x) => m.set(k, (m.get(k) ?? 0) + x)
 
 /* ------------------------------------------------------------ the reads -- */
 
+const KST_DISK = () => path.join(DATA_DIR, 'kst-map-cache.json')
+
+async function readKstDisk() {
+  try {
+    const d = JSON.parse(await fs.promises.readFile(KST_DISK(), 'utf8'))
+    if (!d || Date.now() - d.at > TTL_CLOSED * 1000) return null
+    return new Map(d.entries.map(([k, v]) => [k, v]))
+  } catch { return null }
+}
+
+async function writeKstDisk(map) {
+  try {
+    const file = KST_DISK()
+    await fs.promises.mkdir(path.dirname(file), { recursive: true })
+    const tmp = `${file}.${process.pid}.tmp`
+    await fs.promises.writeFile(tmp, JSON.stringify({ at: Date.now(), entries: [...map.entries()] }), 'utf8')
+    await fs.promises.rename(tmp, file)
+  } catch { /* best effort */ }
+}
+
+function refreshKstBehind() {
+  const fm = config.salesOnly?.find((b) => b.code === 'FM')
+  if (!fm?.datasetId) return
+  executeQuery(`EVALUATE 'KST MAP'`, fm.datasetId, { workspace: fm.workspaceId || undefined })
+    .then((rows) => {
+      const out = new Map()
+      for (const r of rows) {
+        const name = kstKey(val(r, 'KST_NAME'))
+        const brand = String(val(r, 'CHAINID') ?? '').trim().toUpperCase()
+        const branch = String(val(r, 'LocationID') ?? '').trim().toUpperCase()
+        if (name && brand) out.set(name, { brand, branch })
+      }
+      writeKstDisk(out).catch(() => {})
+      console.log(`  [kst-map] background refresh: ${out.size} entries written to disk`)
+    })
+    .catch(() => {})
+}
+
 /** KST MAP from the FM Sales model: the same map the rest of the page uses. */
 export function kstMap() {
   return cached(
     'mcdrivers:kstmap',
     async () => {
+      const disk = await readKstDisk()
+      if (disk) {
+        console.log(`  [kst-map] served ${disk.size} entries from disk (PBI refreshes behind)`)
+        refreshKstBehind()
+        return disk
+      }
       const fm = config.salesOnly?.find((b) => b.code === 'FM')
       if (!fm?.datasetId) throw new Error('The FM Sales model is not configured, so cost centres cannot be placed')
       const rows = await executeQuery(`EVALUATE 'KST MAP'`, fm.datasetId, {
@@ -117,6 +164,7 @@ export function kstMap() {
         const branch = String(val(r, 'LocationID') ?? '').trim().toUpperCase()
         if (name && brand) out.set(name, { brand, branch })
       }
+      writeKstDisk(out).catch(() => {})
       return out
     },
     { seconds: TTL_CLOSED }
@@ -167,7 +215,7 @@ function costCentres() {
  * progress, held one hour.
  */
 const TTL_CLOSED_MONTHS = 6 * 3600
-const TTL_OPEN_MONTH = 3600
+const TTL_OPEN_MONTH = 5 * 3600
 
 /** The months as at most two contiguous spans: closed, then the open one. */
 export function spans(months) {
