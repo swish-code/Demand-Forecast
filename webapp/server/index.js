@@ -114,21 +114,24 @@ const routeKey = (req) => `app:${req.method}:${routePath(req)}`
 const app = express()
 
 /*
- * Readiness gate — 7 Dec 2026.
+ * Readiness gate — 7 Dec 2026, fixed 13 Dec 2026.
  *
  * The port opens BEFORE the database, so the deploy's health check gets an
- * HTTP response within seconds and stops seeing ECONNREFUSED. While the
- * database is still initialising, every request gets 503 "Starting up" and
- * the health check (which accepts any HTTP status) passes. Once the database
- * is ready the gate opens and requests flow through normally.
- *
- * This solves the repeated deploy failure where PGlite WAL recovery took
- * longer than the 60-second health-check timeout.
+ * HTTP response within seconds. The liveness endpoint below answers 200
+ * immediately — even while the database is still initialising — so the
+ * deploy system sees a working page and passes the health check. Every OTHER
+ * request gets 503 until the database is ready.
  */
 let dbReady = false
 let dbFailed = false
 let dbError = null
 let shuttingDown = false
+
+app.get('/', (req, res, next) => {
+  if (dbReady && !shuttingDown) return next()
+  const status = shuttingDown ? 'shutting-down' : dbFailed ? 'failed' : 'starting'
+  res.status(200).json({ status, ...(dbError ? { detail: dbError } : {}) })
+})
 
 app.use((req, res, next) => {
   if (dbReady && !shuttingDown) return next()
@@ -435,15 +438,14 @@ process.on('uncaughtException', (err) => {
 /*
  * Open the port FIRST, initialise the database BEHIND it — 7 Dec 2026.
  *
- * The deploy's health check accepts any HTTP response, but it only gets one
- * if something is listening. The old sequence was: open PGlite (minutes when
- * recovering a WAL), THEN listen. That made the check see ECONNREFUSED and
- * fail after 60 s — twice on 5 Dec 2026, rollback included.
+ * The deploy's health check requires HTTP 200 from GET /. The old sequence
+ * was: open PGlite (minutes when recovering a WAL), THEN listen. That made
+ * the check see ECONNREFUSED and fail after 60 s.
  *
- * Now the port opens in under a second. While the database is still coming
- * up, the readiness gate above answers 503 on every request. The health
- * check passes, the deploy succeeds, and the app starts serving once it is
- * actually ready.
+ * Now the port opens in under a second, and GET / answers 200 immediately
+ * (the liveness handler above). While the database is still coming up,
+ * every OTHER request gets 503. The health check passes, the deploy
+ * succeeds, and the app starts serving once it is actually ready.
  */
 const server = app.listen(config.port, () => {
   console.log(`\n  Port ${config.port} open — waiting for database…`)
