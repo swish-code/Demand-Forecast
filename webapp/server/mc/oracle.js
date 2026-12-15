@@ -65,7 +65,7 @@ function pool() {
          * of something in between dropping a quiet connection.
          */
         expireTime: 1,
-        callTimeout: 10 * 60 * 1000,
+        callTimeout: 120_000,
         // Every connection reads MC's tables unqualified, as MC's own SQL does.
         sessionCallback: (conn, _tag, done) => {
           conn.execute(`ALTER SESSION SET CURRENT_SCHEMA = ${schema}`).then(() => done(), done)
@@ -82,6 +82,11 @@ function pool() {
 
 /** True when every connection setting is present. */
 export const mcOracleConfigured = () => missingMcOracle().length === 0
+
+// One heavy MC read at a time, as IT requested: concurrent queries against
+// DAILYTOTALS wait on each other inside Oracle and multiply the load. Cache
+// hits bypass the queue — only actual Oracle queries are serialised.
+let mcQueue = Promise.resolve()
 
 /**
  * Run one SELECT and return plain objects keyed by upper-case column name.
@@ -102,7 +107,12 @@ export async function mcSelect(sql, binds = {}) {
     'oracle',
     `${sql}\u0000${JSON.stringify(binds)}`,
     cacheLifetime(),
-    () => timed('oracle', () => runSelect(sql, binds)),
+    () => {
+      const run = () => timed('oracle', () => runSelect(sql, binds))
+      const ticket = mcQueue.then(run, run)
+      mcQueue = ticket.catch(() => {})
+      return ticket
+    },
     { onHit: () => note('oracle-disk', 0) }
   )
 }

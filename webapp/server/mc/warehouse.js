@@ -17,7 +17,8 @@
  * node (KST_TYPLAGER != 0).
  */
 import { mcSelect, mcOracleConfigured, chunks, intList } from './oracle.js'
-import { cached, ttlForWindow } from '../cache.js'
+import { cached, ttlForWindow, MC_LIVE_TTL } from '../cache.js'
+import { throughDisk } from '../powerbi/diskCache.js'
 
 // ─── Oracle health gate ─────────────────────────────────────────────────────
 //
@@ -234,27 +235,42 @@ export async function warehouseSohFromMc(asOfDate = null) {
 
   const dateStr = asOfDate || todayKuwait()
   return cached(`mc:wh-soh:${dateStr}`, async () => {
-    const rows = await mcSelectSafe(
-      `SELECT a.ART_NUMMER AS ARTICLE_NO,
-              SUM(d.DAY_SOHEND) AS SOH
-         FROM DAILYTOTALS d
-         JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
-         JOIN KOSTST k ON k.KST_ID = d.KST_ID
-        WHERE k.KST_INDEX LIKE :prefix
-          AND d.DAY_DATE = TO_DATE(:as_of, 'YYYY-MM-DD')
-          AND a.ART_NOTINV = 0
-        GROUP BY a.ART_NUMMER`,
-      { prefix: 'AAAPAB%', as_of: dateStr }
-    )
-
-    const out = new Map()
-    for (const r of rows) {
-      const article = String(r.ARTICLE_NO ?? '').trim()
-      if (!article) continue
-      out.set(article, Number(r.SOH) || 0)
+    const fullQuery = async () => {
+      const rows = await mcSelectSafe(
+        `SELECT a.ART_NUMMER AS ARTICLE_NO,
+                SUM(d.DAY_SOHEND) AS SOH
+           FROM DAILYTOTALS d
+           JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
+           JOIN KOSTST k ON k.KST_ID = d.KST_ID
+          WHERE k.KST_INDEX LIKE :prefix
+            AND d.DAY_DATE = TO_DATE(:as_of, 'YYYY-MM-DD')
+            AND a.ART_NOTINV = 0
+          GROUP BY a.ART_NUMMER`,
+        { prefix: 'AAAPAB%', as_of: dateStr }
+      )
+      const out = new Map()
+      for (const r of rows) {
+        const article = String(r.ARTICLE_NO ?? '').trim()
+        if (!article) continue
+        out.set(article, Number(r.SOH) || 0)
+      }
+      return { soh: out, asOf: dateStr }
     }
-    return { soh: out, asOf: dateStr }
-  }, { seconds: ttlForWindow(dateStr) })
+
+    // Nightly disk cache: the full query runs only during 03:00–05:00 Kuwait
+    // time and its result serves every daytime request until the next night.
+    // If the disk is empty outside the window the query runs anyway — a page
+    // with no data is worse than a slow query — but logs a warning.
+    return throughDisk(
+      'oracle-nightly',
+      `wh-soh\0${dateStr}`,
+      NIGHTLY_TTL_MS,
+      async () => {
+        if (!isNightWindow()) console.warn(`  [mc/warehouse] warehouseSohFromMc: no nightly cache for ${dateStr} — running full query during the day`)
+        return fullQuery()
+      }
+    )
+  }, { seconds: ttlForWindow(dateStr, { live: MC_LIVE_TTL }) })
 }
 
 /**
@@ -334,7 +350,7 @@ export async function storeSohFromMc(date, brandLocationIds) {
     }
 
     return { soh, known }
-  }, { seconds: ttlForWindow(date) })
+  }, { seconds: ttlForWindow(date, { live: MC_LIVE_TTL }) })
 }
 
 /**
@@ -350,30 +366,40 @@ export async function storeInboundFromMc(fromDate, toDate, brandLocationIds) {
 
   const key = `mc:store-inbound:${fromDate}:${toDate}:${ids.length}`
   return cached(key, async () => {
-    const out = new Map()
-
-    for (const batch of chunks(ids, 50)) {
-      const idList = batch.join(',')
-      const rows = await mcSelectSafe(
-        `SELECT a.ART_NUMMER AS ARTICLE_NO,
-                SUM(d.DAY_QTYPURCH + d.DAY_QTYTRSFIN) AS COMBINED
-           FROM DAILYTOTALS d
-           JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
-          WHERE d.KST_ID IN (${idList})
-            AND d.DAY_DATE >= TO_DATE(:from_day, 'YYYY-MM-DD')
-            AND d.DAY_DATE <= TO_DATE(:to_day, 'YYYY-MM-DD')
-          GROUP BY a.ART_NUMMER`,
-        { from_day: fromDate, to_day: toDate }
-      )
-      for (const r of rows) {
-        const article = String(r.ARTICLE_NO ?? '').trim()
-        if (!article) continue
-        out.set(article, (out.get(article) ?? 0) + (Number(r.COMBINED) || 0))
+    const fullQuery = async () => {
+      const out = new Map()
+      for (const batch of chunks(ids, 50)) {
+        const idList = batch.join(',')
+        const rows = await mcSelectSafe(
+          `SELECT a.ART_NUMMER AS ARTICLE_NO,
+                  SUM(d.DAY_QTYPURCH + d.DAY_QTYTRSFIN) AS COMBINED
+             FROM DAILYTOTALS d
+             JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
+            WHERE d.KST_ID IN (${idList})
+              AND d.DAY_DATE >= TO_DATE(:from_day, 'YYYY-MM-DD')
+              AND d.DAY_DATE <= TO_DATE(:to_day, 'YYYY-MM-DD')
+            GROUP BY a.ART_NUMMER`,
+          { from_day: fromDate, to_day: toDate }
+        )
+        for (const r of rows) {
+          const article = String(r.ARTICLE_NO ?? '').trim()
+          if (!article) continue
+          out.set(article, (out.get(article) ?? 0) + (Number(r.COMBINED) || 0))
+        }
       }
+      return out
     }
 
-    return out
-  }, { seconds: ttlForWindow(toDate) })
+    return throughDisk(
+      'oracle-nightly',
+      `store-inbound\0${fromDate}\0${toDate}\0${ids.length}`,
+      NIGHTLY_TTL_MS,
+      async () => {
+        if (!isNightWindow()) console.warn(`  [mc/warehouse] storeInboundFromMc: no nightly cache for ${fromDate}..${toDate} — running full query during the day`)
+        return fullQuery()
+      }
+    )
+  }, { seconds: ttlForWindow(toDate, { live: MC_LIVE_TTL }) })
 }
 
 // ─── 4. Warehouse outbound ──────────────────────────────────────────────────
@@ -455,7 +481,7 @@ export async function outboundFromMc(fromDate, toDate, { sitePrefix, brands, oth
       out.push({ bucket, destination: mapped, article, date: String(r.D ?? '').trim(), qty })
     }
     return out
-  }, { seconds: ttlForWindow(toDate) })
+  }, { seconds: ttlForWindow(toDate, { live: MC_LIVE_TTL }) })
 }
 
 // ─── 5. Production / site outbound ──────────────────────────────────────────
@@ -552,34 +578,107 @@ export async function warehouseSohDetailed(asOfDate = null) {
 
   const dateStr = asOfDate || todayKuwait()
   return cached(`mc:wh-soh-detail:${dateStr}`, async () => {
-    const rows = await mcSelectSafe(
-      `SELECT a.ART_NUMMER AS ARTICLE_NO,
-              d.DAY_SOHEND AS SOH,
-              TO_CHAR(d.DAY_DATE, 'YYYY-MM-DD') AS READ_ON,
-              k.KST_NAME AS COST_CENTER
-         FROM DAILYTOTALS d
-         JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
-         JOIN KOSTST k ON k.KST_ID = d.KST_ID
-        WHERE k.KST_INDEX LIKE :prefix
-          AND d.DAY_DATE = TO_DATE(:as_of, 'YYYY-MM-DD')
-          AND a.ART_NOTINV = 0`,
-      { prefix: 'AAAPAB%', as_of: dateStr }
-    )
-
-    const out = new Map()
-    for (const r of rows) {
-      const article = String(r.ARTICLE_NO ?? '').trim()
-      if (!article) continue
-      const held = out.get(article) ?? { soh: 0, readOn: dateStr }
-      held.soh += Number(r.SOH) || 0
-      out.set(article, held)
+    const fullQuery = async () => {
+      const rows = await mcSelectSafe(
+        `SELECT a.ART_NUMMER AS ARTICLE_NO,
+                d.DAY_SOHEND AS SOH,
+                TO_CHAR(d.DAY_DATE, 'YYYY-MM-DD') AS READ_ON,
+                k.KST_NAME AS COST_CENTER
+           FROM DAILYTOTALS d
+           JOIN ARTIKEL a ON a.ART_ID = d.ART_ID
+           JOIN KOSTST k ON k.KST_ID = d.KST_ID
+          WHERE k.KST_INDEX LIKE :prefix
+            AND d.DAY_DATE = TO_DATE(:as_of, 'YYYY-MM-DD')
+            AND a.ART_NOTINV = 0`,
+        { prefix: 'AAAPAB%', as_of: dateStr }
+      )
+      const out = new Map()
+      for (const r of rows) {
+        const article = String(r.ARTICLE_NO ?? '').trim()
+        if (!article) continue
+        const held = out.get(article) ?? { soh: 0, readOn: dateStr }
+        held.soh += Number(r.SOH) || 0
+        out.set(article, held)
+      }
+      return { byArticle: out, asOf: dateStr }
     }
-    return { byArticle: out, asOf: dateStr }
-  }, { seconds: ttlForWindow(dateStr) })
+
+    return throughDisk(
+      'oracle-nightly',
+      `wh-soh-detail\0${dateStr}`,
+      NIGHTLY_TTL_MS,
+      async () => {
+        if (!isNightWindow()) console.warn(`  [mc/warehouse] warehouseSohDetailed: no nightly cache for ${dateStr} — running full query during the day`)
+        return fullQuery()
+      }
+    )
+  }, { seconds: ttlForWindow(dateStr, { live: MC_LIVE_TTL }) })
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 function todayKuwait() {
   return new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10)
+}
+
+// ─── Nightly gate (IT request, 15 Dec 2026) ────────────────────────────────
+//
+// Full DAILYTOTALS reads may only run between 03:00 and 05:00 Kuwait time.
+// Oracle's maintenance ends at 02:00 and the backup finishes by 03:00, so
+// that two-hour window is the quietest part of the day. During the other 22
+// hours the app serves from its disk cache, which the nightly pass fills.
+//
+// If the disk cache is empty (first run, or after a purge) the query runs
+// anyway — a page with no data is worse than a slow query — but logs a
+// warning so IT can see it happened.
+
+const NIGHTLY_TTL_MS = 23 * 3_600_000
+
+function kuwaitHour() {
+  return new Date(Date.now() + 3 * 3_600_000).getUTCHours()
+}
+
+function isNightWindow() {
+  const h = kuwaitHour()
+  return h >= 3 && h < 5
+}
+
+function yesterdayKuwait() {
+  return new Date(Date.now() + 3 * 3_600_000 - 86_400_000).toISOString().slice(0, 10)
+}
+
+/**
+ * Pre-warm the two heavy MC queries during the nightly window, so daytime
+ * requests find them on disk and never touch DAILYTOTALS. Called from
+ * warm.js's cycle; a no-op outside 03:00–05:00 Kuwait time.
+ */
+export async function warmMcNightly() {
+  if (!isNightWindow() || !oracleAvailable()) return 0
+  let warmed = 0
+  const today = todayKuwait()
+  const yesterday = yesterdayKuwait()
+  try {
+    await warehouseSohFromMc(today)
+    warmed++
+  } catch (err) {
+    console.warn(`  [mc/warm] warehouseSohFromMc(${today}): ${String(err?.message).slice(0, 100)}`)
+  }
+  try {
+    await warehouseSohFromMc(yesterday)
+    warmed++
+  } catch (err) {
+    console.warn(`  [mc/warm] warehouseSohFromMc(${yesterday}): ${String(err?.message).slice(0, 100)}`)
+  }
+  // Store inbound is called with the page's date window; warm the default
+  // window (last 30 days ending yesterday) which is what most page views ask.
+  try {
+    const end = yesterday
+    const from = new Date(Date.parse(`${end}T00:00:00Z`) - 29 * 86_400_000).toISOString().slice(0, 10)
+    await storeInboundFromMc(from, end)
+    warmed++
+  } catch (err) {
+    console.warn(`  [mc/warm] storeInboundFromMc: ${String(err?.message).slice(0, 100)}`)
+  }
+  if (warmed) console.log(`  [mc/warm] nightly: ${warmed} MC queries pre-warmed`)
+  return warmed
 }

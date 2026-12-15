@@ -224,16 +224,30 @@ export function clearCopyDependents() {
 export const SETTLED_TTL = 3600
 
 /**
+ * MC queries that include today: 30 minutes, as IT requested (15 Dec 2026).
+ *
+ * The default `cacheTtl` (120 s) was set for Power BI, whose answers change
+ * throughout the day. MC's DAILYTOTALS is daily granularity — the numbers
+ * settle once a day — so a 2-minute lifetime re-runs a 3-minute query on
+ * almost every page view. 30 minutes keeps Oracle quiet while still picking
+ * up a late posting within the half-hour.
+ */
+export const MC_LIVE_TTL = 1800
+
+/**
  * The TTL for a lookup keyed on a date window.
  *
  * `dateTo` absent means "no window", which is the live case - an open-ended
  * question includes today by definition, so it gets the short default rather
  * than the long one. Being wrong in that direction costs a query; being wrong
  * in the other costs a reader the truth.
+ *
+ * `live` overrides what a live window gets (default: null → config.cacheTtl).
+ * MC callers pass MC_LIVE_TTL so their answers survive 30 minutes.
  */
-export function ttlForWindow(dateTo, { settled = SETTLED_TTL } = {}) {
+export function ttlForWindow(dateTo, { settled = SETTLED_TTL, live = null } = {}) {
   const end = String(dateTo ?? '').slice(0, 10)
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(end)) return null
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(end)) return live
   const today = new Date().toISOString().slice(0, 10)
-  return end < today ? settled : null
+  return end < today ? settled : live
 }

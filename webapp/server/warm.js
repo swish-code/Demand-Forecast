@@ -3,6 +3,7 @@ import { data } from './data/sources.js'
 import { previousWindow, nonRecipeFor, forecastHistoryFrom } from './routes/api.js'
 import { pmByArticle } from './insights/powerbiMethod.js'
 import { snowflakeSalesDaily } from './snowflake/foodicsSales.js'
+import { warmMcNightly } from './mc/warehouse.js'
 
 /**
  * Keeping the cache warm, so nobody waits for the capacity.
@@ -169,6 +170,10 @@ export async function warmOnce() {
   const started = Date.now()
   warmed = 0
   try {
+    // MC nightly: pre-warm the heavy DAILYTOTALS queries during 03:00–05:00
+    // Kuwait time so daytime page views never touch Oracle's big table.
+    warmed += await warmMcNightly().catch(() => 0)
+
     for (const brand of config.brands) await warmBrand(brand)
     lastError = null
   } catch (err) {
