@@ -60,7 +60,7 @@ function foldArticles(rows) {
 
     const usePM = useProductMix.has(article)
     const rowForecast = usePM
-      ? (r.Component_Forecast_Qty ?? null)
+      ? (r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty ?? null)
       : (r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty ?? null)
 
     const seen = held.get(article)
@@ -73,7 +73,8 @@ function foldArticles(rows) {
         WH_Forecast_Unrounded: r.WH_Forecast_Unrounded ?? null,
         MC_Theoretical: r.MC_Theoretical ?? null,
         Consumed_Qty: r.Consumed_Qty ?? null,
-        Effective_Forecast: rowForecast,
+        NR_Brand_Forecast_Qty: r.NR_Brand_Forecast_Qty ?? null,
+        Final_Forecast_Qty: rowForecast,
       })
       continue
     }
@@ -82,7 +83,8 @@ function foldArticles(rows) {
     seen.WH_Forecast_Unrounded = add(seen.WH_Forecast_Unrounded, r.WH_Forecast_Unrounded)
     seen.MC_Theoretical = add(seen.MC_Theoretical, r.MC_Theoretical)
     seen.Consumed_Qty = add(seen.Consumed_Qty, r.Consumed_Qty)
-    seen.Effective_Forecast = add(seen.Effective_Forecast, rowForecast)
+    seen.NR_Brand_Forecast_Qty = add(seen.NR_Brand_Forecast_Qty, r.NR_Brand_Forecast_Qty)
+    seen.Final_Forecast_Qty = add(seen.Final_Forecast_Qty, rowForecast)
     for (const k of ONCE) if (seen[k] == null && r[k] != null) seen[k] = r[k]
   }
   return [...held.values()]
@@ -104,7 +106,12 @@ export default function PurchaseRequest({ filters, ready = true }) {
 
   const planned = useMemo(() => {
     const today = todayIsoLocal()
-    return foldArticles(data?.rows).map((r) => ({ ...r, ...planFor(r, { dateFrom: window.dateFrom, dateTo: window.dateTo, today }) }))
+    return foldArticles(data?.rows).map((r) => {
+      if (r.Final_Forecast_Qty == null && r.NR_Brand_Forecast_Qty != null) {
+        r.Final_Forecast_Qty = r.NR_Brand_Forecast_Qty
+      }
+      return { ...r, ...planFor(r, { dateFrom: window.dateFrom, dateTo: window.dateTo, today }) }
+    })
   }, [data, window])
 
   const warehouses = useMemo(
@@ -113,19 +120,31 @@ export default function PurchaseRequest({ filters, ready = true }) {
   )
   const chosen = warehouse && warehouses.includes(warehouse) ? warehouse : warehouses[0] ?? ''
 
+  // Default to the most common first delivery date so the table is not empty
+  // on load. Only set once when planned first arrives with data.
+  // Default to today: shows everything that should have been ordered
+  // by now (including overdue), which is the most actionable view.
+  const autoDate = useMemo(() => todayIsoLocal(), [])
+  const effectiveDate = deliveryDate || autoDate || tomorrowIso()
+
   const rows = useMemo(() => {
-    if (!chosen || !deliveryDate) return []
-    const target = Date.parse(`${deliveryDate}T00:00:00Z`)
+    if (!chosen || !effectiveDate) return []
+    const target = Date.parse(`${effectiveDate}T00:00:00Z`)
+    const dayOf = (ms) => ms === null ? null : Math.floor(ms / 86_400_000) * 86_400_000
     const out = []
     for (const r of planned) {
       if (r.Warehouse_ID !== chosen) continue
-      if (r.Req_Date === null || Math.floor(r.Req_Date / 86_400_000) * 86_400_000 !== target) continue
       const qty = Number(r.Req_Qty) || 0
       if (!(qty > 0)) continue
+      // Req_Date = latest date the order should be placed. Show all
+      // articles whose Req_Date is on or before the selected date —
+      // everything that needs ordering by then, including overdue.
+      const rd = dayOf(r.Req_Date)
+      if (rd === null || rd > target) continue
       out.push({ article: r['Item No.'], name: r.Item ?? '', qty, unit: r.Base_Unit || r.BU || '' })
     }
     return out
-  }, [planned, chosen, deliveryDate])
+  }, [planned, chosen, effectiveDate])
 
   const columns = useMemo(
     () => [
@@ -148,12 +167,12 @@ export default function PurchaseRequest({ filters, ready = true }) {
   )
 
   const exportExcel = () =>
-    downloadXlsx(exportFileName(`Purchase Request ${chosen}`, { dateFrom: deliveryDate, dateTo: deliveryDate, ext: 'xlsx' }), [
+    downloadXlsx(exportFileName(`Purchase Request ${chosen}`, { dateFrom: effectiveDate, dateTo: effectiveDate, ext: 'xlsx' }), [
       {
         name: 'Purchase Request',
         rows: [
           [{ v: 'Warehouse Cost Center', s: S.HEAD }, { v: chosen, s: S.PLAIN }],
-          [{ v: 'Requested Date', s: S.HEAD }, { v: deliveryDate, s: S.PLAIN }],
+          [{ v: 'Requested Date', s: S.HEAD }, { v: effectiveDate, s: S.PLAIN }],
           [],
           columns.map((c) => ({ v: c.label, s: S.HEAD })),
           ...rows.map((r) => [{ v: r.article, s: S.PLAIN }, { v: r.name, s: S.PLAIN }, { v: Number(r.qty), s: S.RATE }, { v: r.unit, s: S.PLAIN }]),
@@ -165,8 +184,8 @@ export default function PurchaseRequest({ filters, ready = true }) {
 
   const exportCsv = () =>
     downloadCsv(
-      exportFileName(`Purchase Request ${chosen}`, { dateFrom: deliveryDate, dateTo: deliveryDate }),
-      rows.map((r) => ({ ...r, costCenter: chosen, deliveryDate })),
+      exportFileName(`Purchase Request ${chosen}`, { dateFrom: effectiveDate, dateTo: effectiveDate }),
+      rows.map((r) => ({ ...r, costCenter: chosen, deliveryDate: effectiveDate })),
       [
         { key: 'costCenter', label: 'Warehouse Cost Center' },
         { key: 'deliveryDate', label: 'Requested Date' },
@@ -204,7 +223,7 @@ export default function PurchaseRequest({ filters, ready = true }) {
           </label>
           <label className="tgroup">
             <span title="The requested date: articles with a planned delivery on this day are listed.">Requested date</span>
-            <input type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} />
+            <input type="date" value={effectiveDate} onChange={(e) => setDeliveryDate(e.target.value)} />
           </label>
           <button type="button" className="btn" disabled={!rows.length} onClick={exportExcel}>
             <IconDownload size={12} />
@@ -224,7 +243,7 @@ export default function PurchaseRequest({ filters, ready = true }) {
           <ChartSkeleton height={240} />
         </div>
       ) : !rows.length ? (
-        <Empty title="Nothing to request">No article has a requested date of {deliveryDate || 'this date'} for {chosen || 'this warehouse'}.</Empty>
+        <Empty title="Nothing to request">No article needs ordering by {effectiveDate || 'this date'} for {chosen || 'this warehouse'}.</Empty>
       ) : (
         <DataTable
           tableId="purchase-request"

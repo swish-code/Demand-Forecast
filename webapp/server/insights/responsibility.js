@@ -132,7 +132,7 @@ const daxDate = (iso) => {
  * Power BI twice for the same six months to answer both would be the easy
  * mistake - so the read is cached once and each caller filters it.
  */
-async function grnByArticle({ now = new Date() } = {}) {
+export async function grnByArticle({ now = new Date() } = {}) {
   const w = config.warehouse
   if (!w?.datasetId || !w?.workspaceId) return new Map()
   const { from, to } = window6(now)
@@ -681,4 +681,43 @@ export function pathsForDepartment(paths, department) {
     p.split('→').some((end) => norm(end).toUpperCase() === want)
   )
   return kept.length ? [...kept, ...notes] : [noLegLine(department), ...notes]
+}
+
+export const SUPPLY_SOURCE = {
+  WAREHOUSE: 'Warehouse Supply',
+  DIRECT: 'Direct Supply',
+  BOTH: 'Both',
+  UNCLASSIFIED: 'Unclassified',
+}
+
+/**
+ * How an article reaches a production site: Warehouse Supply, Direct Supply,
+ * Both, or Unclassified.
+ *
+ * Observed over the last six whole months — the same window `transfersByArticle`
+ * and `grnByArticle` cover. This is a classification of historical supply
+ * routing, not a forecast or purchasing instruction.
+ *
+ * Per article AND destination: the same article may be warehouse-supplied to
+ * CK/CPU but direct-supplied to Bakery.
+ */
+export function supplySourceForSite(article, dept, transfers, grn) {
+  if (!dept || dept === DEPARTMENT.OTHERS || dept === DEPARTMENT.WAREHOUSE) return null
+  const id = norm(article)
+  if (!id) return SUPPLY_SOURCE.UNCLASSIFIED
+
+  const moves = transfers?.get(id)
+  const warehouseSupplied = (moves ?? []).some(
+    (m) => isFacility(m.from, DEPARTMENT.WAREHOUSE) && isFacility(m.to, dept)
+  )
+
+  const receipts = grn?.get(id)
+  const directSupplied = (receipts ?? []).some(
+    (r) => r.channel === CHANNEL.DIRECT && isFacility(r.cc, dept)
+  )
+
+  if (warehouseSupplied && directSupplied) return SUPPLY_SOURCE.BOTH
+  if (warehouseSupplied) return SUPPLY_SOURCE.WAREHOUSE
+  if (directSupplied) return SUPPLY_SOURCE.DIRECT
+  return SUPPLY_SOURCE.UNCLASSIFIED
 }

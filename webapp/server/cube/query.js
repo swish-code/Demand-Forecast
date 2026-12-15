@@ -645,13 +645,22 @@ async function recipeList(brand, f, column) {
     brand,
     daily: 'cube_component_daily',
     monthly: 'cube_component_monthly',
-    columns: [`${column} AS v`],
-    where: `${column} <> ''`,
+    columns: [`TRIM(${column}) AS v`],
+    where: `TRIM(${column}) <> ''`,
     from: f.dateFrom,
     to: f.dateTo,
     order: 'v',
   })
-  return rows.map((r) => r.v)
+  const seen = new Set()
+  const out = []
+  for (const r of rows) {
+    const v = typeof r.v === 'string' ? r.v.trim() : r.v
+    const k = String(v)
+    if (!k || seen.has(k)) continue
+    seen.add(k)
+    out.push(v)
+  }
+  return out
 }
 
 export async function listsFor(brand, f, need) {
@@ -938,8 +947,8 @@ export async function componentLevel(brand, f, grain = {}) {
     ['nodeTypes', 'node_type'],
   ]) {
     if (f[key]?.length) {
-      filters.sql.push(`${column} IN (${f[key].map(() => '?').join(', ')})`)
-      filters.args.push(...f[key].map(String))
+      filters.sql.push(`TRIM(${column}) IN (${f[key].map(() => '?').join(', ')})`)
+      filters.args.push(...f[key].map((v) => String(v).trim()))
     }
   }
 
@@ -958,12 +967,12 @@ export async function componentLevel(brand, f, grain = {}) {
               item      AS "Item",
               article   AS "Item No.",
               bu        AS "BU",
-              node_type AS "Node Type",
+              TRIM(node_type) AS "Node Type",
               SUM(actual)   AS "Component_Actual_Qty",
               SUM(forecast) AS "Component_Forecast_Qty"
          FROM cube_component_daily
         WHERE ${sql.join(' AND ')}
-        GROUP BY date, recipe, item, article, bu, node_type
+        GROUP BY date, recipe, item, article, bu, TRIM(node_type)
         ORDER BY SUM(forecast) DESC`,
       args
     )
@@ -978,7 +987,7 @@ export async function componentLevel(brand, f, grain = {}) {
              item      AS "Item",
              article   AS "Item No.",
              bu        AS "BU",
-             node_type AS "Node Type",
+             TRIM(node_type) AS "Node Type",
              SUM(actual)   AS "Component_Actual_Qty",
              SUM(forecast) AS "Component_Forecast_Qty"`,
     filters,

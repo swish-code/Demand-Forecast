@@ -3,23 +3,29 @@ import crypto from 'node:crypto'
 import { componentLevel } from './api.js'
 import { loadScope } from '../auth/middleware.js'
 import { config } from '../config.js'
+import { finalForecastByArticle, SOURCE } from '../insights/finalForecast.js'
 
 /**
- * Machine-to-machine read access to the procurement forecast: the Product mix
- * forecast for recipe articles, the Warehouse Forecast for non-recipe articles
- * (7 Dec 2026 - it was the Warehouse Forecast for every article).
+ * Machine-to-machine read access to the procurement forecast: Stock Article's
+ * FINAL FORECAST QTY per article, all brands together (15 Dec 2026). Before
+ * that: Product mix for recipe articles and the Warehouse Forecast for the rest
+ * (7 Dec 2026), and the Warehouse Forecast for every article before that.
+ *
+ * Which figure each article gets is the column's own rule - see
+ * insights/finalForecast.js - and `basis` on each row says which it was.
  *
  *   GET /api/integration/v1/procurement-forecast?from=YYYY-MM&to=YYYY-MM[&articles=a,b]
  *   Authorization: Bearer <service token>
  *
- * Built for the Supplier app's Forecast page, which needs the same "WH forecast"
- * an administrator sees on Procurement (Warehouse Forecast mode, every brand,
- * one month at a time) without typing it in by hand.
+ * Built for the Supplier app's Forecast page, which needs the figure an
+ * administrator sees on Stock Article (every brand, Brand column hidden, one
+ * month at a time) without typing it in by hand.
  *
- * The figure is NOT recomputed here. Each month runs `componentLevel` - the
- * handler behind `/api/component-level` - in-process with the exact payload the
- * Procurement page sends, then folds rows per article exactly as that page
- * does. Page and integration therefore cannot drift apart.
+ * The inputs are NOT recomputed here. Each month runs `componentLevel` - the
+ * handler behind `/api/component-level` - in-process with the payload Stock
+ * Article sends, then picks the figure per article with the column's rule. The
+ * page still builds its column in the browser, so finalForecast.js and
+ * ComponentLevel.jsx must change together.
  *
  * Rules the blueprint (docs: procurement integration) insists on, and why they
  * hold here:
@@ -103,7 +109,20 @@ function monthsBetween(from, to) {
   return out
 }
 
-/** Run the component-level pipeline for one month, as Procurement asks it. */
+const BASIS = {
+  [SOURCE.PRODUCT_MIX]: 'product_mix',
+  [SOURCE.WAREHOUSE]: 'warehouse',
+  [SOURCE.NR_BRAND]: 'nr_brand',
+}
+
+/**
+ * Run the component-level pipeline for one month, as Stock Article asks it
+ * (15 Dec 2026; it was the Procurement page's request before): the Central
+ * Warehouse's articles, production type RAW (the page's default), `rawL1` - the
+ * flag that marks a Stock Article request and brings MC consumption, MC
+ * Theoretical and the NR Brand forecast onto the rows. No Status filter: the
+ * page opens on Active, but the feed carries every status.
+ */
 async function runMonth(mo, user) {
   const req = {
     method: 'POST',
@@ -112,6 +131,9 @@ async function runMonth(mo, user) {
       dateFrom: mo.from,
       dateTo: mo.to,
       grain: [],
+      responsibility: ['Central Warehouse'],
+      nodeTypes: ['RAW'],
+      rawL1: true,
       // Columns nothing here reads. Omitting never changes a figure.
       omit: ['site', 'openPo'],
     },
@@ -140,43 +162,19 @@ async function runMonth(mo, user) {
   if (status !== 200) throw new Error(body?.error || `component-level answered ${status}`)
 
   /*
-   * Folded per article exactly as Procurement.jsx folds them: keyed by
-   * `Item No.` (name when there is none), quantities added, and a missing
-   * reading kept missing rather than becoming 0.
-   *
-   * WHICH FIGURE - 7 Dec 2026, on request: the PRODUCT MIX forecast
-   * (`Component_Forecast_Qty`, Procurement's "Forecast qty") for every article
-   * a recipe names, and the warehouse forecast (`WH_Constant_Forecast_Qty`, as
-   * before) for the articles no recipe names. A non-recipe row carries a null
-   * product-mix figure by construction (insights/nonRecipe.js, the "No recipe
-   * - from outbound" rows), so "has any product-mix figure" is the test. A
-   * recipe article forecast at 0 stays 0 - it does not fall back.
+   * One figure per article: Final Forecast Qty, as the column has it with no
+   * Brand split. An article the column leaves blank is absent, not zero - it is
+   * simply not in `rows`.
    */
-  const out = new Map()
-  const num = (v) => v !== null && v !== undefined && Number.isFinite(Number(v))
-  for (const r of body?.rows ?? []) {
-    const code = String(r['Item No.'] ?? '').trim()
-    const name = String(r.Item ?? '').trim()
-    const id = code || name
-    if (!id) continue
-    const held = out.get(id) ?? { article_number: code, article: name, mix: null, wh: null, unit: r.BU ?? null }
-    held.article = held.article || name
-    held.unit = held.unit || r.BU || null
-    if (num(r.Component_Forecast_Qty)) held.mix = (held.mix ?? 0) + Number(r.Component_Forecast_Qty)
-    if (num(r.WH_Constant_Forecast_Qty)) held.wh = (held.wh ?? 0) + Number(r.WH_Constant_Forecast_Qty)
-    out.set(id, held)
-  }
   const rows = []
-  for (const h of out.values()) {
-    const basis = h.mix !== null ? 'product_mix' : h.wh !== null ? 'warehouse' : null
-    // Neither figure: absent, not zero - the article is simply not in `rows`.
-    if (!basis) continue
+  for (const a of finalForecastByArticle(body?.rows ?? [])) {
+    if (a.qty === null) continue
     rows.push({
-      article_number: h.article_number,
-      article: h.article,
-      forecast_qty: basis === 'product_mix' ? h.mix : h.wh,
-      unit: h.unit,
-      basis,
+      article_number: a.article_number,
+      article: a.article,
+      forecast_qty: a.qty,
+      unit: a.unit,
+      basis: BASIS[a.source],
     })
   }
   return rows
@@ -253,8 +251,9 @@ integration.get('/v1/procurement-forecast', requireService, async (req, res, nex
     res.json({
       meta: {
         // Per row: `basis` says which figure each article carries.
-        basis: 'product_mix_with_warehouse_for_non_recipe',
-        figure: 'Component_Forecast_Qty; WH_Constant_Forecast_Qty where no recipe names the article',
+        basis: 'final_forecast_qty',
+        figure:
+          "Stock Article's Final Forecast Qty, all brands: Product mix where the article is a recipe article with MC Theoretical > 0 in the month, otherwise NR Brand forecast (or WH forecast when the latest consumption month is negative)",
         brands: config.brands.map((b) => b.code),
         generated_at: new Date().toISOString(),
         months_requested: months.map((m) => m.key),

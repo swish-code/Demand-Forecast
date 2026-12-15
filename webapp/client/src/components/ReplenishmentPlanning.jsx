@@ -261,22 +261,32 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
 
   /* What the article needs and what it has. All reused, none recalculated. */
   {
-    key: 'Effective_Forecast',
+    key: 'Final_Forecast_Qty',
     label: 'Forecast Qty',
     hint:
-      'Product mix forecast (recipe × forecast sales) for recipe articles, WH forecast for non-recipe articles.',
+      'Product mix forecast (unrounded, recipe × forecast sales) for recipe articles, WH forecast for non-recipe articles, NR Brand forecast as fallback.',
     autoWidth: true,
     num: true,
     group: 'planneed',
     total: 'sum',
     renderTotal: fmtQty,
     render: (v, row) => (
-      <span title={row?.MC_Theoretical > 0
+      <span title={row?.Final_Forecast_Source === 'Product Mix'
         ? 'Product mix forecast: recipe × forecast sales'
-        : 'WH forecast: outbound history × sales trend'}>
+        : row?.Final_Forecast_Source === 'NR Brand'
+          ? 'NR Brand forecast: non-recipe brand forecast'
+          : 'WH forecast: outbound history × sales trend'}>
         {fmtQty(v)}
       </span>
     ),
+  },
+  {
+    key: 'Final_Forecast_Source',
+    label: 'Forecast Source',
+    hint: 'What drives this article\'s forecast: Product Mix (recipe × forecast sales), WH Forecast (outbound history), or NR Brand (non-recipe brand forecast).',
+    width: 130,
+    group: 'planneed',
+    render: (v) => v ? <Pill tone={v === 'Product Mix' ? 'green' : v === 'NR Brand' ? 'amber' : 'slate'}>{v}</Pill> : dash(),
   },
   {
     key: 'Consumed_Qty',
@@ -647,8 +657,10 @@ const FORMULAS = {
   Supplier_Name: "Source: 'Replan Planning'[last Supplier Name]",
   Purchase_Unit: "Source: 'Replan Planning'[PURCH UNIT]",
   Base_Unit: "Source: 'Replan Planning'[BASE UNIT]. Every quantity below is in this unit",
-  Effective_Forecast:
-    'Product mix forecast for recipe articles, WH forecast for non-recipe articles',
+  Final_Forecast_Qty:
+    'Product mix forecast (unrounded) for recipe articles, WH forecast for non-recipe articles, NR Brand forecast as fallback',
+  Final_Forecast_Source:
+    'Product Mix, WH Forecast, or NR Brand — which forecast drives this article',
   Consumed_Qty: 'Reused from Article Detail: what actually left the Central Warehouse in the range',
   WH_Accuracy: '1 - ABS(Forecast Qty - Outbound) / MAX(Forecast Qty, Outbound)',
   Safety_Stock_Days:
@@ -932,7 +944,7 @@ const GROUPS = {
  * two tables can never disagree about a forecast: there is one figure and this
  * reads it.
  */
-export default function ReplenishmentPlanning({ rows, filters, busy }) {
+export default function ReplenishmentPlanning({ rows, filters, busy, actionView }) {
   /*
    * Today's LOCAL calendar date, held as UTC midnight like every other date in
    * this table. Fixed 30 Nov 2026: it was read off `toISOString()`, the UTC
@@ -977,7 +989,7 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
 
       const usePM = useProductMix.has(article)
       const rowForecast = usePM
-        ? (r.Component_Forecast_Qty ?? null)
+        ? (r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty ?? null)
         : (r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty ?? null)
 
       const seen = held.get(article)
@@ -1001,7 +1013,8 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
           WH_Forecast_Unrounded: r.WH_Forecast_Unrounded ?? null,
           MC_Theoretical: r.MC_Theoretical ?? null,
           Consumed_Qty: r.Consumed_Qty ?? null,
-          Effective_Forecast: rowForecast,
+          NR_Brand_Forecast_Qty: r.NR_Brand_Forecast_Qty ?? null,
+          Final_Forecast_Qty: rowForecast,
         })
         continue
       }
@@ -1010,7 +1023,8 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
       seen.WH_Forecast_Unrounded = add(seen.WH_Forecast_Unrounded, r.WH_Forecast_Unrounded)
       seen.MC_Theoretical = add(seen.MC_Theoretical, r.MC_Theoretical)
       seen.Consumed_Qty = add(seen.Consumed_Qty, r.Consumed_Qty)
-      seen.Effective_Forecast = add(seen.Effective_Forecast, rowForecast)
+      seen.NR_Brand_Forecast_Qty = add(seen.NR_Brand_Forecast_Qty, r.NR_Brand_Forecast_Qty)
+      seen.Final_Forecast_Qty = add(seen.Final_Forecast_Qty, rowForecast)
       for (const k of [
         'Item',
         'Warehouse_ID',
@@ -1032,14 +1046,24 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
 
     const todayIso = new Date(today).toISOString().slice(0, 10)
     return [...held.values()].map((r) => {
+      const article = r['Item No.']
+      const isPM = useProductMix.has(article)
+      let finalForecast = r.Final_Forecast_Qty
+      let finalSource = isPM ? 'Product Mix' : 'WH Forecast'
+      if (!isPM && (finalForecast === null || finalForecast === undefined)) {
+        finalForecast = r.NR_Brand_Forecast_Qty
+        finalSource = finalForecast != null ? 'NR Brand' : null
+      }
+      if (finalForecast === null || finalForecast === undefined) finalSource = null
+      r.Final_Forecast_Qty = finalForecast
+      r.Final_Forecast_Source = finalSource
       const plan = planFor(r, {
         dateFrom: filters?.dateFrom,
         dateTo: filters?.dateTo,
         today: todayIso,
       })
-      const effectiveForecast = r.Effective_Forecast
       const c = r.Consumed_Qty
-      const f = plan.New_WH_Forecast === null ? null : effectiveForecast
+      const f = plan.New_WH_Forecast === null ? null : finalForecast
       const bigger = c === null || f === null ? null : Math.max(Number(c), Number(f))
       return {
         ...r,
@@ -1053,8 +1077,18 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
     })
   }, [rows, filters?.dateFrom, filters?.dateTo, today])
 
+  // "To Order": show only articles with Req Qty > 0 for current/future
+  // windows. Past windows show all articles for backtesting.
+  const visiblePlanned = useMemo(() => {
+    if (actionView !== 'order') return planned
+    const toMs = filters?.dateTo ? new Date(filters.dateTo).getTime() : 0
+    const isPast = toMs && toMs < today
+    if (isPast) return planned
+    return planned.filter((r) => r.Req_Qty > 0)
+  }, [planned, actionView, filters?.dateTo, today])
+
   const days = windowDays(filters?.dateFrom, filters?.dateTo)
-  const asOf = planned.find((r) => r.WH_SOH_As_Of)?.WH_SOH_As_Of ?? null
+  const asOf = visiblePlanned.find((r) => r.WH_SOH_As_Of)?.WH_SOH_As_Of ?? null
   /*
    * How many delivery columns this table needs, from the rows it is showing.
    *
@@ -1063,8 +1097,8 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
    * article on a frequency of three gives three, not ten with seven blank.
    */
   const deliveries = useMemo(
-    () => planned.reduce((n, r) => Math.max(n, Number(r.Delivery_Count) || 0), 0),
-    [planned]
+    () => visiblePlanned.reduce((n, r) => Math.max(n, Number(r.Delivery_Count) || 0), 0),
+    [visiblePlanned]
   )
   const columns = useMemo(() => COLUMNS(today, asOf, deliveries), [today, asOf, deliveries])
 
@@ -1101,7 +1135,7 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
       // render at all on a first load, so its own indicator cannot show.
       busy={busy}
       title="Replenishment Planning"
-      count={busy ? undefined : `${planned.length.toLocaleString()} articles`}
+      count={busy ? undefined : `${visiblePlanned.length.toLocaleString()} articles`}
       sub={
         days
           ? `What to order and when, over the ${days} day${days === 1 ? '' : 's'} selected` +
@@ -1167,7 +1201,7 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
         <button
           type="button"
           className="btn"
-          disabled={!planned.length}
+          disabled={!visiblePlanned.length}
           title="The table with every calculated column as a working Excel formula"
           onClick={() =>
             downloadXlsx(
@@ -1176,7 +1210,7 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
                 dateTo: filters?.dateTo,
                 ext: 'xlsx',
               }),
-              planningSheets(planned, columns.map(({ key, label }) => ({ key, label })), {
+              planningSheets(visiblePlanned, columns.map(({ key, label }) => ({ key, label })), {
                 dateFrom: filters?.dateFrom,
                 dateTo: filters?.dateTo,
                 days,
@@ -1192,7 +1226,7 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
         <button
           type="button"
           className="btn"
-          disabled={!planned.length}
+          disabled={!visiblePlanned.length}
           title="A flat snapshot, with the formulas listed as text underneath"
           onClick={() =>
             downloadCsv(
@@ -1200,7 +1234,7 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
                 dateFrom: filters?.dateFrom,
                 dateTo: filters?.dateTo,
               }),
-              planned,
+              visiblePlanned,
               // The schedule is an array on the row; the sheet takes its
               // one-line form instead, which reads the same.
               columns.map(({ key, label }) => ({ key, label })),
@@ -1227,14 +1261,14 @@ export default function ReplenishmentPlanning({ rows, filters, busy }) {
         </>
       }
     >
-      {busy && !planned.length ? (
+      {busy && !visiblePlanned.length ? (
         <div style={{ padding: 16 }}>
           <ChartSkeleton height={320} />
         </div>
       ) : (
         <DataTable
           columns={columns}
-          rows={planned}
+          rows={visiblePlanned}
           totals
           initialSort={{ key: 'Req_Qty', dir: 'desc' }}
           searchPlaceholder="Search article or supplier…"

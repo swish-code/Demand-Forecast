@@ -4950,8 +4950,8 @@ table.dt td.dt--shopuse {
   background: color-mix(in srgb, #0d9488 3.5%, var(--surface));
 }
 
-table.dt th.dt--final,
-table.dt td.dt--final {
+table.dt th.dt--ffcast,
+table.dt td.dt--ffcast {
   background: color-mix(in srgb, #6366f1 3.5%, var(--surface));
 }
 
@@ -5108,7 +5108,7 @@ table.dt td.dt--gend {
 
 /* The row hover still has to win, or a shaded column looks unhoverable. */
 table.dt tbody tr:hover td.dt--shopuse,
-table.dt tbody tr:hover td.dt--final,
+table.dt tbody tr:hover td.dt--ffcast,
 table.dt tbody tr:hover td.dt--fcst,
 table.dt tbody tr:hover td.dt--wh,
 table.dt tbody tr:hover td.dt--stock,
@@ -9719,6 +9719,39 @@ h3,
   border-bottom: 1px solid var(--line-soft);
   padding-top: 9px;
   padding-bottom: 9px;
+}
+
+.cmp .action-view {
+  display: flex;
+  gap: 0;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--r-round);
+  padding: 2px;
+  width: fit-content;
+}
+
+.cmp .action-view button {
+  all: unset;
+  cursor: pointer;
+  padding: 5px 14px;
+  font-size: 12px;
+  font-weight: var(--w-bold);
+  letter-spacing: 0.01em;
+  border-radius: calc(var(--r-round) - 2px);
+  color: var(--text-muted);
+  transition: background 120ms, color 120ms, box-shadow 120ms;
+  white-space: nowrap;
+}
+
+.cmp .action-view button:hover:not(.action-view--active) {
+  color: var(--text);
+}
+
+.cmp .action-view button.action-view--active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0,0,0,.08);
 }
 
 

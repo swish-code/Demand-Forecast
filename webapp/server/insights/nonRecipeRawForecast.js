@@ -268,6 +268,16 @@ export async function nonRecipeRawForecasts({ articles, brands, filters, now = n
 }
 
 /** What rides on the row for the tooltip: small, and enough to redo the sum. */
+export function consumptionFlags(months) {
+  if (!months?.length) return { latestNeg: false, allNeg: false }
+  const withData = months.filter((m) => m.consumption !== null && m.consumption !== undefined)
+  if (!withData.length) return { latestNeg: false, allNeg: false }
+  const last = months[months.length - 1]
+  const latestNeg = last.consumption !== null && last.consumption !== undefined && last.consumption < 0
+  const allNeg = withData.length > 0 && withData.every((m) => m.consumption < 0)
+  return { latestNeg, allNeg }
+}
+
 function infoOf(res) {
   return {
     constant: res.constant ?? null,
@@ -300,11 +310,14 @@ export function stampNonRecipeForecast(rows, results, isTarget) {
     placed.add(a)
     const res = results.get(a)
     if (!res) return r
+    const flags = consumptionFlags(res.months)
     return {
       ...r,
       NR_Forecast_Qty: res.status === NR_STATUS.OK ? res.qty : null,
       NR_Forecast_Status: res.status,
       NR_Forecast_Info: infoOf(res),
+      NR_Latest_Neg: flags.latestNeg,
+      NR_All_Neg: flags.allNeg,
     }
   })
 }
@@ -416,11 +429,14 @@ export function stampPerBrandForecast(rows, results, isTarget) {
     placed.add(a)
     const res = results.get(a)
     if (!res) return r
+    const flags = consumptionFlags(res.months)
     return {
       ...r,
       NR_Brand_Forecast_Qty: res.status === NR_STATUS.OK ? res.qty : null,
       NR_Brand_Forecast_Status: res.status,
       NR_Brand_Forecast_Info: perBrandInfoOf(res),
+      NR_Brand_Latest_Neg: flags.latestNeg,
+      NR_Brand_All_Neg: flags.allNeg,
     }
   })
 }

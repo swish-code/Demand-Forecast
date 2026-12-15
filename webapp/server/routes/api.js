@@ -76,6 +76,7 @@ import { rawL1ForecastByArticle } from '../insights/rawL1Forecast.js'
 import { pmForecastByArticle } from '../insights/pmForecast.js'
 import { negativeConsumptionFlags, stampNegativeForecast, stampNegativeConsumption } from '../insights/negativeConsumption.js'
 import { withNonRecipeRawForecast, withPerBrandNonRecipeForecast, nonRecipeRowsFromMcConsumption } from '../insights/nonRecipeRawForecast.js'
+import { withIngredientDemand } from '../insights/ingredientDemand.js'
 import { storeProducts, storeArticles } from '../insights/storeWorkspace.js'
 import { snowflakeSalesDaily } from '../snowflake/foodicsSales.js'
 
@@ -139,11 +140,13 @@ import {
   DIRECTIONS,
   counterpartiesFor,
   departmentsForRow,
+  grnByArticle,
   legFor,
   pathsForDepartment,
   purchasesByArticle,
   receiptsByArticle,
   rowBelongs,
+  supplySourceForSite,
   transferTypeFor,
   transfersByArticle,
 } from '../insights/responsibility.js'
@@ -5967,6 +5970,7 @@ export async function componentLevel(req, res) {
       : withBrandForecast
   })
   const window = g.parts[0].f
+  const pinnedDepartment = window?.responsibility?.length === 1 ? window.responsibility[0] : null
   /*
    * Every brand this request really covers, for `withOracleConsumption`.
    *
@@ -6104,13 +6108,29 @@ export async function componentLevel(req, res) {
         })
       : rows
 
+  const stampSupplySource = async (rows) => {
+    if (!pinnedDepartment) return rows
+    const [transfers, grn] = await Promise.all([
+      transfersByArticle().catch(() => null),
+      grnByArticle().catch(() => null),
+    ])
+    return rows.map((r) => {
+      const nt = String(r['Node Type'] ?? '').trim().toUpperCase()
+      if (nt !== 'RAW') return r
+      const article = String(r['Item No.'] ?? '').trim()
+      if (!article) return r
+      const ss = supplySourceForSite(article, pinnedDepartment, transfers, grn)
+      return ss ? { ...r, Supply_Source: ss } : r
+    })
+  }
+
   if (g.single)
     return res.json({
       sales,
       // Outermost, so every row's CHAINID is final before Oracle's figures are
       // joined on it - `withFmArticles` is what stamps FM, and a row still
       // missing its brand would be matched against the wrong one.
-      rows: await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
+      rows: await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
         // The file decides the badge BEFORE the slicer reads it, so the column
         // and the filter can never disagree about what a Recipe row is.
         await withRecipeFile(await withSafetyStock(
@@ -6137,7 +6157,7 @@ export async function componentLevel(req, res) {
           seesStockDetail(req.user)
         )),
         window
-      ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window)),
+      ), window), seesStockDetail(req.user)), window, req.user), window, req.user), { department: pinnedDepartment, brands: brandCodes, window })), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window))),
     })
 
   // Components are shared recipes, so the same item in two brands is genuinely
@@ -6145,7 +6165,7 @@ export async function componentLevel(req, res) {
   res.json({
     sales,
     // Outermost, for the same reason as the single-brand branch above.
-    rows: await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
+    rows: await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
       // The file decides the badge BEFORE the slicer reads it — see above.
       await withRecipeFile(await withSafetyStock(
         await withOpenPo(
@@ -6177,7 +6197,7 @@ export async function componentLevel(req, res) {
         seesStockDetail(req.user)
       )),
       window
-    ), window), seesStockDetail(req.user)), window, req.user), window, req.user)), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window)),
+    ), window), seesStockDetail(req.user)), window, req.user), window, req.user), { department: pinnedDepartment, brands: brandCodes, window })), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window))),
   })
 }
 

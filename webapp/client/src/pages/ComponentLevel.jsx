@@ -962,7 +962,7 @@ const COLUMNS = [
   {
     key: 'Final_Forecast_Qty',
     label: 'Final Forecast Qty',
-    group: 'final',
+    group: 'ffcast',
     autoWidth: true,
     num: true,
     strong: true,
@@ -979,7 +979,7 @@ const COLUMNS = [
   {
     key: 'Final_Forecast_Acc',
     label: 'Final Forecast Acc%',
-    group: 'final',
+    group: 'ffcast',
     autoWidth: true,
     num: true,
     strong: true,
@@ -1009,7 +1009,7 @@ const COLUMNS = [
   {
     key: 'Final_Forecast_Adj_Acc',
     label: 'Final Forecast Adj Acc%',
-    group: 'final',
+    group: 'ffcast',
     autoWidth: true,
     num: true,
     strong: true,
@@ -1032,6 +1032,57 @@ const COLUMNS = [
       return wSum / cSum
     },
     renderTotal: (v) => (v === null || v === undefined ? '–' : fmtPct(v, 1)),
+  },
+  {
+    key: 'Ingredient_Demand_Qty',
+    label: 'Ingredient Demand',
+    group: 'inbound',
+    autoWidth: true,
+    num: true,
+    total: 'sum',
+    renderTotal: fmtQty,
+    hint: "Forecast demand for this ingredient from PA production: each PA article's forecast quantity multiplied by the MC production recipe, summed across all PAs that use this ingredient.",
+    render: (v) => v == null ? <span className="muted">{'–'}</span> : fmtQty(v),
+  },
+  {
+    key: 'Supply_Source',
+    label: 'Supply Source',
+    group: 'inbound',
+    autoWidth: true,
+    hint: 'How this article reaches this site: the transaction type and path of its most recent inbound movement.',
+    render: (v) => v == null ? <span className="muted">{'–'}</span> : v,
+  },
+  {
+    key: 'Ingredient_Actual_Qty',
+    label: 'Actual',
+    group: 'inbound',
+    autoWidth: true,
+    num: true,
+    total: 'sum',
+    renderTotal: fmtQty,
+    hint: 'Actual ingredient consumption derived from PM Theoretical: actual PA sales multiplied by the MC production recipe, summed across all PAs that use this ingredient.',
+    render: (v) => v == null ? <span className="muted">{'–'}</span> : fmtQty(v),
+  },
+  {
+    key: 'Ingredient_Acc',
+    label: 'Acc%',
+    group: 'inbound',
+    autoWidth: true,
+    num: true,
+    total: (rows) => {
+      let wSum = 0, cSum = 0
+      for (const r of rows) {
+        if (r?.Ingredient_Acc == null) continue
+        const mx = Math.max(r.Ingredient_Demand_Qty ?? 0, r.Ingredient_Actual_Qty ?? 0)
+        if (!(mx > 0)) continue
+        wSum += r.Ingredient_Acc * mx
+        cSum += mx
+      }
+      return cSum > 0 ? wSum / cSum : null
+    },
+    renderTotal: fmtPct,
+    hint: 'Accuracy of ingredient demand forecast vs actual: 1 - |forecast - actual| / max(forecast, actual).',
+    render: (v) => v == null ? <span className="muted">{'–'}</span> : fmtPct(v),
   },
   /*
    * MC THEORETICAL - its own band, 2 Dec 2026, on request: MC’s own
@@ -4087,20 +4138,30 @@ export function ComponentLevel({
           const mcScore = noMcTheo || total === undefined || !(total > 0) ? null : 1 - Math.abs(mt - total) / total
           const mcRatioV = noMcTheo || total === undefined || !(total > 0) ? null : mt / total
           // Final Forecast: select the best available forecast per row.
-          // Recipe rows (with non-zero MC_Theoretical) → Product Mix;
-          // otherwise (non-recipe, or recipe with zero MC_Theoretical across all brands) → WH, then NR Brand.
+          // Recipe + MC Theoretical > 0 → Product Mix;
+          // Non-recipe: negative consumption → WH Forecast; zero/positive → NR Brand.
           const isRecipeRow = fromRecipe(r)
           const articleHasMcTheo = mt > 0
           const useProductMix = isRecipeRow && articleHasMcTheo
           const artWh = whFc.get(key)
           const artNr = nrBrand.get(key)
           const artMix = mix.get(key)
-          const finalQty = useProductMix
-            ? (artMix ?? null)
-            : artWh != null ? artWh : artNr ?? null
-          const finalSource = useProductMix
-            ? 'Product Mix'
-            : artWh != null ? 'WH Forecast' : artNr != null ? 'NR Brand' : null
+          const latestNeg = !!r.NR_Latest_Neg
+          const allNeg = !!r.NR_All_Neg
+          let finalQty, finalSource
+          if (useProductMix) {
+            finalQty = artMix ?? null
+            finalSource = artMix != null ? 'Product Mix' : null
+          } else if (allNeg) {
+            finalQty = artWh ?? null
+            finalSource = artWh != null ? 'WH Forecast' : null
+          } else if (latestNeg) {
+            finalQty = artWh ?? artNr ?? null
+            finalSource = artWh != null ? 'WH Forecast' : artNr != null ? 'NR Brand' : null
+          } else {
+            finalQty = artNr ?? null
+            finalSource = artNr != null ? 'NR Brand' : null
+          }
           const ob = obMap.get(key)
           const finalRef = neg ? (ob != null && ob > 0 ? ob : null) : total
           const finalCovered = neg && finalSource === 'WH Forecast' && coveredByStock(finalQty, r.Store_SOH)
@@ -5041,6 +5102,24 @@ export function ComponentLevel({
    */
   const [usage, setUsage] = useState(null)
   const [finding, setFinding] = useState(false)
+  const [actionView, setActionView] = useState('order')
+  const [supplyView, setSupplyView] = useState('brand')
+  const [siteFilter, setSiteFilter] = useState('all')
+
+  const tableRows = useMemo(() => {
+    if (!noWarehouse) return banded
+    if (actionView === 'supply') return banded.filter((r) => r['Node Type'] === 'PA' || r['Node Type'] === 'PREP')
+    if (actionView === 'order') {
+      return banded.filter((r) => r['Node Type'] === 'RAW').map((r) => {
+        const d = r.Ingredient_Demand_Qty
+        const a = r.Ingredient_Actual_Qty
+        if (d == null || a == null) return r
+        const mx = Math.max(d, a)
+        return { ...r, Ingredient_Acc: mx > 0 ? 1 - Math.abs(d - a) / mx : null }
+      })
+    }
+    return banded
+  }, [banded, noWarehouse, actionView])
 
   /*
    * The file is named for what it is and when it covers.
@@ -5403,6 +5482,20 @@ export function ComponentLevel({
     }
     const newRatio = newScored > 0 ? newAccSum / newScored : null
 
+    let ffWSum = 0, ffCSum = 0, ffScored = 0
+    for (const r of focused) {
+      if (r?.Final_Forecast_Acc == null) continue
+      const ob = r.Site_Outbound_Qty ?? 0
+      const sc = r.Shop_Consumption ?? 0
+      const fc = r.Final_Forecast_Qty ?? 0
+      const w = r.Neg_Info ? Math.max(ob, fc) : Math.max(sc, fc)
+      if (!(w > 0)) continue
+      ffWSum += r.Final_Forecast_Acc * w
+      ffCSum += w
+      ffScored++
+    }
+    const ffAcc = ffCSum > 0 ? ffWSum / ffCSum : null
+
     return {
       newRatio,
       newScored,
@@ -5429,7 +5522,65 @@ export function ComponentLevel({
       whOverall,
       whOverallByVolume: whByVolume?.value ?? null,
       whDir,
+      ffAcc,
+      ffScored,
     }
+  }, [focused])
+
+  const siteDemandRows = useMemo(() => {
+    const byArticle = []
+    const bySite = []
+    const seen = new Map()
+    for (const r of focused) {
+      const article = String(r['Item No.'] ?? '').trim()
+      if (!article) continue
+      const ck = Number(r.Ingredient_Demand_CK) || 0
+      const bk = Number(r.Ingredient_Demand_Bakery) || 0
+      if (!ck && !bk) continue
+      if (seen.has(article)) {
+        const prev = seen.get(article)
+        prev.ck += ck
+        prev.bk += bk
+        prev.ckActual += Number(r.Ingredient_Actual_CK) || 0
+        prev.bkActual += Number(r.Ingredient_Actual_Bakery) || 0
+        continue
+      }
+      const row = {
+        article,
+        name: r.Item ?? article,
+        nodeType: r['Node Type'] ?? '',
+        bu: r.BU ?? '',
+        ck,
+        bk,
+        ckActual: Number(r.Ingredient_Actual_CK) || 0,
+        bkActual: Number(r.Ingredient_Actual_Bakery) || 0,
+      }
+      seen.set(article, row)
+      byArticle.push(row)
+    }
+    for (const row of byArticle) {
+      const sites = [
+        { site: 'Central Kitchen / CPU', forecast: row.ck, actual: row.ckActual },
+        { site: 'Bakery', forecast: row.bk, actual: row.bkActual },
+      ]
+      for (const s of sites) {
+        if (!s.forecast && !s.actual) continue
+        const mx = Math.max(s.forecast, s.actual)
+        bySite.push({
+          article: row.article,
+          name: row.name,
+          nodeType: row.nodeType,
+          bu: row.bu,
+          site: s.site,
+          forecast: s.forecast || null,
+          actual: s.actual || null,
+          acc: s.forecast && s.actual && mx > 0
+            ? 1 - Math.abs(s.forecast - s.actual) / mx
+            : null,
+        })
+      }
+    }
+    return { byArticle, bySite }
   }, [focused])
 
   /**
@@ -5713,10 +5864,11 @@ export function ComponentLevel({
       // the PA one - 2 Dec 2026, on request.
       // As on Stock Article (2 Dec 2026): Consumption, Forecast / Cons acc%, Adjusted acc%.
       const shopUse = take(['Shop_Consumption', 'SA_Mix_Cons_Acc', 'SA_Mix_Adj', 'NR_Brand_Forecast_Qty', 'NR_Brand_Forecast_Cons_Acc', 'Final_Forecast_Qty', 'Final_Forecast_Acc', 'Final_Forecast_Adj_Acc'])
+      const inboundRun = take(['Ingredient_Demand_Qty', 'Ingredient_Actual_Qty', 'Ingredient_Acc', 'Supply_Source'])
       // MC, its own band straight after consumption.
       const mcRun = take(['MC_Theoretical', 'SA_MC_Cons_Acc'])
       const stockRun = list.filter((c) => c.group === 'whstock')
-      const moved = new Set([...mixRun, ...outbound, ...shopUse, ...mcRun, ...stockRun].map((c) => c.key))
+      const moved = new Set([...mixRun, ...outbound, ...shopUse, ...inboundRun, ...mcRun, ...stockRun].map((c) => c.key))
 
       /*
        * The two bands go where Product mix already started, so the dimension
@@ -5729,7 +5881,7 @@ export function ComponentLevel({
       const tail = (startsAt === -1 ? [] : list.slice(startsAt)).filter((c) => !moved.has(c.key))
 
       // Consumption right after Product mix, as on Stock Article - 2 Dec 2026, on request.
-      list = [...head, ...mixRun, ...shopUse, ...mcRun, ...outbound, ...tail, ...stockRun]
+      list = [...head, ...mixRun, ...shopUse, ...mcRun, ...inboundRun, ...outbound, ...tail, ...stockRun]
     } else {
       /*
        * Site outbound only where the warehouse half is hidden.
@@ -5854,8 +6006,19 @@ export function ComponentLevel({
        * stays empty rather than gaining the new weighted score.
        */
     }
+
+    if (actionView === 'supply') {
+      const supplyGroups = new Set(['fcst', 'shopuse', 'ffcast', 'mctheo'])
+      if (noWarehouse) supplyGroups.add('siteout')
+      list = list.filter((c) => !c.group || supplyGroups.has(c.group))
+    }
+    if (noWarehouse && actionView === 'order') {
+      const orderGroups = new Set(['fcst', 'inbound', 'ffcast', 'shopuse'])
+      list = list.filter((c) => !c.group || orderGroups.has(c.group))
+    }
+
     return list
-  }, [future, stockDetail, noWarehouse, isAdmin])
+  }, [future, stockDetail, noWarehouse, isAdmin, actionView])
 
   /*
    * What the CSV holds.
@@ -5893,6 +6056,12 @@ export function ComponentLevel({
         */}
       <FmNotice detail />
 
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+        <div className="nso__tabs">
+          <button className={`nso__tab${actionView === 'order' ? ' nso__tab--on' : ''}`} onClick={() => setActionView('order')}>To Order</button>
+          <button className={`nso__tab${actionView === 'supply' ? ' nso__tab--on' : ''}`} onClick={() => setActionView('supply')}>To Supply</button>
+        </div>
+      </div>
 
       <div className="metrics">
         {/*
@@ -6062,6 +6231,29 @@ export function ComponentLevel({
           />
         )}
 
+        {!future && (
+          <MetricCard
+            label="Final Forecast Acc%"
+            calc="final-forecast"
+            hint="Volume-weighted accuracy of the Final Forecast column: 1 - |Forecast - Actual| / max(Forecast, Actual), weighted by the larger of forecast and actual."
+            accent={
+              summary.ffAcc === null
+                ? 'slate'
+                : summary.ffAcc >= 0.9
+                  ? 'green'
+                  : 'amber'
+            }
+            progress={summary.ffAcc ?? 0}
+            loading={busy}
+            value={summary.ffAcc === null ? '–' : fmtPct(summary.ffAcc, 1)}
+            foot={
+              summary.ffAcc === null
+                ? 'Needs a final forecast and actuals to compare'
+                : <>Volume weighted &middot; {fmtInt(summary.ffScored)} rows scored</>
+            }
+          />
+        )}
+
         {/*
           * Counted over what the table is showing, like every other card here.
           *
@@ -6095,10 +6287,23 @@ export function ComponentLevel({
 
       </div>
 
-      {/* The table first, at full width, and the per-unit rankings beneath it.
-          Side by side, the table lost a third of its columns to a column of
-          cards that is read after it, not with it. */}
-      <Panel
+      {stockDetail && !noWarehouse && actionView === 'order' && (
+        <ReplenishmentPlanning rows={priced} filters={filters} busy={busy} />
+      )}
+      {stockDetail && !noWarehouse && actionView === 'order' && (
+        <PurchaseRequest filters={filters} ready={ready} />
+      )}
+
+      {actionView === 'supply' && !noWarehouse && (
+        <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+          <div className="nso__tabs">
+            <button className={`nso__tab${supplyView === 'brand' ? ' nso__tab--on' : ''}`} onClick={() => setSupplyView('brand')}>By Brand</button>
+            <button className={`nso__tab${supplyView === 'site' ? ' nso__tab--on' : ''}`} onClick={() => setSupplyView('site')}>By Production Site</button>
+          </div>
+        </div>
+      )}
+
+      {!(actionView === 'supply' && !noWarehouse && supplyView === 'site') ? <Panel
         calc="component-forecast,component-actual,acc-pct,wh-forecast,outbound,wh-acc,sales-acc,supply,site-outbound,site-acc,prod-source,prod-type,store-soh,store-negative,store-cover,store-dtl,wh-soh,variance,article-usage"
         /*
          * On the PANEL, not on the table inside it.
@@ -6112,7 +6317,7 @@ export function ComponentLevel({
          */
         busy={busy}
         title="Article detail"
-        count={busy ? undefined : `${rows.length.toLocaleString()} rows`}
+        count={busy ? undefined : `${tableRows.length.toLocaleString()} rows`}
         sub="What the forecast implies you need, beside what actually left the warehouse"
         /*
          * Said on the page, not only in a code comment, because the number it
@@ -6261,7 +6466,7 @@ export function ComponentLevel({
         ) : (
           <DataTable
             columns={columns}
-            rows={banded}
+            rows={tableRows}
             totals
             initialSort={{ key: 'Component_Forecast_Qty', dir: 'desc' }}
             searchPlaceholder="Search article or group…"
@@ -6363,9 +6568,9 @@ export function ComponentLevel({
                * a home and a collapse control rather than leaving it ungrouped
                * and therefore permanently on screen.
                */
+              ffcast: { label: 'Forecast' },
+              inbound: { label: 'Ingredient demand' },
               shopuse: { label: 'Shop consumption', help: HELP.shopuse },
-              // MC’s own theoretical and its score against consumption - 2 Dec 2026.
-              // Stock Article’s heading renamed "MC" - 2 Dec 2026, on request.
               mctheo: { label: 'MC', help: HELP.mctheo },
               ...(noWarehouse ? {} : { wh: { label: 'Warehouse', help: HELP.wh } }),
               /*
@@ -6401,30 +6606,56 @@ export function ComponentLevel({
             }}
           />
         )}
-      </Panel>
-      {/*
-        * Replenishment Planning, directly below Article Detail.
-        *
-        * Asked for on 16 Sep 2026 as a SEPARATE table, not as more columns on
-        * Article Detail: it is one row per article rather than per recipe line,
-        * and it answers a different question - what to order and when, rather
-        * than what was needed and what moved. It is fed the same rows, so the
-        * two tables cannot disagree about a forecast.
-        *
-        * Admin only, on the same footing as the warehouse stock columns it
-        * builds on, and withheld on a future window because a plan made from a
-        * forecast the engine had to extrapolate would read as firmer than it is.
-        */}
-      {stockDetail && !noWarehouse && (
-        <ReplenishmentPlanning rows={priced} filters={filters} busy={busy} />
-      )}
-      {/*
-        * Prepare Purchase Request - 3 Dec 2026, on request: directly below
-        * Replenishment Planning, on the same footing (it is built from the same
-        * plan), but with its OWN request and controls - independent of the
-        * page’s filters. See components/PurchaseRequest.jsx.
-        */}
-      {stockDetail && !noWarehouse && <PurchaseRequest filters={filters} ready={ready} />}
+      </Panel> : null}
+      {actionView === 'supply' && !noWarehouse && supplyView === 'site' && (() => {
+        const filtered = siteFilter === 'all' ? siteDemandRows.bySite : siteDemandRows.bySite.filter((r) => r.site === siteFilter)
+        return (
+        <Panel
+          calc="site-demand"
+          busy={busy}
+          title={<>Supply by Production Site <select
+            value={siteFilter}
+            onChange={(e) => setSiteFilter(e.target.value)}
+            style={{ marginLeft: 12, padding: '4px 8px', fontSize: 14, fontWeight: 500, borderRadius: 6, border: '2px solid var(--accent, #2563eb)', background: 'var(--bg-card, #fff)', color: 'var(--fg, #1a1a1a)', cursor: 'pointer' }}
+          >
+            <option value="all">All Sites</option>
+            <option value="Central Kitchen / CPU">Central Kitchen / CPU</option>
+            <option value="Bakery">Bakery</option>
+          </select></>}
+        >
+          <DataTable
+            rows={filtered}
+            columns={[
+              { key: 'article', label: 'Item No.', strong: true, pin: true },
+              { key: 'name', label: 'Article', pin: true },
+              { key: 'nodeType', label: 'Node Type' },
+              { key: 'bu', label: 'Unit' },
+              { key: 'site', label: 'Site' },
+              { key: 'forecast', label: 'Forecast', num: true, group: 'fcst', total: 'sum', render: (v) => v == null ? '–' : fmtQty(v), renderTotal: fmtQty },
+              { key: 'actual', label: 'PM Actual', num: true, group: 'shopuse', total: 'sum', render: (v) => v == null ? '–' : fmtQty(v), renderTotal: fmtQty },
+              { key: 'acc', label: 'Acc%', num: true, group: 'variance', render: (v) => v == null ? '–' : fmtPct(v, 1), total: (list) => {
+                let wSum = 0, cSum = 0
+                for (const r of list) {
+                  if (r?.acc == null) continue
+                  const w = Math.max(r.forecast ?? 0, r.actual ?? 0)
+                  if (!(w > 0)) continue
+                  wSum += r.acc * w
+                  cSum += w
+                }
+                return cSum > 0 ? wSum / cSum : null
+              }, renderTotal: (v) => v == null ? '–' : fmtPct(v, 1) },
+            ]}
+            totals
+            initialSort={{ key: 'forecast', dir: 'desc' }}
+            searchPlaceholder="Search article or group…"
+            suggest={{ label: 'name', code: 'article' }}
+            tableId="site-demand-by-site"
+            groups={{ fcst: '', shopuse: '', variance: '' }}
+          />
+        </Panel>
+        )
+      })()}
+      {/* ReplenishmentPlanning and PurchaseRequest moved above the main table, in To Order view */}
       {/*
         * One card per unit, three of them, none of them scrolling.
         *

@@ -463,6 +463,7 @@ const PAGES = [
     Icon: IconComponent,
     Component: ComponentLevel,
     lockNodeTypes: ['PREP', 'PA'],
+    lockResponsibility: 'Central Kitchen / CPU',
     /*
      * The warehouse half of the page does not apply here.
      *
@@ -566,8 +567,6 @@ const PAGES = [
        * direct. See `responsibility.js`.
        */
       lockResponsibility: 'Central Kitchen / CPU',
-      // Prod. type opens on PA - 2 Dec 2026, on request. A default, not a lock.
-      defaultNodeTypes: ['PA'],
       /*
        * Prep steps are shown here AND on Swish Bakery, deliberately.
        *
@@ -652,8 +651,6 @@ const PAGES = [
        */
       // Pinned by department from 18 Nov 2026 - see the note on Production.
       lockResponsibility: 'Swish Bakery',
-      // Prod. type opens on PA - 2 Dec 2026, on request. A default, not a lock.
-      defaultNodeTypes: ['PA'],
       // Shared with the Production page - see the note there.
       prepShared: true,
       // `lockNodeTypes` removed 18 Nov 2026 - see the note on Production.
@@ -1184,7 +1181,7 @@ export default function App({ session, onSignedOut }) {
     varianceFlag: [],
     oracleRecipe: [],
     recipeKinds: [],
-    statuses: [],
+    statuses: ['Active'],
     prepStatus: [],
     dateFrom: undefined,
     dateTo: undefined,
@@ -1422,11 +1419,14 @@ export default function App({ session, onSignedOut }) {
      */
     if (page?.lockResponsibility) base.responsibility = [page.lockResponsibility]
     else delete base.responsibility
+    if (!page?.slicers?.includes('status')) delete base.statuses
     const lock = page?.lockNodeTypes
-    if (!lock?.length) return base
-    const picked = base.nodeTypes ?? []
-    const within = picked.filter((t) => lock.includes(String(t)))
-    return { ...base, nodeTypes: within.length ? within : lock }
+    if (lock?.length) {
+      const picked = base.nodeTypes ?? []
+      const within = picked.filter((t) => lock.includes(String(t)))
+      return { ...base, nodeTypes: within.length ? within : lock }
+    }
+    return base
   }, [filters, brandCodes, page])
 
   /**

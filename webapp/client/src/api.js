@@ -332,12 +332,22 @@ export const api = {
    */
   me: async () => {
     let res
-    try {
-      res = await fetch('/api/auth/me', { signal: AbortSignal.timeout(8000) })
-    } catch (err) {
-      const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError'
+    let lastErr
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        res = await fetch('/api/auth/me', { signal: AbortSignal.timeout(10000) })
+        break
+      } catch (err) {
+        lastErr = err
+        // eslint-disable-next-line no-console
+        console.warn(`[app] session check attempt ${attempt + 1} failed`, err?.name)
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 3000))
+      }
+    }
+    if (!res) {
+      const timedOut = lastErr?.name === 'TimeoutError' || lastErr?.name === 'AbortError'
       // eslint-disable-next-line no-console
-      console.error('[app] session check failed', { timedOut, error: err })
+      console.error('[app] session check failed after retries', { timedOut, error: lastErr })
       throw unreachable(
         timedOut
           ? 'The server did not answer in time — it may still be starting up.'
