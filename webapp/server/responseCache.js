@@ -57,9 +57,19 @@ const HOUR = 3_600_000
 export function policyFor(req) {
   const src = req.method === 'POST' ? req.body : req.query
   const settled = ttlForWindow(src?.dateTo) !== null
-  return settled
+  // A fully future window (dateFrom > today) is as stable as a past one — the
+  // forecast doesn't change every two minutes.
+  const future = !settled && isFutureWindow(src?.dateFrom)
+  return settled || future
     ? { revalidateMs: 10 * MIN, maxStaleMs: 24 * HOUR }
     : { revalidateMs: 2 * MIN, maxStaleMs: 10 * MIN }
+}
+
+function isFutureWindow(dateFrom) {
+  const start = String(dateFrom ?? '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return false
+  const today = new Date().toISOString().slice(0, 10)
+  return start > today
 }
 
 /** Set and Map as sorted arrays, so the same scope always serialises the same. */

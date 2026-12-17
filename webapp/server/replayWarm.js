@@ -60,10 +60,15 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/
 /** The identity of a request: route, who asked, and exactly what they asked. */
 export const askKey = (a) => JSON.stringify([a.route, a.userId, a.method, a.body ?? {}, a.query ?? {}])
 
-/** Only finished windows - the same rule the cache uses to hold them for an hour. */
+/** Settled or fully future windows — both are stable enough to keep warm. */
 export function worthWarming(ask) {
   const src = ask.method === 'POST' ? ask.body : ask.query
-  return ttlForWindow(src?.dateTo) !== null
+  if (ttlForWindow(src?.dateTo) !== null) return true
+  // A fully future window (dateFrom > today) is worth warming too.
+  const start = String(src?.dateFrom ?? '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return false
+  const today = new Date().toISOString().slice(0, 10)
+  return start > today
 }
 
 const lastDayOf = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate()
