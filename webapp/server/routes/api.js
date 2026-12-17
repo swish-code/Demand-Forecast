@@ -6265,6 +6265,14 @@ export async function componentLevel(req, res) {
     ...(admin ? [packByArticle()] : []),
     ...(admin && !fine ? [safetyStockByArticle(), warehouseStockNow()] : []),
     ...(poAdmin && !fine ? [openPoByArticle(window?.dateTo ?? null)] : []),
+    // Store stock, responsibility lookups, and article status — previously only
+    // fetched inside the sequential chain, adding their latency in series.
+    ...(!fine ? [storeStock({ dateFrom: window?.dateFrom, dateTo: window?.dateTo, buckets })] : []),
+    purchasesByArticle(),
+    transfersByArticle(),
+    receiptsByArticle(),
+    grnByArticle(),
+    articleStatusForWindow({ from: window?.dateFrom ?? null, to: window?.dateTo ?? null }),
   ]
   for (const p of warm) p.catch(() => {})
 
