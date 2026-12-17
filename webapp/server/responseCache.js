@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { gzip as gzipCb } from 'node:zlib'
 import { DATA_DIR } from './db/driver.js'
 import { ttlForWindow } from './cache.js'
 import { outsideRequest, tag } from './perf.js'
@@ -86,13 +87,51 @@ function stable(_k, v) {
  * 11: NR Forecast Qty on all articles, per-brand NR_Brand_Forecast_Qty,
  *     MC-consumption non-recipe rows, negative consumption excluded
  *     (13 Dec 2026).
+ * 13: server-side per-brand Final Forecast + MC decision fields, brand-level
+ *     Recipe Kind, branch-aware merge (16 Dec 2026).
  */
-const ANSWER_SHAPE = 12
+const ANSWER_SHAPE = 14
+
+const NARROW_FILTERS = new Set(['locations', 'articles', 'categories', 'items', 'recipeGroups', 'statuses'])
+
+function normalizeBody(src) {
+  if (!src || typeof src !== 'object') return src ?? {}
+  const out = {}
+  for (const [k, v] of Object.entries(src)) {
+    if (NARROW_FILTERS.has(k) && Array.isArray(v) && !v.length) continue
+    out[k] = v
+  }
+  return out
+}
 
 export function keyOf(route, req) {
   const u = req.user ?? {}
   const text = JSON.stringify(
-    [ANSWER_SHAPE, route, req.method, u.id, u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, req.body ?? {}, req.query ?? {}],
+    [ANSWER_SHAPE, route, req.method, u.id, u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, normalizeBody(req.body), req.query ?? {}],
+    stable
+  )
+  return crypto.createHash('sha256').update(text).digest('hex')
+}
+
+/**
+ * A broader cache key that ignores narrowing filters.
+ *
+ * When the exact key misses, a hit on the broad key means a superset of the
+ * answer exists — typically the unfiltered page. Served while the exact answer
+ * computes, so a filter change feels instant.
+ */
+export function broadKeyOf(route, req) {
+  const u = req.user ?? {}
+  const src = req.method === 'POST' ? req.body : req.query
+  if (!src) return null
+  const hasNarrow = Object.keys(src).some((k) => NARROW_FILTERS.has(k) && Array.isArray(src[k]) && src[k].length)
+  if (!hasNarrow) return null
+  const broad = {}
+  for (const [k, v] of Object.entries(src)) {
+    if (!NARROW_FILTERS.has(k)) broad[k] = v
+  }
+  const text = JSON.stringify(
+    [ANSWER_SHAPE, route, req.method, u.id, u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, broad, {}],
     stable
   )
   return crypto.createHash('sha256').update(text).digest('hex')
@@ -142,10 +181,22 @@ function prepare() {
   return prepared
 }
 
+const gzipAsync = (buf) => new Promise((resolve, reject) => gzipCb(buf, (err, out) => (err ? reject(err) : resolve(out))))
+
 function remember(key, entry) {
   memory.delete(key)
   memory.set(key, entry)
   while (memory.size > MEMORY_ENTRIES) memory.delete(memory.keys().next().value)
+  if (!entry.gz && entry.body) {
+    const text = typeof entry._text === 'string' ? entry._text : JSON.stringify(entry.body)
+    gzipAsync(text).then((buf) => {
+      const held = memory.get(key)
+      if (held === entry) {
+        entry.gz = buf
+        delete entry._text
+      }
+    }).catch(() => {})
+  }
 }
 
 async function read(key) {
@@ -164,7 +215,7 @@ async function read(key) {
 
 async function write(key, body, text) {
   const gen = generation
-  const entry = { at: Date.now(), body }
+  const entry = { at: Date.now(), body, _text: text }
   remember(key, entry)
   if (text.length > MAX_BYTES) return
   await prepare()
@@ -200,6 +251,7 @@ async function runAndKeep(handler, req, res, key) {
       const status = res.statusCode ?? 200
       const text = JSON.stringify(body)
       if (gen === generation && worthKeeping(status, text)) write(key, body, text).catch(() => {})
+      if (res.locals) res.locals._serializedJson = text
     } catch {
       /* not serialisable: send it, keep nothing */
     }
@@ -271,6 +323,19 @@ export function askSummary(req) {
 /** Every route wrapped here, by name - what the replay warmer runs. */
 export const rememberedRoutes = {}
 
+const wantsGzip = (req) => /\bgzip\b/.test(req.headers?.['accept-encoding'] || '')
+
+function serveEntry(entry, req, res) {
+  if (entry.gz && wantsGzip(req)) {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8')
+    res.setHeader('Content-Encoding', 'gzip')
+    res.setHeader('Vary', 'Accept-Encoding')
+    res.setHeader('Content-Length', entry.gz.length)
+    return res.end(entry.gz)
+  }
+  return res.json(entry.body)
+}
+
 /**
  * Wrap a read-only route. `req.refreshResponse` (set by the replay warmer)
  * runs it and keeps the answer without serving a kept one.
@@ -289,7 +354,18 @@ export function remembered(route, handler) {
         if (age > revalidateMs) refreshBehind(handler, req, key)
         tag('served', `kept ${Math.round(age / 1000)}s`)
         res.setHeader?.('X-Data-As-Of', new Date(held.at).toISOString())
-        return res.json(held.body)
+        return serveEntry(held, req, res)
+      }
+      const bk = broadKeyOf(route, req)
+      if (bk) {
+        const broad = await read(bk)
+        const broadAge = broad ? Date.now() - broad.at : Infinity
+        if (broad && broadAge < maxStaleMs) {
+          refreshBehind(handler, req, key)
+          tag('served', `broad ${Math.round(broadAge / 1000)}s`)
+          res.setHeader?.('X-Data-As-Of', new Date(broad.at).toISOString())
+          return serveEntry(broad, req, res)
+        }
       }
     }
     return runAndKeep(handler, req, res, key)

@@ -67,6 +67,7 @@ const ProductionPlan = lazyPage(() => import('./pages/ProductionPlan.jsx'), 'Pro
 const StoreSupply = lazyPage(() => import('./pages/StoreSupply.jsx'), 'StoreSupply')
 // Prepare Production Plan - 6 Dec 2026.
 const PrepareProductionPlan = lazyPage(() => import('./pages/PrepareProductionPlan.jsx'), 'PrepareProductionPlan')
+const SupplierPreview = lazyPage(() => import('./pages/SupplierPreview.jsx'), 'SupplierPreview')
 const Admin = lazyPage(() => import('./pages/Admin.jsx'), 'Admin')
 const SalesPlan = lazyPage(() => import('./pages/SalesPlan.jsx'), 'SalesPlan')
 const Guide = lazyPage(() => import('./pages/Guide.jsx'), 'Guide')
@@ -273,7 +274,7 @@ const PAGES = [
      */
     slicers: ['location', 'date', 'item', 'nodeType', 'category', 'supply', 'channel', 'transferType', 'transferStatus', 'recipeKind', 'newArticle', 'status'],
   },
-  {
+{
     /*
      * Stock Article again, laid out for ordering - 8 Oct 2026.
      *
@@ -897,6 +898,16 @@ const PAGES = [
     adminOnly: true,
   },
   {
+    id: 'supplier-preview',
+    label: 'Supplier Preview',
+    kicker: 'What the Supplier receives',
+    blurb: 'The exact v2 integration response: article forecast, freeze status, brand breakdown',
+    Icon: IconBox,
+    Component: SupplierPreview,
+    slicers: [],
+    adminOnly: true,
+  },
+  {
     id: 'admin',
     label: 'Admin',
     kicker: 'Users and access',
@@ -1030,8 +1041,9 @@ const EMPTY_OPTIONS = {
    * ConsumptionVariance.jsx.
    */
   oracleRecipe: ['Has theoretical', 'No theoretical'],
-  // Fixed too: a row either has a recipe behind it or it does not.
-  recipeKinds: ['Recipe', 'Non-recipe'],
+  // Fixed too: per brand, a recipe with demand, a recipe with no demand in
+  // the window (16 Dec 2026), or no recipe at all.
+  recipeKinds: ['Recipe', 'Recipe — No Demand', 'Non-recipe'],
   /*
    * The five statuses from Swish SPS V3 2026, in ladder order.
    *
@@ -1425,6 +1437,10 @@ export default function App({ session, onSignedOut }) {
       const picked = base.nodeTypes ?? []
       const within = picked.filter((t) => lock.includes(String(t)))
       return { ...base, nodeTypes: within.length ? within : lock }
+    }
+    const fallback = page?.defaultNodeTypes
+    if (fallback?.length && !base.nodeTypes?.length) {
+      return { ...base, nodeTypes: fallback }
     }
     return base
   }, [filters, brandCodes, page])

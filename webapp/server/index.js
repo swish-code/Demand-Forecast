@@ -35,6 +35,8 @@ import { ensurePlanSource } from './cube/planSource.js'
 import { startRecipeCapture } from './mc/recipeVersions.js'
 import { readDailyTotals } from './insights/datedPm.js'
 import { pg } from './db/accounts.js'
+import { startFreezeSchedule, CHECK_INTERVAL_MS } from './insights/freezeScheduler.js'
+import { cachedMonthV2, monthsBetween, SYSTEM_USER } from './routes/integration.js'
 
 /**
  * Give every saved plan the seasonal shape it needs, once, at boot.
@@ -213,11 +215,17 @@ app.use((req, res, next) => {
   const plain = res.json.bind(res)
 
   res.json = (body) => {
+    const pre = res.locals._serializedJson
     let text
-    try {
-      text = JSON.stringify(body)
-    } catch {
-      return plain(body)
+    if (typeof pre === 'string') {
+      text = pre
+      res.locals._serializedJson = undefined
+    } else {
+      try {
+        text = JSON.stringify(body)
+      } catch {
+        return plain(body)
+      }
     }
     // Below about one packet the gzip header costs more than it saves.
     if (text.length < MIN_GZIP) return plain(body)
@@ -575,6 +583,17 @@ async function initServer() {
     ) {
       console.log('  Replay warm on — recently opened Stock Article views are kept ready')
     }
+
+    if (startFreezeSchedule(async (targetMonth) => {
+      const mo = monthsBetween(targetMonth, targetMonth)[0]
+      if (!mo) throw new Error(`Invalid target month: ${targetMonth}`)
+      return cachedMonthV2(mo, SYSTEM_USER)
+    })) {
+      console.log(`  Forecast freeze on — auto-freeze at ${String(Number(process.env.FREEZE_HOUR) || 4).padStart(2, '0')}:00 Kuwait on last day of month (check every ${Math.round(CHECK_INTERVAL_MS / 60_000)} min)`)
+    } else {
+      console.log('  Forecast freeze off (FREEZE_SCHEDULER=0 or demo mode)')
+    }
+
     console.log('')
   }
 }
