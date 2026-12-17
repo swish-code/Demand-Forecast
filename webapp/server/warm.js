@@ -27,7 +27,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const ENABLED = process.env.PBI_PREWARM !== '0'
 const GAP_MS = Number(process.env.PBI_PREWARM_GAP_MS) || 2_500
-const FIRST_RUN_MS = Number(process.env.PBI_PREWARM_DELAY_MS) || 45_000
+const FIRST_RUN_MS = Number(process.env.PBI_PREWARM_DELAY_MS) || 10_000
 
 /** How often to re-warm, default half the cache TTL. Configurable via env. */
 const cycleMs = () =>

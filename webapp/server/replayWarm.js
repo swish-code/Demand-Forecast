@@ -52,7 +52,7 @@ export const MAX_ASKS = 60
 /** Comfortably inside the hour a finished window is held for. */
 const CYCLE_MS = Math.round(SETTLED_TTL * 1000 * 0.6)
 /** After boot, once the boot jobs have had their head start. */
-const FIRST_RUN_MS = Number(process.env.REPLAY_WARM_DELAY_MS) || 60_000
+const FIRST_RUN_MS = Number(process.env.REPLAY_WARM_DELAY_MS) || 15_000
 const ENABLED = process.env.REPLAY_WARM !== '0'
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
