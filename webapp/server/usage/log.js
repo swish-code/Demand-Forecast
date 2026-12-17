@@ -41,7 +41,7 @@ export const enabled = () => process.env.USAGE_LOG !== '0' && snowflakeConfigure
 /** How many rows go up in one statement. */
 const BATCH = num('USAGE_LOG_BATCH') || 100
 /** How often the buffer is drained, in milliseconds. */
-const INTERVAL = (num('USAGE_LOG_INTERVAL_SECONDS') || 20) * 1000
+const INTERVAL = (num('USAGE_LOG_INTERVAL_SECONDS') || 1800) * 1000
 /** How many rows may wait before the oldest are dropped. */
 const CAP = num('USAGE_LOG_CAP') || 20_000
 

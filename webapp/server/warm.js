@@ -29,8 +29,11 @@ const ENABLED = process.env.PBI_PREWARM !== '0'
 const GAP_MS = Number(process.env.PBI_PREWARM_GAP_MS) || 2_500
 const FIRST_RUN_MS = Number(process.env.PBI_PREWARM_DELAY_MS) || 45_000
 
-/** Half the cache lifetime, so a warmed entry is refreshed before it expires. */
-const cycleMs = () => Math.max(5 * 60_000, (config.cacheTtl || 1800) * 500)
+/** How often to re-warm, default half the cache TTL. Configurable via env. */
+const cycleMs = () =>
+  Number(process.env.PBI_PREWARM_CYCLE_MINUTES) > 0
+    ? Number(process.env.PBI_PREWARM_CYCLE_MINUTES) * 60_000
+    : Math.max(5 * 60_000, (config.cacheTtl || 1800) * 500)
 
 let running = false
 let lastRun = null

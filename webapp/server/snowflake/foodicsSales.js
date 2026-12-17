@@ -199,8 +199,8 @@ const canonSeen = new Map()
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 const nextDay = (iso) => new Date(Date.parse(`${iso}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
 
-/** Closed windows are held six hours; one that includes today, one hour. */
-const ttlFor = (to) => (to < new Date().toISOString().slice(0, 10) ? 6 * 3600 : 3600)
+/** Closed windows are held 24 h; one that includes today, 12 h (twice-a-day refresh). */
+const ttlFor = (to) => (to < new Date().toISOString().slice(0, 10) ? 24 * 3600 : 12 * 3600)
 
 /**
  * Fold Snowflake's rows into sale lines. Pure, so the rules are tested.
@@ -425,6 +425,6 @@ export function snowflakeProductNames(code) {
       }
       return out
     },
-    { seconds: 6 * 3600 }
+    { seconds: 24 * 3600 }
   )
 }

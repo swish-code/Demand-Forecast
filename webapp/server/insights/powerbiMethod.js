@@ -68,7 +68,7 @@ const WEEKDAY_WEIGHT_LOW = 0.25
 const SHORT = 7
 const SHORT_TRIGGER = 0.2
 
-const TTL = 6 * 3600
+const TTL = 24 * 3600
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 
 export const SALES_DATA = 'AIRBYTE_FOODICS.AIRBYTE_FOODICS.ALL_ORDERS_FINAL_V2'
@@ -767,6 +767,49 @@ SUMMARIZECOLUMNS(
       return out
     },
     { seconds: t < today ? 6 * 3600 : 3600 }
+  )
+}
+
+/**
+ * ACTUAL sales value per branch per month - 16 Dec 2026, for the branch split of
+ * the NR Brand forecast (Final Forecast). Map("loc|YYYY-MM" -> sales).
+ *
+ * The same table as `forecastSalesByBranchDay`, read the other way round: on a
+ * day whose DateCategorys is "Actual", [Totalsale] IS the actual (see above),
+ * which is the denominator a branch's consumption rate needs. Forecast days are
+ * left out entirely.
+ */
+export function actualSalesByBranchMonth(brand, from, to) {
+  const f = String(from).slice(0, 10)
+  const t = String(to).slice(0, 10)
+  return cached(
+    `f2actual:${brand.code}:${f}:${t}`,
+    async () => {
+      const d = (s) => `DATE(${Number(s.slice(0, 4))},${Number(s.slice(5, 7))},${Number(s.slice(8, 10))})`
+      const rows = await executeQuery(
+        `EVALUATE
+SUMMARIZECOLUMNS(
+  'FORECAST (2)'[BRANCH], 'FORECAST (2)'[DATE],
+  FILTER(ALL('FORECAST (2)'[BRAND]), 'FORECAST (2)'[BRAND] = "${brand.chain ?? brand.code}"),
+  FILTER(ALL('FORECAST (2)'[DATE]), 'FORECAST (2)'[DATE] >= ${d(f)} && 'FORECAST (2)'[DATE] <= ${d(t)}),
+  FILTER(ALL('FORECAST (2)'[DateCategorys]), 'FORECAST (2)'[DateCategorys] = "Actual"),
+  "tot", SUM('FORECAST (2)'[Totalsale])
+)`,
+        brand.datasetId,
+        { bulk: true, workspace: brand.workspaceId || undefined }
+      )
+      const out = new Map()
+      for (const r of rows) {
+        const loc = toFoodics(brand.code, r.BRANCH ?? r['[BRANCH]'] ?? r["'FORECAST (2)'[BRANCH]"])
+        const day = String(r.DATE ?? r['[DATE]'] ?? r["'FORECAST (2)'[DATE]"] ?? '').slice(0, 10)
+        const v = Number(r.tot ?? r['[tot]'])
+        if (!loc || !DAY.test(day) || !Number.isFinite(v)) continue
+        const k = `${loc}|${day.slice(0, 7)}`
+        out.set(k, (out.get(k) ?? 0) + v)
+      }
+      return out
+    },
+    { seconds: 6 * 3600 }
   )
 }
 

@@ -74,7 +74,7 @@ function getPool() {
       role: readRole(),
       warehouse: readWarehouse(),
       application: 'SWiSH_DemandForecast_read',
-      clientSessionKeepAlive: true,
+      clientSessionKeepAlive: false,
     }
     if (env('SNOWFLAKE_PRIVATE_KEY_PATH')) {
       opts.authenticator = 'SNOWFLAKE_JWT'
