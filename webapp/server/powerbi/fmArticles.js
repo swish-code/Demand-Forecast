@@ -27,6 +27,7 @@
  */
 import { config } from '../config.js'
 import { executeQuery } from './client.js'
+import { activeOwnersOf } from '../insights/recipeBrands.js'
 
 const val = (r, k) => r[k] ?? r[`[${k}]`]
 const isConfigured = () => Boolean(config.warehouse?.datasetId && config.warehouse?.workspaceId)
@@ -136,8 +137,68 @@ SUMMARIZECOLUMNS('RECIPE TABLE'[Item No.])`,
   return work
 }
 
+let ownershipCache = null
+
+/**
+ * Which brands OWN a recipe naming each article - 16 Dec 2026 (Final Forecast).
+ *
+ *   Map(article -> Set(brand))   article held in both its text and number form
+ *
+ * Article + Recipe Group -> brand, through the stated mapping in
+ * recipeBrands.js, ACTIVE groups only. One small query (one row per article x
+ * group, ~2,000 articles) from one model, for the same reason as
+ * `recipeMasterArticles`: the table is identical in all nine.
+ *
+ * Current ownership only. 'RECIPE TABLE' carries no effective dates - its
+ * columns are Product PLU, Product Name, Recipe Group, Recipe, Node Type, Has
+ * Children, Item No., Item, Parent Recipe, Recipe Path, Level, QTY BU, BU - so a
+ * past month is classified with today's recipes; there is nothing older to read.
+ */
+export async function recipeOwnership() {
+  if (ownershipCache) return ownershipCache
+  const brand = config.brands[0]
+  if (!brand?.datasetId) return null
+  const work = (async () => {
+    const rows = await executeQuery(
+      `EVALUATE
+SUMMARIZECOLUMNS('RECIPE TABLE'[Item No.], 'RECIPE TABLE'[Recipe Group])`,
+      brand.datasetId,
+      { bulk: true }
+    )
+    const out = new Map()
+    const put = (k, owners) => {
+      let s = out.get(k)
+      if (!s) out.set(k, (s = new Set()))
+      for (const b of owners) s.add(b)
+    }
+    for (const r of rows) {
+      const raw = String(val(r, 'Item No.') ?? '').trim()
+      if (!raw) continue
+      const owners = activeOwnersOf(val(r, 'Recipe Group'))
+      put(raw, owners)
+      const asNumber = Number(raw)
+      if (Number.isFinite(asNumber)) put(String(asNumber), owners)
+    }
+    return out
+  })()
+  ownershipCache = work
+  work.catch(() => {
+    ownershipCache = null
+  })
+  return work
+}
+
+/** The brands owning a recipe for `article`, whichever form it is written in. */
+export function ownersFrom(ownership, article) {
+  const a = String(article ?? '').trim()
+  if (!ownership || !a) return null
+  const n = Number(a)
+  return ownership.get(a) ?? (Number.isFinite(n) ? ownership.get(String(n)) : undefined) ?? new Set()
+}
+
 /** Dropped with the other warehouse caches when the extract refreshes. */
 export function forgetFmArticles() {
   fmCache = null
   recipeCache = null
+  ownershipCache = null
 }

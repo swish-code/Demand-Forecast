@@ -264,7 +264,7 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
     key: 'Final_Forecast_Qty',
     label: 'Forecast Qty',
     hint:
-      'Product mix forecast (unrounded, recipe × forecast sales) for recipe articles, WH forecast for non-recipe articles, NR Brand forecast as fallback.',
+      'Final Forecast Qty from the server (unrounded): decided per brand and month - Product mix, NR Brand or WH - then added up across the brands.',
     autoWidth: true,
     num: true,
     group: 'planneed',
@@ -658,9 +658,9 @@ const FORMULAS = {
   Purchase_Unit: "Source: 'Replan Planning'[PURCH UNIT]",
   Base_Unit: "Source: 'Replan Planning'[BASE UNIT]. Every quantity below is in this unit",
   Final_Forecast_Qty:
-    'Product mix forecast (unrounded) for recipe articles, WH forecast for non-recipe articles, NR Brand forecast as fallback',
+    "The server's Final Forecast Qty (unrounded), decided per brand and month and added up",
   Final_Forecast_Source:
-    'Product Mix, WH Forecast, or NR Brand — which forecast drives this article',
+    'Product Mix, WH Forecast, NR Brand, or Mixed when the brands use different sources',
   Consumed_Qty: 'Reused from Article Detail: what actually left the Central Warehouse in the range',
   WH_Accuracy: '1 - ABS(Forecast Qty - Outbound) / MAX(Forecast Qty, Outbound)',
   Safety_Stock_Days:
@@ -959,22 +959,20 @@ export default function ReplenishmentPlanning({ rows, filters, busy, actionView 
   const planned = useMemo(() => {
     if (!rows?.length) return []
 
-    // Pass 1: per article, decide the forecast source.
-    //   Non-recipe → always WH forecast.
-    //   Recipe + MC Theoretical > 0 → Product Mix forecast.
-    //   Recipe + MC Theoretical 0/null → WH forecast.
-    const recipeArticles = new Set()
-    const mcTheoByArticle = new Map()
+    // The forecast is the SERVER's Final Forecast (16 Dec 2026): decided per
+    // brand and month there, anchored once per article x brand, so it is only
+    // summed here. Its sources are kept to name the article's source.
+    const sourcesOf = new Map()
     for (const r of rows) {
       const article = String(r['Item No.'] ?? '').trim()
       if (!article) continue
-      if (r.Source === 'Recipe') recipeArticles.add(article)
-      const v = Number(r.Sys_Potential_COS ?? r.MC_Theoretical)
-      if (v > 0) mcTheoByArticle.set(article, (mcTheoByArticle.get(article) ?? 0) + v)
+      for (const e of r.Final_Forecast_Brands ?? []) {
+        if (!e?.source || e.qty == null) continue
+        const s = sourcesOf.get(article) ?? new Set()
+        s.add(e.source)
+        sourcesOf.set(article, s)
+      }
     }
-    const useProductMix = new Set(
-      [...recipeArticles].filter(a => (mcTheoByArticle.get(a) ?? 0) > 0)
-    )
 
     // Pass 2: fold rows per article, selecting the forecast source per row
     // BEFORE aggregation so Product Mix and WH forecasts are never added.
@@ -987,10 +985,7 @@ export default function ReplenishmentPlanning({ rows, filters, busy, actionView 
       const article = String(r['Item No.'] ?? '').trim()
       if (!article) continue
 
-      const usePM = useProductMix.has(article)
-      const rowForecast = usePM
-        ? (r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty ?? null)
-        : (r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty ?? null)
+      const rowForecast = r.Final_Forecast_Qty ?? null
 
       const seen = held.get(article)
       if (!seen) {
@@ -1047,14 +1042,12 @@ export default function ReplenishmentPlanning({ rows, filters, busy, actionView 
     const todayIso = new Date(today).toISOString().slice(0, 10)
     return [...held.values()].map((r) => {
       const article = r['Item No.']
-      const isPM = useProductMix.has(article)
-      let finalForecast = r.Final_Forecast_Qty
-      let finalSource = isPM ? 'Product Mix' : 'WH Forecast'
-      if (!isPM && (finalForecast === null || finalForecast === undefined)) {
-        finalForecast = r.NR_Brand_Forecast_Qty
-        finalSource = finalForecast != null ? 'NR Brand' : null
-      }
-      if (finalForecast === null || finalForecast === undefined) finalSource = null
+      const finalForecast = r.Final_Forecast_Qty
+      const srcs = sourcesOf.get(article)
+      const finalSource =
+        finalForecast === null || finalForecast === undefined
+          ? null
+          : srcs?.size === 1 ? [...srcs][0] : srcs?.size ? 'Mixed' : null
       r.Final_Forecast_Qty = finalForecast
       r.Final_Forecast_Source = finalSource
       const plan = planFor(r, {

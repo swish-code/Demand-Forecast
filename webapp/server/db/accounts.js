@@ -798,6 +798,66 @@ ALTER TABLE cube_coverage ADD COLUMN IF NOT EXISTS comp_span INTEGER;
  */
 ALTER TABLE cube_coverage ALTER COLUMN from_date DROP NOT NULL;
 ALTER TABLE cube_coverage ALTER COLUMN to_date DROP NOT NULL;
+
+/*
+ * Monthly Procurement Forecast Freeze.
+ *
+ * The live forecast changes with every cache expiry (30 minutes) and every MC
+ * or Power BI update. The Supplier cannot build a purchase order on a figure
+ * that moves, so once a month the forecast for the upcoming Procurement month
+ * is frozen into an official order quantity.
+ *
+ * The freeze captures the v2 Final Forecast at article level and the brand
+ * breakdown behind it. Once frozen, the official quantity is immutable — only
+ * an explicit revision (forecast_freeze_revision) can change the figure the
+ * Supplier receives, and every revision preserves the original and every
+ * previous value.
+ *
+ * Schedule (Asia/Kuwait, using January as example):
+ *   25-30 Dec 04:00  candidate generation (live forecast reviewed, not frozen)
+ *   31 Dec 04:00     freeze finalised
+ *   1 Jan            frozen quantity becomes official order_qty
+ *
+ * One row per article per frozen month. The month column is the Procurement
+ * month being frozen (YYYY-MM), not the date the freeze happened.
+ */
+CREATE TABLE IF NOT EXISTS forecast_freeze (
+  id              SERIAL PRIMARY KEY,
+  month           TEXT    NOT NULL,
+  article_number  TEXT    NOT NULL,
+  article_name    TEXT    NOT NULL DEFAULT '',
+  unit            TEXT    NOT NULL DEFAULT '',
+  forecast_qty    DOUBLE PRECISION NOT NULL,
+  basis           TEXT    NOT NULL,
+  incomplete      BOOLEAN NOT NULL DEFAULT FALSE,
+  brands_json     TEXT,
+  frozen_at       TEXT    NOT NULL,
+  frozen_by       TEXT    NOT NULL DEFAULT 'system'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_freeze_month_article
+  ON forecast_freeze(month, article_number);
+CREATE INDEX IF NOT EXISTS idx_freeze_month ON forecast_freeze(month);
+
+/*
+ * Revisions to a frozen quantity.
+ *
+ * Every revision preserves the previous quantity and the reason for the
+ * change. The chain is append-only: a revision cannot be deleted, so the
+ * audit trail from the original freeze through every change is permanent.
+ *
+ * The effective order quantity for an article is the latest revision's
+ * new_qty, or the freeze's own forecast_qty if no revision exists.
+ */
+CREATE TABLE IF NOT EXISTS forecast_freeze_revision (
+  id              SERIAL PRIMARY KEY,
+  freeze_id       INTEGER NOT NULL REFERENCES forecast_freeze(id),
+  previous_qty    DOUBLE PRECISION NOT NULL,
+  new_qty         DOUBLE PRECISION NOT NULL,
+  reason          TEXT    NOT NULL,
+  revised_at      TEXT    NOT NULL DEFAULT ${NOW},
+  revised_by      TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_freeze_rev_freeze ON forecast_freeze_revision(freeze_id);
 `
 
 /* ---------------------------------------------------------------- moving --- */

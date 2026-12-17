@@ -91,6 +91,27 @@ export function recipeGroupNamesFor(brand) {
 }
 
 /**
+ * Recipe groups that no longer count as OWNERSHIP - 16 Dec 2026, on request.
+ *
+ * Still mapped above, because the recipe explosion reads them (an old Slice
+ * product still selling through an old recipe is real demand, and this change
+ * does not touch Product Mix). But a brand is not a recipe brand for an article
+ * merely because a retired recipe once named it.
+ */
+const INACTIVE = new Set(['Inactive Slice Final Food Recipes(Old)'].map(norm))
+
+export const isInactiveGroup = (recipeGroup) => INACTIVE.has(norm(recipeGroup))
+
+/** The brands that OWN this recipe group as an active recipe. [] when none. */
+export function activeOwnersOf(recipeGroup) {
+  const n = norm(recipeGroup)
+  if (INACTIVE.has(n)) return []
+  const out = []
+  for (const [brand, set] of BY_BRAND) if (set.has(n)) out.push(brand)
+  return out
+}
+
+/**
  * Does this recipe line belong to this brand?
  *
  * A brand with no mapping is left alone - `true` for everything - because the

@@ -91,7 +91,12 @@ export function mergeTrend(parts) {
  * zero — a component the warehouse simply had not reported on came out looking
  * like one nobody had issued, and scored 0% accuracy for it.
  */
-export function mergeRows(parts, { key, sum, sort, keepNull = [] }) {
+/*
+ * `concat` (16 Dec 2026): array fields joined rather than first-wins - the
+ * per-brand Final Forecast entries, so a merged row still says which brand
+ * contributed what. Empty by default, so no existing caller changes.
+ */
+export function mergeRows(parts, { key, sum, sort, keepNull = [], concat = [] }) {
   const lists = parts.filter(Boolean)
   if (lists.length === 1) return lists[0]
 
@@ -113,6 +118,9 @@ export function mergeRows(parts, { key, sum, sort, keepNull = [] }) {
           continue
         }
         prev[field] = num(prev[field]) + num(r[field])
+      }
+      for (const field of concat) {
+        if (Array.isArray(r[field]) && r[field].length) prev[field] = [...(prev[field] ?? []), ...r[field]]
       }
     }
   }

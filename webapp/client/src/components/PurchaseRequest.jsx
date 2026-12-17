@@ -36,21 +36,8 @@ const addDaysIso = (iso, n) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_
 
 /** One row per article, as Replenishment Planning folds them. */
 function foldArticles(rows) {
-  const isRecipe = (r) =>
-    r.Source === 'Recipe' || (r['Recipe Kind'] ? r['Recipe Kind'] === 'Recipe' : !String(r['Recipe Group'] ?? '').startsWith('No recipe'))
-  const recipeArticles = new Set()
-  const mcTheoByArticle = new Map()
-  for (const r of rows ?? []) {
-    const article = String(r['Item No.'] ?? '').trim()
-    if (!article) continue
-    if (isRecipe(r)) recipeArticles.add(article)
-    const v = Number(r.Sys_Potential_COS ?? r.MC_Theoretical)
-    if (v > 0) mcTheoByArticle.set(article, (mcTheoByArticle.get(article) ?? 0) + v)
-  }
-  const useProductMix = new Set(
-    [...recipeArticles].filter(a => (mcTheoByArticle.get(a) ?? 0) > 0)
-  )
-
+  // The forecast is the server's Final Forecast (16 Dec 2026), anchored once
+  // per article x brand - only summed here, never chosen.
   const held = new Map()
   const add = (a, b) => (a == null && b == null ? null : (Number(a) || 0) + (Number(b) || 0))
   const ONCE = ['Item', 'BU', 'Warehouse_ID', 'Base_Unit', 'Purchase_Unit', 'Safety_Stock_Days', 'Lead_Time_Days', 'Delivery_Freq', 'WH_SOH_Now', 'Open_PO_Qty']
@@ -58,10 +45,7 @@ function foldArticles(rows) {
     const article = String(r['Item No.'] ?? '').trim()
     if (!article) continue
 
-    const usePM = useProductMix.has(article)
-    const rowForecast = usePM
-      ? (r.Component_Forecast_Unrounded ?? r.Component_Forecast_Qty ?? null)
-      : (r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty ?? null)
+    const rowForecast = r.Final_Forecast_Qty ?? null
 
     const seen = held.get(article)
     if (!seen) {
@@ -101,15 +85,13 @@ export default function PurchaseRequest({ filters, ready = true }) {
     const to = filters?.dateTo ?? filters?.defaultTo ?? addDaysIso(from, 29)
     return { dateFrom: from, dateTo: to }
   }, [filters?.dateFrom, filters?.dateTo, filters?.defaultFrom, filters?.defaultTo])
-  const request = useMemo(() => ({ ...window, grain: [] }), [window])
+  // `nonRecipe` so the server builds NR Brand and stamps its Final Forecast.
+  const request = useMemo(() => ({ ...window, grain: [], nonRecipe: true }), [window])
   const { data, error, loading, reload } = useData(api.componentLevel, request, { enabled: ready })
 
   const planned = useMemo(() => {
     const today = todayIsoLocal()
     return foldArticles(data?.rows).map((r) => {
-      if (r.Final_Forecast_Qty == null && r.NR_Brand_Forecast_Qty != null) {
-        r.Final_Forecast_Qty = r.NR_Brand_Forecast_Qty
-      }
       return { ...r, ...planFor(r, { dateFrom: window.dateFrom, dateTo: window.dateTo, today }) }
     })
   }, [data, window])

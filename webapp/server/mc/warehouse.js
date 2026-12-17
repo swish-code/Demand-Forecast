@@ -420,7 +420,18 @@ export async function outboundFromMc(fromDate, toDate, { sitePrefix, brands, oth
   if (!oracleAvailable()) return null
 
   const prefix = sitePrefix || 'AAAPAB%'
-  const key = `mc:outbound:${prefix}:${fromDate}:${toDate}`
+  /*
+   * Moves between the warehouse's own stores are not outbound - 16 Dec 2026, on request.
+   *
+   * A destination whose cost centre sits under the same prefix as the sender is
+   * another store of the same warehouse. MC's brand map labelled one of them,
+   * "Warehouse  Non Moving items" (AAAPABAH), as CKU/CPU, so parking dead stock
+   * there read as kitchen consumption: 98,000 Sticker Shakir Sauce moved in on
+   * 4 Nov 2026 became a WH Forecast of 99,803 for an article nobody uses. Power
+   * BI already maps these stores to Central Warehouse, which the fallback skips.
+   * `v2` in the key so no answer cached before this rule is reused.
+   */
+  const key = `mc:outbound:v2:${prefix}:${fromDate}:${toDate}`
   return cached(key, async () => {
     const [rows, bmap] = await Promise.all([
       mcSelect(
@@ -441,6 +452,7 @@ export async function outboundFromMc(fromDate, toDate, { sitePrefix, brands, oth
                 AND l.LBW_DATUM >= TO_DATE(:from_day, 'YYYY-MM-DD')
                 AND l.LBW_DATUM < TO_DATE(:to_day, 'YYYY-MM-DD') + 1
                 AND k.KST_INDEX LIKE :prefix
+                AND k1.KST_INDEX NOT LIKE :prefix
                 AND l.KST_ID <> l.KST_ID1
              UNION ALL
              SELECT a.ART_NUMMER AS ART_NO, TRUNC(l.LBW_DATUM) AS D,
@@ -457,6 +469,7 @@ export async function outboundFromMc(fromDate, toDate, { sitePrefix, brands, oth
                 AND l.LBW_DATUM >= TO_DATE(:from_day, 'YYYY-MM-DD')
                 AND l.LBW_DATUM < TO_DATE(:to_day, 'YYYY-MM-DD') + 1
                 AND k.KST_INDEX LIKE :prefix
+                AND k1.KST_INDEX NOT LIKE :prefix
                 AND l.KST_ID <> l.KST_ID1
            ) q
           WHERE q.PRIO IN (1, 2, 3)

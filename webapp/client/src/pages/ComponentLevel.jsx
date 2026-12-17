@@ -18,6 +18,7 @@ import { ArticleUsage } from '../components/ArticleUsage.jsx'
 import { ArticleFinder } from '../components/ArticleFinder.jsx'
 import ReplenishmentPlanning from '../components/ReplenishmentPlanning.jsx'
 import PurchaseRequest from '../components/PurchaseRequest.jsx'
+import { PrepareProductionPlan } from './PrepareProductionPlan.jsx'
 import { IconDownload } from '../components/Icons.jsx'
 
 /**
@@ -193,7 +194,7 @@ const COLUMNS = [
      */
     render: (v) =>
       v ? (
-        <Pill tone={v === 'Recipe' ? 'green' : 'slate'}>{v}</Pill>
+        <Pill tone={v === 'Recipe' ? 'green' : v === 'Recipe — No Demand' ? 'amber' : 'slate'}>{v}</Pill>
       ) : (
         <span className="muted">–</span>
       ),
@@ -969,11 +970,18 @@ const COLUMNS = [
     total: 'sum',
     renderTotal: fmtQty,
     hint:
-      'The best available forecast for this article and brand. Recipe rows with non-zero MC Theoretical use the Product Mix forecast. Non-recipe rows, and recipe rows where MC Theoretical is zero across all brands (e.g. Swish Sunflower Oil), use the WH Forecast when available, otherwise the NR Brand Forecast. Exactly one source is selected per row; they are never added together.',
+      'Decided on the server for each brand and month, then added up. A brand that owns a recipe for the article takes the Product Mix forecast when MC Theoretical in the decision month is above zero (or MC has no record, or cannot be read); at zero it takes NR Brand, or WH when its latest or all six consumption months are negative or NR Brand is missing. A brand with no recipe for the article takes NR Brand, otherwise WH. A closed month decides on its own MC; an open or future month on the latest closed MC month. Unrounded. In a branch view WH stays on a "Brand level – not allocated" row.',
     render: (v, r) => {
       const src = r?.Final_Forecast_Source
-      if (v == null) return <span className="muted" title="No applicable forecast available.">–</span>
-      return <span title={src ? `Source: ${src}` : ''}>{fmtQty(v)}</span>
+      const list = r?.Final_Forecast_Brands ?? []
+      const lines = list.map((e) => {
+        const mc = e.mcMonth ? `MC ${e.mcMonth}: ${e.mcValue ?? '–'}` : e.mcStatus ? `MC ${String(e.mcStatus).replace('_', ' ')}` : ''
+        const where = e.location ? ` @${e.location}` : ''
+        return `${e.brand}${where}: ${e.qty == null ? '–' : fmtQty(e.qty)} ${e.source ?? ''}${mc ? ` (${mc})` : ''}${e.flag && e.flag !== 'ok' ? ` [${String(e.flag).replace(/_/g, ' ')}]` : ''}`
+      })
+      const title = [src ? `Source: ${src}` : '', ...lines].filter(Boolean).join('\n')
+      if (v == null) return <span className="muted" title={title || 'No applicable forecast available.'}>–</span>
+      return <span title={title}>{fmtQty(v)}</span>
     },
   },
   {
@@ -3465,7 +3473,6 @@ export function ComponentLevel({
   // Already at the requested grain: asking for Branch or Date changes the
   // query, so there is nothing left to fold together here.
   const rows = data?.rows ?? []
-
   /*
    * Stock Article: while any brand’s PM Forecast (L1 RAW) is still being built
    * on the server, ask again every 30 seconds until it is in (1 Dec 2026) -
@@ -3737,7 +3744,13 @@ export function ComponentLevel({
         WH_New_Pct: newPct,
         // A real value, so the CSV has something to write and the table has
         // something to sort and search on.
-        Source: fromRecipe(r) ? 'Recipe' : 'Non-recipe',
+        // Brand-level since 16 Dec 2026: a recipe brand with no demand this
+        // window says so instead of reading as Recipe or Non-recipe.
+        // 'Mixed' when Brand is hidden and the brands differ (one row per article).
+        Source:
+          r['Recipe Kind'] === 'Recipe — No Demand' || r['Recipe Kind'] === 'Mixed'
+            ? r['Recipe Kind']
+            : fromRecipe(r) ? 'Recipe' : 'Non-recipe',
         Sales_Day_Accuracy: dayAccuracy(r),
         ...(() => {
           const { f, a } = dayAccuracy.figures(r)
@@ -3984,6 +3997,7 @@ export function ComponentLevel({
           MC_Theoretical_Derived: null,
           Final_Forecast_Qty: null,
           Final_Forecast_Source: null,
+          Final_Forecast_Brands: null,
           Final_Forecast_Acc: null,
           Final_Forecast_Adj_Acc: null,
           Final_Forecast_Dir: null,
@@ -4026,8 +4040,12 @@ export function ComponentLevel({
         const mix = new Map()
         const mixRounded = new Map() // rounded Component_Forecast_Qty, for Final_Forecast_Qty
         const mcTheo = new Map() // MC’s own theoretical, anchored with consumption
-        const whFc = new Map()  // WH forecast per article, for Final_Forecast_Qty
-        const nrBrand = new Map() // NR Brand forecast per article, for Final_Forecast_Qty
+        // Final Forecast is decided on the SERVER, per brand and month
+        // (16 Dec 2026) and anchored once per article x brand (x branch);
+        // here it is only summed per key, with its sources and entries.
+        const finalQ = new Map()
+        const finalSrcs = new Map()
+        const finalEntries = new Map()
         // The negative-consumption rule’s set-asides and why (2 Dec 2026).
         const mixEx = new Map()
         const consEx = new Map()
@@ -4060,10 +4078,14 @@ export function ComponentLevel({
             forecast.set(key, (forecast.get(key) ?? 0) + Number(r.PM_Forecast_L1))
           if (r.PM_Forecast_L1_Adj !== null && r.PM_Forecast_L1_Adj !== undefined)
             adjusted.set(key, (adjusted.get(key) ?? 0) + Number(r.PM_Forecast_L1_Adj))
-          if (r.WH_Constant_Forecast_Qty != null)
-            whFc.set(key, (whFc.get(key) ?? 0) + (Number(r.WH_Forecast_Unrounded ?? r.WH_Constant_Forecast_Qty) || 0))
-          if (r.NR_Brand_Forecast_Qty != null)
-            nrBrand.set(key, (nrBrand.get(key) ?? 0) + (Number(r.NR_Brand_Forecast_Qty) || 0))
+          if (r.Final_Forecast_Qty != null)
+            finalQ.set(key, (finalQ.get(key) ?? 0) + (Number(r.Final_Forecast_Qty) || 0))
+          if (r.Final_Forecast_Brands?.length) {
+            finalEntries.set(key, [...(finalEntries.get(key) ?? []), ...r.Final_Forecast_Brands])
+            const s = finalSrcs.get(key) ?? new Set()
+            for (const e of r.Final_Forecast_Brands) if (e.source && e.qty != null) s.add(e.source)
+            finalSrcs.set(key, s)
+          }
           if (r.Sys_Consumption === null || r.Sys_Consumption === undefined) continue
           used.set(key, (used.get(key) ?? 0) + Number(r.Sys_Consumption))
           usedDirect.set(key, (usedDirect.get(key) ?? 0) + Number(r.Sys_Consumption_Direct ?? r.Sys_Consumption))
@@ -4096,7 +4118,9 @@ export function ComponentLevel({
           const t = key ? theo.get(key) : undefined
           const m = key ? mix.get(key) : undefined
           const mt = key ? mcTheo.get(key) : undefined
-          if ((total === undefined && f === undefined && t === undefined && m === undefined && mt === undefined) || placed.has(key))
+          // A key with nothing but a Final Forecast (a future month: no
+          // consumption, no MC yet) keeps it - 16 Dec 2026.
+          if ((total === undefined && f === undefined && t === undefined && m === undefined && mt === undefined && !finalQ.has(key) && !finalEntries.has(key)) || placed.has(key))
             return { ...r, ...blankSA, Neg_Info: negInfo.get(key) ?? null }
           placed.add(key)
           /*
@@ -4137,31 +4161,13 @@ export function ComponentLevel({
               : needsWhFallback || cBasis === undefined || !(cBasis > 0) ? null : mBasis / cBasis
           const mcScore = noMcTheo || total === undefined || !(total > 0) ? null : 1 - Math.abs(mt - total) / total
           const mcRatioV = noMcTheo || total === undefined || !(total > 0) ? null : mt / total
-          // Final Forecast: select the best available forecast per row.
-          // Recipe + MC Theoretical > 0 → Product Mix;
-          // Non-recipe: negative consumption → WH Forecast; zero/positive → NR Brand.
-          const isRecipeRow = fromRecipe(r)
-          const articleHasMcTheo = mt > 0
-          const useProductMix = isRecipeRow && articleHasMcTheo
-          const artWh = whFc.get(key)
-          const artNr = nrBrand.get(key)
-          const artMix = mix.get(key)
-          const latestNeg = !!r.NR_Latest_Neg
-          const allNeg = !!r.NR_All_Neg
-          let finalQty, finalSource
-          if (useProductMix) {
-            finalQty = artMix ?? null
-            finalSource = artMix != null ? 'Product Mix' : null
-          } else if (allNeg) {
-            finalQty = artWh ?? null
-            finalSource = artWh != null ? 'WH Forecast' : null
-          } else if (latestNeg) {
-            finalQty = artWh ?? artNr ?? null
-            finalSource = artWh != null ? 'WH Forecast' : artNr != null ? 'NR Brand' : null
-          } else {
-            finalQty = artNr ?? null
-            finalSource = artNr != null ? 'NR Brand' : null
-          }
+          // Final Forecast: the SERVER's figure (16 Dec 2026) - decided per
+          // brand and month there, summed here. No source is chosen in the
+          // browser any more; the accuracy formulas below are unchanged.
+          const finalQty = finalQ.has(key) ? finalQ.get(key) : null
+          const srcs = finalSrcs.get(key)
+          const finalSource = srcs?.size === 1 ? [...srcs][0] : srcs?.size ? 'Mixed' : null
+          const useProductMix = finalSource === 'Product Mix'
           const ob = obMap.get(key)
           const finalRef = neg ? (ob != null && ob > 0 ? ob : null) : total
           const finalCovered = neg && finalSource === 'WH Forecast' && coveredByStock(finalQty, r.Store_SOH)
@@ -4201,6 +4207,7 @@ export function ComponentLevel({
               ? direction(r.NR_Brand_Forecast_Qty, total) : null,
             Final_Forecast_Qty: finalQty,
             Final_Forecast_Source: finalSource,
+            Final_Forecast_Brands: finalEntries.get(key) ?? null,
             Final_Forecast_Acc: finalAcc,
             Final_Forecast_Dir: finalCovered ? null : finalAcc != null ? direction(finalQty, finalRef) : null,
             Final_Forecast_Adj_Acc: useProductMix && finalQty != null && mt > 0
@@ -4426,32 +4433,15 @@ export function ComponentLevel({
             const cons = perBrandOnly ? null : pair?.c ?? null
             const nrQty = r.NR_Brand_Forecast_Qty
             const nrAcc = nrQty != null && cons != null && cons > 0 ? 1 - Math.abs(nrQty - cons) / cons : null
-            const isRecipeRow = fromRecipe(r)
-            const hasMcTheo = pair?.mt > 0
-            const usePM = isRecipeRow && hasMcTheo
-            const whVal = pair?.wh ?? null
-            const nrVal = pair?.nr ?? null
-            const finalQty = usePM ? (pair?.f ?? null) : whVal != null ? whVal : nrVal
-            const finalSrc = usePM ? 'Product Mix' : whVal != null ? 'WH Forecast' : nrVal != null ? 'NR Brand' : null
-            const ob = pair?.o ?? null
-            const negB = pair?.neg
-            const finalRef = negB ? (ob != null && ob > 0 ? ob : null) : cons
-            const finalCovered = negB && finalSrc === 'WH Forecast' && coveredByStock(finalQty, r.Store_SOH)
-            const finalAcc = finalCovered ? 1
-              : finalQty != null && finalRef != null && finalRef > 0
-                ? 1 - Math.abs(finalQty - finalRef) / Math.max(finalQty, finalRef) : null
-            const mt = pair?.mt ?? 0
-            const finalAdjAcc = usePM && finalQty != null && mt > 0
-              ? Math.max(0, 1 - Math.abs(finalQty - mt) / mt)
-              : finalAcc != null ? Math.max(0, finalAcc) : null
+            /*
+             * Final Forecast is no longer chosen here (16 Dec 2026). This block
+             * used to pick a source of its own - rounded, WH before NR Brand -
+             * and `storeBlock` below overwrote it on every row, so it never
+             * reached the screen. The server's figure is what storeBlock reads.
+             */
             return {
               NR_Brand_Forecast_Cons_Acc: nrAcc,
               NR_Brand_Forecast_Cons_Dir: nrAcc != null ? direction(nrQty, cons) : null,
-              Final_Forecast_Qty: finalQty,
-              Final_Forecast_Source: finalSrc,
-              Final_Forecast_Acc: finalAcc,
-              Final_Forecast_Adj_Acc: finalAdjAcc,
-              Final_Forecast_Dir: finalCovered ? null : finalAcc != null ? direction(finalQty, finalRef) : null,
             }
           })(),
         }
@@ -4751,8 +4741,8 @@ export function ComponentLevel({
         r.Final_Forecast_Dir = finalCovered ? null
           : ff != null && negRef != null && negRef > 0 ? direction(ff, negRef) : null
         const mt = r.MC_Theoretical
-        const isRecipe = fromRecipe(r)
-        const usePM = isRecipe && mt > 0
+        // Adj. follows the server's source (16 Dec 2026); the formula is as it was.
+        const usePM = r.Final_Forecast_Source === 'Product Mix'
         r.Final_Forecast_Adj_Acc = usePM && ff != null && mt > 0
           ? Math.max(0, 1 - Math.abs(ff - mt) / mt)
           : r.Final_Forecast_Acc != null ? Math.max(0, r.Final_Forecast_Acc) : null
@@ -6655,6 +6645,9 @@ export function ComponentLevel({
         </Panel>
         )
       })()}
+      {noWarehouse && (
+        <PrepareProductionPlan filters={filters} ready={ready} />
+      )}
       {/* ReplenishmentPlanning and PurchaseRequest moved above the main table, in To Order view */}
       {/*
         * One card per unit, three of them, none of them scrolling.

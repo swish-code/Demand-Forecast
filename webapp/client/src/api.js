@@ -503,6 +503,16 @@ export const api = {
     refillSalesValues: () => post('/admin/cube/sales-values'),
     emailCheck: () => get('/admin/email/check'),
     sendEmail: (opts) => post('/admin/email/send', opts ?? {}),
+    freezeStatus: (month) => get(`/integration/freeze/status?month=${encodeURIComponent(month)}`),
+    freezeList: () => get('/integration/freeze/list'),
+    freezeSnapshot: (month) => get(`/integration/freeze/snapshot?month=${encodeURIComponent(month)}`),
+    freezeExecute: (month) => post('/integration/freeze/execute', { month }),
+    freezeRevise: (body) => post('/integration/freeze/revise', body),
+  },
+  supplierPreview: (month, { breakdown } = {}) => {
+    const q = new URLSearchParams({ month })
+    if (breakdown) q.set('breakdown', breakdown)
+    return get(`/integration/preview?${q.toString()}`)
   },
 }
 

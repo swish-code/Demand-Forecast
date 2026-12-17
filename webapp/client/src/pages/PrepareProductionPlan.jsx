@@ -57,7 +57,10 @@ export function PrepareProductionPlan({ filters, ready, refreshNonce, onLoaded }
   const rows = useMemo(
     () =>
       rawRows
-        .filter((r) => ccOf(r) === chosen && Number(r.Component_Forecast_Qty) > 0)
+        .filter((r) => {
+          const nt = String(r['Node Type'] ?? '').trim()
+          return ccOf(r) === chosen && (nt === 'PA' || nt === 'PREP') && Number(r.Component_Forecast_Qty) > 0
+        })
         .map((r) => ({
           article: String(r['Item No.'] ?? '').trim(),
           name: String(r.Item ?? '').trim(),
@@ -79,7 +82,7 @@ export function PrepareProductionPlan({ filters, ready, refreshNonce, onLoaded }
         total: 'sum',
         render: fmtQty,
         renderTotal: fmtQty,
-        hint: 'Product mix forecast quantity for this article on the selected production date, from the recipe × forecast sales method.',
+        hint: 'Product mix forecast quantity for this article on the selected production date.',
       },
     ],
     []

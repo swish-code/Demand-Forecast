@@ -24,7 +24,7 @@ import {
   OTHER_BUCKET,
   warehouseSourcedArticles,
 } from '../powerbi/warehouse.js'
-import { fmOnlyArticles, recipeMasterArticles, FM } from '../powerbi/fmArticles.js'
+import { fmOnlyArticles, recipeMasterArticles, recipeOwnership, ownersFrom, FM } from '../powerbi/fmArticles.js'
 import { channelsForWindow } from '../powerbi/orderingChannel.js'
 /*
  * Named for Oracle, because `consumptionByArticle` is already imported above.
@@ -76,6 +76,20 @@ import { rawL1ForecastByArticle } from '../insights/rawL1Forecast.js'
 import { pmForecastByArticle } from '../insights/pmForecast.js'
 import { negativeConsumptionFlags, stampNegativeForecast, stampNegativeConsumption } from '../insights/negativeConsumption.js'
 import { withNonRecipeRawForecast, withPerBrandNonRecipeForecast, nonRecipeRowsFromMcConsumption } from '../insights/nonRecipeRawForecast.js'
+import { monthPieces, monthOf } from '../insights/brandFinalForecast.js'
+import { mcDecisionInputs, nrBranchWeigher, kitchenIngredients } from '../insights/finalForecastData.js'
+import {
+  stampBrandFinal,
+  stampMonthlyFinal,
+  combineMonthlyEntries,
+  reconcileFinalTop,
+  allocateBranchFinal,
+  nativePmOf,
+  entriesFromRows,
+  entriesForBrand,
+  stampNonBrandFinal,
+  nonBrandBranchFinal,
+} from '../insights/finalForecastStamp.js'
 import { withIngredientDemand } from '../insights/ingredientDemand.js'
 import { storeProducts, storeArticles } from '../insights/storeWorkspace.js'
 import { snowflakeSalesDaily } from '../snowflake/foodicsSales.js'
@@ -2486,7 +2500,20 @@ async function liveOutboundToDate(parts) {
  */
 function merged(results) {
   const rows = mergeRows(results, {
-    key: (r) => `${r['Recipe Group']}|${r.Item}|${r.BU}`,
+    /*
+     * Two parts added 16 Dec 2026, both empty on every row that existed before:
+     *
+     *   LocationID  a branch split with Brand hidden used to add different
+     *               branches into one row; the branch Final Forecast has to
+     *               reconcile per branch, so branches stay apart
+     *
+     * Brand-level Recipe Kind is NOT part of the key (changed the same day, on
+     * request): one row per article, reading 'Mixed' where the brands differ,
+     * with every brand's kind kept in `Recipe_Kinds` for the Recipe slicer.
+     */
+    key: (r) => `${r['Recipe Group']}|${r.Item}|${r.BU}|${r.LocationID ?? ''}`,
+    // Final Forecast's per-brand entries are joined, not first-wins (16 Dec 2026).
+    concat: ['Final_Forecast_Brands', 'Recipe_Kinds'],
     sum: [
       'Component_Forecast_Qty',
       'Component_Actual_Qty',
@@ -2496,6 +2523,9 @@ function merged(results) {
       // The negative-consumption rule's forecast, per brand (2 Dec 2026).
       'Neg_Excl_Fc',
       'NR_Brand_Forecast_Qty',
+      // Each brand's Final Forecast, decided before this line (16 Dec 2026).
+      'Final_Forecast_Qty',
+      'Final_Forecast_Unallocated',
     ],
     /*
      * The demand side needs the same protection, added 13 Sep 2026.
@@ -2524,11 +2554,18 @@ function merged(results) {
       'Component_Actual_Qty',
       'Neg_Excl_Fc',
       'NR_Brand_Forecast_Qty',
+      'Final_Forecast_Qty',
+      'Final_Forecast_Unallocated',
     ],
     sort: (a, b) => Number(b.Component_Forecast_Qty) - Number(a.Component_Forecast_Qty),
   })
   for (const r of rows) {
     if (r.Consumed_Qty !== null && r.Consumed_Qty !== undefined) delete r.Consumed_Unknown
+    if (Array.isArray(r.Recipe_Kinds)) {
+      const kinds = [...new Set(r.Recipe_Kinds)]
+      r.Recipe_Kinds = kinds
+      if (kinds.length > 1) r['Recipe Kind'] = 'Mixed'
+    }
   }
   return rows
 }
@@ -2939,6 +2976,13 @@ async function withRecipeFile(rows) {
     const article = String(r['Item No.'] ?? '').trim()
     if (!article) continue
     if (String(r['Recipe Group'] ?? '').includes('from MC consumption')) continue
+    /*
+     * Decided per BRAND already (16 Dec 2026, Final Forecast): Recipe, Recipe —
+     * No Demand or Non-recipe from that brand's own recipe ownership. The
+     * article-level file test below would overwrite it with "is it anywhere in
+     * the file", which is exactly the conflation that was corrected.
+     */
+    if (r.Recipe_Kind_Basis === 'brand') continue
     const asNumber = Number(article)
     const inFile =
       named.has(article) || (Number.isFinite(asNumber) && named.has(String(asNumber)))
@@ -4634,7 +4678,8 @@ function withRecipeKind(rows, filters) {
   const wanted = (filters?.recipeKinds ?? []).filter(Boolean)
   if (!wanted.length) return rows
   const keep = new Set(wanted)
-  return rows.filter((r) => keep.has(RECIPE_KIND(r)))
+  // A merged row whose brands differ ('Mixed') matches any kind one of them has.
+  return rows.filter((r) => keep.has(RECIPE_KIND(r)) || (r.Recipe_Kinds ?? []).some((k) => keep.has(k)))
 }
 
 /**
@@ -5584,7 +5629,6 @@ export async function componentLevel(req, res) {
     const src = req.method === 'POST' ? req.body || {} : req.query || {}
     return wantRawL1 || src.nonRecipe === true || String(src.nonRecipe ?? '') === 'true'
   })()
-
   /*
    * Which production sources this request is really asking for.
    *
@@ -5743,6 +5787,57 @@ export async function componentLevel(req, res) {
           return null
         })
       : null
+
+  /*
+   * FINAL FORECAST, ONE SERVER FIGURE - 16 Dec 2026, on approval. See
+   * insights/brandFinalForecast.js for the rule and finalForecastStamp.js for
+   * the row shape. Decided per brand inside the fan-out below, for one calendar
+   * month at a time:
+   *
+   *   one month          the fan-out stamps it directly
+   *   several months     each month is built on its own (`finalPost`), at most
+   *                      two at once, and the window's figure is their sum
+   *   a branch view      the brand figure comes from a build without the branch
+   *                      and is split by branch in the fan-out (WH never is)
+   *
+   * Only where NR Brand is built (`wantNonRecipe`: Stock Article, Production,
+   * Swish Bakery, Procurement) and never on a day split, where MC has nothing to
+   * say. `legacyFinal` is Procurement v1, which keeps its own rule unchanged and
+   * must see the rows exactly as before - no brand-level Recipe Kind either.
+   */
+  const finalSrc = req.method === 'POST' ? req.body || {} : req.query || {}
+  const legacyFinal = finalSrc.legacyFinal === true || String(finalSrc.legacyFinal ?? '') === 'true'
+  const finalSub = finalSrc.__finalSub ?? null
+  const finalOn = wantNonRecipe && !grain.date && !legacyFinal
+  const finalWindow = g.parts[0]?.f ?? null
+  const finalPieces = monthPieces(finalWindow?.dateFrom, finalWindow?.dateTo)
+  const finalMulti = finalOn && finalSub !== 'month' && finalPieces.length > 1
+  const finalBranch = finalOn && Boolean(grain.location || finalWindow?.locations?.length)
+  const finalMonth = finalPieces[0]?.month ?? monthOf(finalWindow?.dateFrom)
+  const ownership = legacyFinal
+    ? null
+    : await recipeOwnership().catch((err) => {
+        console.warn(`  [final-forecast] recipe ownership unavailable: ${String(err.message).slice(0, 90)}`)
+        return null
+      })
+  const ownersOf = ownership ? (a) => ownersFrom(ownership, a) : null
+  const finalMc = finalOn && !finalMulti && !finalBranch ? await mcDecisionInputs([finalMonth]) : null
+  // Articles used at the Central Kitchen / Bakery: MC 0 in a brand's stores keeps Product Mix for them.
+  const kitchen =
+    finalOn && !finalMulti && !finalBranch
+      ? await kitchenIngredients().catch((err) => {
+          console.warn(`  [final-forecast] kitchen ingredients unavailable: ${String(err.message).slice(0, 90)}`)
+          return null
+        })
+      : null
+  const branchEntries = finalBranch
+    ? await componentLevelInProcess(req, { ...finalSrc, grain: [], locations: [], __finalSub: 'brand' })
+        .then(entriesFromRows)
+        .catch((err) => {
+          console.warn(`  [final-forecast] brand figures for the branch split unavailable: ${String(err.message).slice(0, 120)}`)
+          return null
+        })
+    : null
 
   const results = await g.fanOut(async ({ ds, f, brand }) => {
     /*
@@ -5963,12 +6058,95 @@ export async function componentLevel(req, res) {
      * 29 Sep 2026. The article belongs to the SITE, which is the page it is on;
      * the brand column has nothing true to say and now says nothing.
      */
+    /*
+     * The brand's own Recipe Kind and Final Forecast (16 Dec 2026), while the
+     * rows are still this brand's alone. `rows.length` is the brand's recipe
+     * build: it returned something, so a recipe brand with no mix row for an
+     * article really has no forecast demand for it (0), rather than no data.
+     */
+    let withFinal = legacyFinal
+      ? withBrandForecast
+      : stampBrandFinal(withBrandForecast, {
+          brand: brand.code,
+          month: finalMonth,
+          owners: ownersOf,
+          mc: finalMc,
+          pmBuildOk: rows.length > 0,
+          withFinal: finalOn && !finalMulti && !finalBranch,
+          relabel: Boolean(ownersOf),
+          kitchen,
+        })
+    if (finalBranch && branchEntries) {
+      // The native branch Product Mix over EVERY branch: with a branch filter
+      // the rows above hold the picked ones only, and shares need them all.
+      const fAll = { ...f, locations: [] }
+      const pmSource = f.locations?.length
+        ? await (needsYearForecast(fAll)
+            ? futureYearComponentRows(fAll.brand, fAll, { location: true })
+            : data.componentLevel(fAll, ds, { location: true })
+          ).catch(() => [])
+        : rows
+      const weigher = await nrBranchWeigher(brand, f).catch((err) => {
+        console.warn(`  [final-forecast] ${brand.code} branch weights unavailable: ${String(err.message).slice(0, 90)}`)
+        return null
+      })
+      withFinal = allocateBranchFinal(withFinal, {
+        brand: brand.code,
+        entries: entriesForBrand(branchEntries, brand.code),
+        nativePm: nativePmOf(pmSource),
+        nrWeigher: weigher,
+        splitByBranch: Boolean(grain.location),
+        keep: f.locations?.length ? new Set(f.locations.map((l) => toFoodics(brand.code, l))) : null,
+      })
+    }
+
     return grain.brand
-      ? withBrandForecast.map((r) =>
+      ? withFinal.map((r) =>
           r.__unattributed ? r : { ...r, CHAINID: brand.code }
         )
-      : withBrandForecast
+      : withFinal
   })
+
+  /*
+   * Several months: each built on its own and added (16 Dec 2026), then the
+   * top-level fields of any row carrying several brands read 'Mixed'.
+   */
+  const finalPost = async (rows) => {
+    if (!finalOn) return rows
+    let out = rows
+    if (finalMulti && !finalBranch) {
+      const monthly = []
+      const failed = []
+      let next = 0
+      await Promise.all(
+        Array.from({ length: Math.min(2, finalPieces.length) }, async () => {
+          while (next < finalPieces.length) {
+            const p = finalPieces[next++]
+            try {
+              monthly.push(
+                await componentLevelInProcess(req, { ...finalSrc, dateFrom: p.from, dateTo: p.to, grain: [], __finalSub: 'month' })
+              )
+            } catch (err) {
+              failed.push(p.month)
+              console.warn(`  [final-forecast] month ${p.month} unavailable: ${String(err.message).slice(0, 120)}`)
+            }
+          }
+        })
+      )
+      out = stampMonthlyFinal(out, combineMonthlyEntries(monthly), { brandSplit: grain.brand })
+      if (failed.length) {
+        const note = `months_unavailable:${failed.sort().join(',')}`
+        out = out.map((r) => (r.Final_Forecast_Brands ? { ...r, Final_Forecast_Status: note } : r))
+      }
+    }
+    // Demand no brand carries (16 Dec 2026): the WH Forecast, at brand level only.
+    if (finalBranch) {
+      if (branchEntries) out = nonBrandBranchFinal(out, branchEntries, { splitByBranch: Boolean(grain.location) })
+    } else if (!finalMulti) {
+      out = stampNonBrandFinal(out, { month: finalMonth, brandSplit: Boolean(grain.brand) })
+    }
+    return reconcileFinalTop(out)
+  }
   const window = g.parts[0].f
   const pinnedDepartment = window?.responsibility?.length === 1 ? window.responsibility[0] : null
   /*
@@ -6124,15 +6302,8 @@ export async function componentLevel(req, res) {
     })
   }
 
-  if (g.single)
-    return res.json({
-      sales,
-      // Outermost, so every row's CHAINID is final before Oracle's figures are
-      // joined on it - `withFmArticles` is what stamps FM, and a row still
-      // missing its brand would be matched against the wrong one.
-      rows: await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
-        // The file decides the badge BEFORE the slicer reads it, so the column
-        // and the filter can never disagree about what a Recipe row is.
+  if (g.single) {
+    const singleRows = await finalPost(await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
         await withRecipeFile(await withSafetyStock(
           await withOpenPo(
             await withStoreStock(
@@ -6157,15 +6328,13 @@ export async function componentLevel(req, res) {
           seesStockDetail(req.user)
         )),
         window
-      ), window), seesStockDetail(req.user)), window, req.user), window, req.user), { department: pinnedDepartment, brands: brandCodes, window })), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window))),
-    })
+      ), window), seesStockDetail(req.user)), window, req.user), window, req.user), { department: pinnedDepartment, brands: brandCodes, window })), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window))))
+    return res.json({ sales, rows: singleRows })
+  }
 
   // Components are shared recipes, so the same item in two brands is genuinely
   // the same thing to order — these do add up.
-  res.json({
-    sales,
-    // Outermost, for the same reason as the single-brand branch above.
-    rows: await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
+  const multiRows = await finalPost(await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
       // The file decides the badge BEFORE the slicer reads it — see above.
       await withRecipeFile(await withSafetyStock(
         await withOpenPo(
@@ -6197,8 +6366,56 @@ export async function componentLevel(req, res) {
         seesStockDetail(req.user)
       )),
       window
-    ), window), seesStockDetail(req.user)), window, req.user), window, req.user), { department: pinnedDepartment, brands: brandCodes, window })), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window))),
-  })
+    ), window), seesStockDetail(req.user)), window, req.user), window, req.user), { department: pinnedDepartment, brands: brandCodes, window })), { brandCodes, brandSplit: grain.brand, totalBrands: config.brands.length }), window, brandCodes, { brandSplit: grain.brand, fullTable: consumptionView, includeUnmapped, branchGrain: Boolean(grain.location) && !grain.date, fullBreakdown: (wantRawL1 || Boolean(sourcesAsked?.length)) && !consumptionView }).then((rs) => stampNegativeConsumption(rs, negFlags, brandCodes)), window))))
+  res.json({ sales, rows: multiRows })
+}
+
+/**
+ * The component-level answer for another window, run in-process - 16 Dec 2026,
+ * for Final Forecast's month-by-month builds and the brand figures a branch
+ * view splits. Same account, same scope, the same handler the page calls (as
+ * Procurement's integration does), so nothing is recomputed a second way.
+ * Each answer kept 30 minutes, keyed on the account and the exact request.
+ */
+const FINAL_SUB_TTL = 30 * 60 * 1000
+const finalSubCache = new Map()
+function componentLevelInProcess(parent, body) {
+  const key = JSON.stringify([
+    parent.user?.id ?? null,
+    parent.user?.role ?? null,
+    parent.user?.department ?? null,
+    parent.user?.pages ?? null,
+    parent.scope ?? null,
+    body,
+  ])
+  const now = Date.now()
+  for (const [k, v] of finalSubCache) if (now - v.at >= FINAL_SUB_TTL) finalSubCache.delete(k)
+  const hit = finalSubCache.get(key)
+  if (hit) return hit.promise
+  const promise = (async () => {
+    let status = 200
+    let out = null
+    const res = {
+      status(c) {
+        status = c
+        return this
+      },
+      json(b) {
+        out = b
+        return this
+      },
+      set() {
+        return this
+      },
+      setHeader() {},
+    }
+    await componentLevel({ method: 'POST', body, query: {}, headers: {}, user: parent.user, scope: parent.scope }, res)
+    if (status !== 200) throw new Error(out?.error || `component-level answered ${status}`)
+    return out?.rows ?? []
+  })()
+  finalSubCache.set(key, { at: now, promise })
+  promise.catch(() => finalSubCache.delete(key))
+  return promise
 }
 
 api.all('/component-level', handleKept('component-level', componentLevel))
