@@ -232,9 +232,15 @@ async function forecastSalesFor(brands, from, to) {
         return null
       })
       if (!byDay) return out.set(code, null)
-      let total = 0
-      for (const v of byDay.values()) total += Number(v) || 0
-      out.set(code, byDay.size ? total : null)
+      if (byDay.size) {
+        let total = 0
+        for (const v of byDay.values()) total += Number(v) || 0
+        return out.set(code, total)
+      }
+      // Power BI FORECAST (2) has no rows for this window — common for future-year
+      // months where the sales copy lives only in cube_sales_daily (PGlite).
+      const pgSales = await cube.forecastSales(code, { dateFrom: from, dateTo: to }, { allowUnplanned: true }).catch(() => null)
+      out.set(code, pgSales)
     })
   )
   return out
