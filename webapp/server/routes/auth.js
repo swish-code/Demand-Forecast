@@ -1,6 +1,14 @@
 import { Router } from 'express'
 import { pg } from '../db/accounts.js'
 import { raise } from '../insights/alerts.js'
+import { fileRecordLogin } from '../insights/auditStore.js'
+import { fileUserLoginSuccess } from '../auth/userStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) { console.error(`[migration] JSON write failed: ${label}:`, err.message) }
+}
 import {
   clearedCookie,
   createSession,
@@ -52,6 +60,12 @@ const clientIp = (req) => (req.headers['x-forwarded-for'] ?? '').toString().spli
  * as a Microsoft one and the admin analytics page sees both.
  */
 export function record(userId, email, success, reason, req) {
+  fileWriteBehind('login_events:insert', () =>
+    fileRecordLogin({ userId, email, success, reason, ip: clientIp(req), userAgent: req.headers['user-agent'] ?? null })
+  )
+
+  if (!pgliteWrites()) return Promise.resolve()
+
   return pg
     .run(
       `INSERT INTO login_events (user_id, email_attempted, success, reason, ip, user_agent)
@@ -238,10 +252,13 @@ auth.get('/microsoft/callback', async (req, res) => {
       return back({ signin: user.status === 'pending' ? 'pending' : 'blocked', email: identity.email })
     }
 
-    await pg.run(
-      `UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE id = ?`,
-      [user.id]
-    )
+    fileWriteBehind('users:loginSuccess', () => fileUserLoginSuccess(user.id))
+    if (pgliteWrites()) {
+      await pg.run(
+        `UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE id = ?`,
+        [user.id]
+      )
+    }
 
     const token = await createSession(user.id, { ip: req.ip, userAgent: req.headers['user-agent'] })
     await record(user.id, identity.email, true, null, req)

@@ -14,6 +14,14 @@ import {
   sourceCode,
   verifyHandoffToken,
 } from '../auth/hubHandoff.js'
+import { fileUsersByEmail, fileUsersById, fileUserLoginSuccess, fileScopeCountForUser } from '../auth/userStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) { console.error(`[migration] JSON write failed: ${label}:`, err.message) }
+}
 
 /**
  * SWiSH World single sign-on — the handoff route.
@@ -100,13 +108,15 @@ function toLogin(res, reason, email, extra = {}) {
  * Rows whose e-mail is this one. The unique index on lower(email) means one at
  * most in practice; the ORDER BY mirrors accountFor() for the day it is not.
  */
-const byEmail = (email) =>
-  pg.all(
+const byEmail = (email) => {
+  if (readFromFiles()) return Promise.resolve(fileUsersByEmail(email))
+  return pg.all(
     `SELECT ${FIELDS} FROM users
       WHERE lower(trim(email)) = ?
       ORDER BY (status = 'active') DESC, last_login_at DESC NULLS LAST, id`,
     [email]
   )
+}
 
 /**
  * The account SWiSH World's Identity mapping would name for this person when
@@ -125,7 +135,9 @@ async function byMapping(claims, email) {
   const candidates = [claims.sourceUserId, claims.sourceUsername].map((v) => String(v ?? '').trim()).filter(Boolean)
   for (const value of candidates) {
     if (/^\d{1,9}$/.test(value)) {
-      const rows = await pg.all(`SELECT ${FIELDS} FROM users WHERE id = ?`, [Number(value)])
+      const rows = readFromFiles()
+        ? fileUsersById(Number(value))
+        : await pg.all(`SELECT ${FIELDS} FROM users WHERE id = ?`, [Number(value)])
       if (rows.length) return rows
     } else if (value.includes('@') && normalizeEmail(value) !== email) {
       const rows = await byEmail(normalizeEmail(value))
@@ -230,10 +242,13 @@ sso.get('/handoff', async (req, res) => {
     }
 
     // From here on, the success branch of GET /api/auth/microsoft/callback.
-    await pg.run(
-      `UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE id = ?`,
-      [user.id]
-    )
+    fileWriteBehind('users:loginSuccess', () => fileUserLoginSuccess(user.id))
+    if (pgliteWrites()) {
+      await pg.run(
+        `UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE id = ?`,
+        [user.id]
+      )
+    }
     const session = await createSession(user.id, { ip: req.ip, userAgent: req.headers['user-agent'] })
     await recordSignIn(user.id, user.email, true, 'swish-world-sso', req)
     logUsage({

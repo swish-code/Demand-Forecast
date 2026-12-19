@@ -182,8 +182,9 @@ test('the writable Snowflake connection is used, never the read-only one', () =>
 test('every 2027 reader goes through the one stored-units helper', () => {
   const src = read('yearForecast.js')
   const calls = src.match(/await yearUnitRows\(/g) ?? []
-  // Products, Stock Article, the Overview trend card and the by-branch card.
-  assert.equal(calls.length, 4)
+  // Products, Stock Article, the Overview trend card, the by-branch card,
+  // and the two output-build reads (product rounded, ingredient unrounded).
+  assert.equal(calls.length, 6)
 })
 
 test('a future year never falls back to Power BI or the model product table', () => {

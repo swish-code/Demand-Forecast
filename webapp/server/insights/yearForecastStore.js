@@ -73,14 +73,27 @@
  * half-written rows are orphans under an unreferenced BUILD_ID, cleaned up by
  * the next successful build of that brand.
  */
+import fs from 'node:fs'
+import path from 'node:path'
 import { query, table, snowflakeConfigured, snowflakeMissing } from '../costing/snowflake.js'
+
+const isProd = () => /^https:\/\/.*\.swishhh\.net/i.test(process.env.APP_ORIGIN ?? '')
+  || /^[A-Z]:\\Demand/i.test(process.cwd())
+const outputSuffix = () => isProd() ? '' : '_DEV'
 
 const RATE = () => table('YEAR_FORECAST_RATE')
 const ORDERS = () => table('YEAR_FORECAST_ORDERS')
 const META = () => table('YEAR_FORECAST_META')
+const PRODUCT_QTY = () => table('YEAR_FORECAST_PRODUCT_QTY' + outputSuffix())
+const INGREDIENT_QTY = () => table('YEAR_FORECAST_INGREDIENT_QTY' + outputSuffix())
+const OUTPUT_META = () => table('YEAR_FORECAST_OUTPUT_META' + outputSuffix())
 
-/** The three tables this module may touch. Nothing else is ever named. */
-export const APPROVED_TABLES = ['YEAR_FORECAST_RATE', 'YEAR_FORECAST_ORDERS', 'YEAR_FORECAST_META']
+/** The tables this module may touch. Nothing else is ever named. */
+export const APPROVED_TABLES = [
+  'YEAR_FORECAST_RATE', 'YEAR_FORECAST_ORDERS', 'YEAR_FORECAST_META',
+  'YEAR_FORECAST_PRODUCT_QTY', 'YEAR_FORECAST_INGREDIENT_QTY',
+  'YEAR_FORECAST_OUTPUT_META',
+]
 
 export const RATE_COLS = ['BRAND', 'LOCATION', 'PLU', 'PRODUCT', 'DOW', 'RATE', 'SOURCE']
 export const ORDER_COLS = ['BRAND', 'LOCATION', 'DT', 'DOW', 'TOTAL_SALES', 'AOV', 'ORDERS']
@@ -138,6 +151,42 @@ const DDL = [
      LOCKED_BY VARCHAR(128),
      BUILD_ID VARCHAR(64)
    )`,
+  `CREATE TABLE IF NOT EXISTS ${PRODUCT_QTY()} (
+     BRAND VARCHAR(16) NOT NULL,
+     LOCATION VARCHAR(128) NOT NULL,
+     PLU VARCHAR(64) NOT NULL,
+     PRODUCT VARCHAR(512) DEFAULT '',
+     DT VARCHAR(10) NOT NULL,
+     QTY NUMBER(38,10) NOT NULL,
+     SOURCE_BUILD_ID VARCHAR(64) NOT NULL,
+     BUILD_ID VARCHAR(64) NOT NULL,
+     BUILT_AT VARCHAR(32)
+   )`,
+  `CREATE TABLE IF NOT EXISTS ${INGREDIENT_QTY()} (
+     BRAND VARCHAR(16) NOT NULL,
+     LOCATION VARCHAR(128) NOT NULL,
+     PLU VARCHAR(64) NOT NULL,
+     DT VARCHAR(10) NOT NULL,
+     RECIPE_GROUP VARCHAR(512) DEFAULT '',
+     ITEM VARCHAR(512) DEFAULT '',
+     ARTICLE VARCHAR(128) DEFAULT '',
+     BU VARCHAR(64) DEFAULT '',
+     NODE_TYPE VARCHAR(64) DEFAULT '',
+     RECIPE_RATE NUMBER(38,10) DEFAULT 0,
+     QTY NUMBER(38,10) NOT NULL,
+     SOURCE_BUILD_ID VARCHAR(64) NOT NULL,
+     BUILD_ID VARCHAR(64) NOT NULL,
+     BUILT_AT VARCHAR(32)
+   )`,
+  `CREATE TABLE IF NOT EXISTS ${OUTPUT_META()} (
+     BRAND VARCHAR(16) NOT NULL,
+     SOURCE_BUILD_ID VARCHAR(64) NOT NULL,
+     PRODUCT_BUILD_ID VARCHAR(64) NOT NULL,
+     INGREDIENT_BUILD_ID VARCHAR(64),
+     BUILT_AT VARCHAR(32),
+     PRODUCT_ROWS NUMBER(18,0) DEFAULT 0,
+     INGREDIENT_ROWS NUMBER(18,0) DEFAULT 0
+   )`,
 ]
 
 /*
@@ -174,6 +223,8 @@ export function resetYearTables() {
   ready = null
   coverage = null
   coverageAt = 0
+  outputCov = null
+  outputCovAt = 0
 }
 
 /* ------------------------------------------------------------------- write */
@@ -537,4 +588,275 @@ export async function yearUnitRows(brandCode, f, opts = {}) {
     date: r.DT === undefined ? undefined : String(r.DT),
     qty: Number(r.QTY) || 0,
   }))
+}
+
+/* ------------------------------------------------- output tables: write */
+
+const PRODUCT_QTY_COLS = ['BRAND', 'LOCATION', 'PLU', 'PRODUCT', 'DT', 'QTY', 'SOURCE_BUILD_ID', 'BUILD_ID', 'BUILT_AT']
+const INGREDIENT_QTY_COLS = [
+  'BRAND', 'LOCATION', 'PLU', 'DT', 'RECIPE_GROUP', 'ITEM', 'ARTICLE', 'BU', 'NODE_TYPE',
+  'RECIPE_RATE', 'QTY', 'SOURCE_BUILD_ID', 'BUILD_ID', 'BUILT_AT',
+]
+
+export async function stageProductQty({ brand, rows, sourceBuildId, buildId, builtAt }) {
+  await ensureYearTables()
+  const data = rows.map((r) => [brand, r.location, r.plu, r.product ?? '', r.date, r.qty, sourceBuildId, buildId, builtAt])
+  await insertMany(PRODUCT_QTY(), PRODUCT_QTY_COLS, data)
+  return data.length
+}
+
+export async function stageIngredientQty({ brand, rows, sourceBuildId, buildId, builtAt }) {
+  await ensureYearTables()
+  const data = rows.map((r) => [
+    brand, r.location ?? '', r.plu ?? '', r.date ?? '',
+    r.recipe ?? '', r.item ?? '', r.article ?? '', r.unit ?? '', r.nodeType ?? '',
+    r.rate ?? 0, r.qty, sourceBuildId, buildId, builtAt,
+  ])
+  await insertMany(INGREDIENT_QTY(), INGREDIENT_QTY_COLS, data)
+  return data.length
+}
+
+export async function validateProductQtyBuild(brand, buildId, expected) {
+  const [row] = await query(`SELECT COUNT(*) AS N FROM ${PRODUCT_QTY()} WHERE BRAND = ? AND BUILD_ID = ?`, [brand, buildId])
+  return Number(row.N) === expected
+}
+
+export async function validateIngredientQtyBuild(brand, buildId, expected) {
+  const [row] = await query(`SELECT COUNT(*) AS N FROM ${INGREDIENT_QTY()} WHERE BRAND = ? AND BUILD_ID = ?`, [brand, buildId])
+  return Number(row.N) === expected
+}
+
+/**
+ * Publish an output build — the atomic gate for output tables.
+ *
+ * One MERGE per brand in OUTPUT_META: before it, readers see the previous
+ * published build; after it, readers see the new one. Staged rows that were
+ * never published (failed or interrupted builds) are invisible because no
+ * reader looks for their BUILD_ID.
+ *
+ * MERGE prevents duplicate rows on concurrent first-time builds.
+ * The BUILT_AT guard refuses to overwrite a newer published build with an
+ * older one — a delayed build from a stale source cannot replace a fresher
+ * result. BUILT_AT is an ISO-8601 timestamp (lexicographic order = time order).
+ *
+ * Previous successful builds are RETAINED in PRODUCT_QTY / INGREDIENT_QTY.
+ * They remain queryable by BUILD_ID for historical inspection; only the
+ * OUTPUT_META row changes to point readers at the latest.
+ */
+export async function publishOutputBuild(brand, { sourceBuildId, productBuildId, ingredientBuildId, builtAt, productRows, ingredientRows }) {
+  await ensureYearTables()
+  const iBuild = ingredientBuildId ?? null
+  const pCount = productRows ?? 0
+  const iCount = ingredientRows ?? 0
+  await query(
+    `MERGE INTO ${OUTPUT_META()} t
+     USING (SELECT ? AS BRAND) s ON t.BRAND = s.BRAND
+     WHEN MATCHED AND (t.BUILT_AT IS NULL OR t.BUILT_AT <= ?) THEN UPDATE SET
+       SOURCE_BUILD_ID = ?, PRODUCT_BUILD_ID = ?, INGREDIENT_BUILD_ID = ?,
+       BUILT_AT = ?, PRODUCT_ROWS = ?, INGREDIENT_ROWS = ?
+     WHEN NOT MATCHED THEN INSERT
+       (BRAND, SOURCE_BUILD_ID, PRODUCT_BUILD_ID, INGREDIENT_BUILD_ID, BUILT_AT, PRODUCT_ROWS, INGREDIENT_ROWS)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      brand,
+      builtAt,
+      sourceBuildId, productBuildId, iBuild, builtAt, pCount, iCount,
+      brand, sourceBuildId, productBuildId, iBuild, builtAt, pCount, iCount,
+    ]
+  )
+  outputCov = null
+}
+
+let outputCov = null
+let outputCovAt = 0
+const OUTPUT_COV_MS = 5 * 60_000
+
+async function outputCoverageMap() {
+  if (outputCov && Date.now() - outputCovAt < OUTPUT_COV_MS) return outputCov
+  await ensureYearTables()
+  const rows = await query(`SELECT BRAND, SOURCE_BUILD_ID, PRODUCT_BUILD_ID, INGREDIENT_BUILD_ID, BUILT_AT, PRODUCT_ROWS, INGREDIENT_ROWS FROM ${OUTPUT_META()}`)
+  outputCov = new Map(rows.map((r) => [
+    String(r.BRAND),
+    {
+      brand: String(r.BRAND),
+      sourceBuildId: r.SOURCE_BUILD_ID,
+      productBuildId: r.PRODUCT_BUILD_ID,
+      ingredientBuildId: r.INGREDIENT_BUILD_ID,
+      builtAt: r.BUILT_AT,
+      productRows: Number(r.PRODUCT_ROWS) || 0,
+      ingredientRows: Number(r.INGREDIENT_ROWS) || 0,
+    },
+  ]))
+  outputCovAt = Date.now()
+  return outputCov
+}
+
+export async function outputCoverage(brandCode) {
+  return (await outputCoverageMap()).get(String(brandCode).toUpperCase())
+}
+
+export async function outputCoverageAll() {
+  const m = await outputCoverageMap()
+  return [...m.values()]
+}
+
+export async function discardProductQtyBuild(brand, buildId) {
+  await query(`DELETE FROM ${PRODUCT_QTY()} WHERE BRAND = ? AND BUILD_ID = ?`, [brand, buildId])
+}
+
+export async function discardIngredientQtyBuild(brand, buildId) {
+  await query(`DELETE FROM ${INGREDIENT_QTY()} WHERE BRAND = ? AND BUILD_ID = ?`, [brand, buildId])
+}
+
+/* ------------------------------------------------- output tables: read */
+
+export async function readProductQty(brand, f = {}, { limit = 500, offset = 0 } = {}) {
+  await ensureYearTables()
+  const cov = await outputCoverage(brand)
+  if (!cov?.productBuildId) return { rows: [], buildId: null, builtAt: null }
+  const where = ['BRAND = ?', 'BUILD_ID = ?']
+  const binds = [brand, cov.productBuildId]
+  if (f.dateFrom) { where.push('DT >= ?'); binds.push(String(f.dateFrom).slice(0, 10)) }
+  if (f.dateTo) { where.push('DT <= ?'); binds.push(String(f.dateTo).slice(0, 10)) }
+  if (f.locations?.length) {
+    where.push(`LOCATION IN (${f.locations.map(() => '?').join(', ')})`)
+    binds.push(...f.locations.map(String))
+  }
+  if (f.plu) { where.push('PLU = ?'); binds.push(String(f.plu)) }
+  if (f.product) { where.push('PRODUCT ILIKE ?'); binds.push(`%${f.product}%`) }
+  const sql = `SELECT * FROM ${PRODUCT_QTY()} WHERE ${where.join(' AND ')} ORDER BY DT, PLU, LOCATION LIMIT ? OFFSET ?`
+  binds.push(limit, offset)
+  const rows = await query(sql, binds)
+  return { rows, buildId: cov.productBuildId, sourceBuildId: cov.sourceBuildId, builtAt: cov.builtAt }
+}
+
+export async function readIngredientQty(brand, f = {}, { limit = 500, offset = 0 } = {}) {
+  await ensureYearTables()
+  const cov = await outputCoverage(brand)
+  if (!cov?.ingredientBuildId) return { rows: [], buildId: null, builtAt: null }
+  const where = ['BRAND = ?', 'BUILD_ID = ?']
+  const binds = [brand, cov.ingredientBuildId]
+  if (f.dateFrom) { where.push('DT >= ?'); binds.push(String(f.dateFrom).slice(0, 10)) }
+  if (f.dateTo) { where.push('DT <= ?'); binds.push(String(f.dateTo).slice(0, 10)) }
+  if (f.locations?.length) {
+    where.push(`LOCATION IN (${f.locations.map(() => '?').join(', ')})`)
+    binds.push(...f.locations.map(String))
+  }
+  if (f.plu) { where.push('PLU = ?'); binds.push(String(f.plu)) }
+  if (f.article) { where.push('ARTICLE = ?'); binds.push(String(f.article)) }
+  if (f.item) { where.push('ITEM ILIKE ?'); binds.push(`%${f.item}%`) }
+  const sql = `SELECT * FROM ${INGREDIENT_QTY()} WHERE ${where.join(' AND ')} ORDER BY DT, ARTICLE, LOCATION LIMIT ? OFFSET ?`
+  binds.push(limit, offset)
+  const rows = await query(sql, binds)
+  return { rows, buildId: cov.ingredientBuildId, sourceBuildId: cov.sourceBuildId, builtAt: cov.builtAt }
+}
+
+export async function productQtyStatus() {
+  await ensureYearTables()
+  const published = await outputCoverageAll()
+  const rows = await query(`SELECT BRAND, SOURCE_BUILD_ID, BUILD_ID, MIN(BUILT_AT) AS BUILT_AT, COUNT(*) AS ROW_COUNT, MIN(DT) AS DT_FROM, MAX(DT) AS DT_TO FROM ${PRODUCT_QTY()} GROUP BY BRAND, SOURCE_BUILD_ID, BUILD_ID ORDER BY BRAND, BUILT_AT DESC`)
+  const pubMap = new Map(published.map((p) => [p.brand, p.productBuildId]))
+  return rows.map((r) => ({ ...r, PUBLISHED: r.BUILD_ID === pubMap.get(r.BRAND) }))
+}
+
+export async function ingredientQtyStatus() {
+  await ensureYearTables()
+  const published = await outputCoverageAll()
+  const rows = await query(`SELECT BRAND, SOURCE_BUILD_ID, BUILD_ID, MIN(BUILT_AT) AS BUILT_AT, COUNT(*) AS ROW_COUNT, MIN(DT) AS DT_FROM, MAX(DT) AS DT_TO FROM ${INGREDIENT_QTY()} GROUP BY BRAND, SOURCE_BUILD_ID, BUILD_ID ORDER BY BRAND, BUILT_AT DESC`)
+  const pubMap = new Map(published.map((p) => [p.brand, p.ingredientBuildId]))
+  return rows.map((r) => ({ ...r, PUBLISHED: r.BUILD_ID === pubMap.get(r.BRAND) }))
+}
+
+/* ------------------------------------------- in-memory cache + local JSON backup */
+
+const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, '$1')), '..', '..', 'data')
+const OUTPUT_BACKUP_DIR = path.join(DATA_DIR, 'year-output')
+
+const outputCache = {
+  product: new Map(),
+  ingredient: new Map(),
+  status: { product: null, ingredient: null, loadedAt: 0 },
+}
+
+function backupPath(type, brand) {
+  return path.join(OUTPUT_BACKUP_DIR, `${type}-${brand}.json`)
+}
+
+function writeBackup(type, brand, data) {
+  try {
+    fs.mkdirSync(OUTPUT_BACKUP_DIR, { recursive: true })
+    fs.writeFileSync(backupPath(type, brand), JSON.stringify(data), 'utf8')
+  } catch (err) {
+    console.warn(`  [year output] backup write failed for ${type}/${brand}: ${err.message}`)
+  }
+}
+
+function readBackup(type, brand) {
+  try {
+    const raw = fs.readFileSync(backupPath(type, brand), 'utf8')
+    return JSON.parse(raw)
+  } catch { return null }
+}
+
+export async function cacheOutputBuild(brand, productRows, ingredientRows, meta) {
+  outputCache.product.set(brand, { rows: productRows, ...meta })
+  outputCache.ingredient.set(brand, { rows: ingredientRows, ...meta })
+  writeBackup('product', brand, { rows: productRows, ...meta })
+  writeBackup('ingredient', brand, { rows: ingredientRows, ...meta })
+}
+
+export function getCachedProductQty(brand) {
+  return outputCache.product.get(brand) ?? null
+}
+
+export function getCachedIngredientQty(brand) {
+  return outputCache.ingredient.get(brand) ?? null
+}
+
+export async function loadOutputCache() {
+  if (!fs.existsSync(OUTPUT_BACKUP_DIR)) return
+  for (const file of fs.readdirSync(OUTPUT_BACKUP_DIR)) {
+    const m = file.match(/^(product|ingredient)-([A-Z]+)\.json$/)
+    if (!m) continue
+    const data = readBackup(m[1], m[2])
+    if (data) outputCache[m[1]].set(m[2], data)
+  }
+  console.log(`  [year output] loaded ${outputCache.product.size} product + ${outputCache.ingredient.size} ingredient cache entries from disk`)
+}
+
+export async function readProductQtyCached(brand, f = {}, { limit = 500, offset = 0 } = {}) {
+  try {
+    return await readProductQty(brand, f, { limit, offset })
+  } catch (err) {
+    const cached = getCachedProductQty(brand)
+    if (cached) {
+      let rows = cached.rows ?? []
+      if (f.dateFrom) rows = rows.filter((r) => r.DT >= String(f.dateFrom).slice(0, 10))
+      if (f.dateTo) rows = rows.filter((r) => r.DT <= String(f.dateTo).slice(0, 10))
+      if (f.plu) rows = rows.filter((r) => r.PLU === String(f.plu))
+      if (f.product) rows = rows.filter((r) => String(r.PRODUCT ?? '').toLowerCase().includes(String(f.product).toLowerCase()))
+      if (f.locations?.length) { const s = new Set(f.locations.map(String)); rows = rows.filter((r) => s.has(r.LOCATION)) }
+      return { rows: rows.slice(offset, offset + limit), buildId: cached.buildId, builtAt: cached.builtAt, fromCache: true }
+    }
+    throw err
+  }
+}
+
+export async function readIngredientQtyCached(brand, f = {}, { limit = 500, offset = 0 } = {}) {
+  try {
+    return await readIngredientQty(brand, f, { limit, offset })
+  } catch (err) {
+    const cached = getCachedIngredientQty(brand)
+    if (cached) {
+      let rows = cached.rows ?? []
+      if (f.dateFrom) rows = rows.filter((r) => r.DT >= String(f.dateFrom).slice(0, 10))
+      if (f.dateTo) rows = rows.filter((r) => r.DT <= String(f.dateTo).slice(0, 10))
+      if (f.plu) rows = rows.filter((r) => r.PLU === String(f.plu))
+      if (f.article) rows = rows.filter((r) => r.ARTICLE === String(f.article))
+      if (f.item) rows = rows.filter((r) => String(r.ITEM ?? '').toLowerCase().includes(String(f.item).toLowerCase()))
+      if (f.locations?.length) { const s = new Set(f.locations.map(String)); rows = rows.filter((r) => s.has(r.LOCATION)) }
+      return { rows: rows.slice(offset, offset + limit), buildId: cached.buildId, builtAt: cached.builtAt, fromCache: true }
+    }
+    throw err
+  }
 }

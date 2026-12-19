@@ -7,6 +7,24 @@ import { isTypeMismatch } from '../data/powerbi.js'
 import * as dax from '../powerbi/dax.js'
 import { forgetConstants } from '../insights/whConstant.js'
 import { usesLocalMix, localComponentRows } from '../insights/localMix.js'
+import {
+  fileCoverageUpsert, filePlanKpisUpsert,
+  fileSalesDailyReplace, fileSalesDailyMasterActual,
+  fileSalesVintageAppend, fileSalesVintagePrune,
+  fileDailyReplace, fileDailyAll,
+  fileLocationDailyReplace, fileLocationDailyAll,
+  fileArticleDailyReplace, fileArticleDailyAll,
+  fileComponentDailyReplace, fileComponentDailyAll,
+  filePlanWrite,
+} from './cubeStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) {
+    console.error(`[file-write-behind] ${label}: ${err.message}`)
+  }
+}
 
 /**
  * Filling the local copy of the forecast.
@@ -98,6 +116,18 @@ async function clearScope(brand, { from, to, location }) {
  */
 async function writeRows(brand, rows, scope) {
   if (!rows.length && !scope) return
+  if (scope?.from && scope?.to) {
+    const fileRows = rows.map(r => ({
+      brand,
+      date: String(r.Date ?? '').slice(0, 10),
+      location: String(r.LocationID ?? ''),
+      product: String(r.ProductName_Fixed_Option ?? ''),
+      actual: Number(r.Actual_Qty) || 0,
+      forecast: Number(r.Forecast_Qty) || 0,
+    }))
+    fileWriteBehind('daily:' + brand, () => fileDailyReplace(brand, scope.from, scope.to, fileRows))
+  }
+  if (!pgliteWrites()) return
   await pg.tx(async () => {
     if (scope) await clearScope(brand, scope)
     await insertBatched(
@@ -297,11 +327,19 @@ SUMMARIZECOLUMNS('FORECAST'[Date],
  */
 async function writeMasterActual(brand, rows) {
   if (!rows.length) return
+  fileWriteBehind('salesDaily:masterActual:' + brand, () => {
+    const mapped = rows.map(r => {
+      const k = Object.keys(r)
+      const raw = r.Actual ?? r['[Actual]']
+      const actual = raw === null || raw === undefined || !Number.isFinite(Number(raw)) ? null : Number(raw)
+      return { brand, date: String(r[k[0]] ?? '').slice(0, 10), actual_fc: actual }
+    })
+    fileSalesDailyMasterActual(brand, mapped)
+  })
+  if (!pgliteWrites()) return
   await insertBatched('cube_sales_daily', ['brand', 'date', 'actual_fc'], ['brand', 'date'], rows, (r) => {
     const k = Object.keys(r)
     const raw = r.Actual ?? r['[Actual]']
-    // Null, not 0, for a day the master has no figure for — see the column's
-    // note in the schema. A 0 here would read as "traded nothing".
     const actual =
       raw === null || raw === undefined || !Number.isFinite(Number(raw)) ? null : Number(raw)
     return [brand, String(r[k[0]] ?? '').slice(0, 10), actual]
@@ -317,11 +355,43 @@ async function writeMasterActual(brand, rows) {
  */
 async function noteSalesHorizon(brand, to) {
   if (!to) return
-  await pg.run(`UPDATE cube_coverage SET sales_to = ? WHERE brand = ?`, [String(to).slice(0, 10), brand])
+  fileWriteBehind('coverage:salesHorizon:' + brand, () =>
+    fileCoverageUpsert(brand, { sales_to: String(to).slice(0, 10) })
+  )
+  if (pgliteWrites()) {
+    await pg.run(`UPDATE cube_coverage SET sales_to = ? WHERE brand = ?`, [String(to).slice(0, 10), brand])
+  }
 }
 
 async function writeSalesValue(brand, rows, scope) {
   if (!rows.length && !scope) return
+
+  fileWriteBehind('salesDaily:write:' + brand, () => {
+    const mapped = rows.map(r => {
+      const k = Object.keys(r)
+      const raw = r.Actual ?? r['[Actual]']
+      const actual = raw === null || raw === undefined || !Number.isFinite(Number(raw)) ? null : Number(raw)
+      return { brand, date: String(r[k[0]] ?? '').slice(0, 10), value: Number(r.Value) || 0, actual }
+    })
+    fileSalesDailyReplace(brand, scope, mapped)
+  })
+
+  const asOf = new Date().toISOString().slice(0, 10)
+  const ahead = rows.filter((r) => {
+    const k = Object.keys(r)
+    return String(r[k[0]] ?? '').slice(0, 10) > asOf
+  })
+  if (ahead.length) {
+    fileWriteBehind('salesVintage:write:' + brand, () => {
+      const mapped = ahead.map(r => {
+        const k = Object.keys(r)
+        return { brand, date: String(r[k[0]] ?? '').slice(0, 10), value: Number(r.Value) || 0 }
+      })
+      fileSalesVintageAppend(brand, asOf, mapped)
+    })
+  }
+
+  if (!pgliteWrites()) return
   await pg.tx(async () => {
     if (scope) {
       await pg.run('DELETE FROM cube_sales_daily WHERE brand = ? AND date >= ? AND date <= ?', [
@@ -337,13 +407,6 @@ async function writeSalesValue(brand, rows, scope) {
       rows,
       (r) => {
         const k = Object.keys(r)
-        /*
-         * Null rather than 0 when the model has no actual for the day.
-         *
-         * A day still ahead has no actual, and a 0 would be indistinguishable
-         * from a day that traded nothing - which would drag a brand's
-         * actual-to-date total down by every remaining day of the year.
-         */
         const raw = r.Actual ?? r['[Actual]']
         const actual = raw === null || raw === undefined || !Number.isFinite(Number(raw))
           ? null
@@ -352,24 +415,6 @@ async function writeSalesValue(brand, rows, scope) {
       }
     )
 
-    /*
-     * The same read, kept as a vintage - but only the part that is still ahead.
-     *
-     * Rows on or before today are actuals, and an actual stamped with a date is
-     * just the actual again; keeping them would double the table and answer no
-     * question. The future rows are the forecast, and they are the only record
-     * of what was expected before the month they belong to began - see
-     * cube_sales_vintage in db/accounts.js for why that record has to be made
-     * here rather than recovered later.
-     *
-     * Written in the same transaction as the series itself, so a vintage can
-     * never describe a read that did not land.
-     */
-    const asOf = new Date().toISOString().slice(0, 10)
-    const ahead = rows.filter((r) => {
-      const k = Object.keys(r)
-      return String(r[k[0]] ?? '').slice(0, 10) > asOf
-    })
     if (ahead.length) {
       await insertBatched(
         'cube_sales_vintage',
@@ -397,6 +442,12 @@ async function writeSalesValue(brand, rows, scope) {
  * the calendar, not by how many extracts happened to run.
  */
 export async function pruneSalesVintages(keepDays = 62) {
+  for (const brand of config.brands) {
+    fileWriteBehind('salesVintage:prune:' + brand.code, () =>
+      fileSalesVintagePrune(brand.code, keepDays)
+    )
+  }
+  if (!pgliteWrites()) return
   const cut = new Date(Date.now() - keepDays * 86_400_000).toISOString().slice(0, 10)
   await pg.run(
     `DELETE FROM cube_sales_vintage
@@ -454,6 +505,17 @@ async function fetchComponentsViaMeasure(brand, filters) {
 
 async function writeLocationDaily(brand, rows, scope) {
   if (!rows.length && !scope) return
+  if (scope?.from && scope?.to) {
+    const fileRows = rows.map(r => ({
+      brand,
+      date: String(r.Date ?? '').slice(0, 10),
+      location: String(r.LocationID ?? ''),
+      actual: Number(r.Actual_Qty) || 0,
+      forecast: Number(r.Forecast_Qty) || 0,
+    }))
+    fileWriteBehind('location-daily:' + brand, () => fileLocationDailyReplace(brand, scope.from, scope.to, fileRows))
+  }
+  if (!pgliteWrites()) return
   await pg.tx(async () => {
     if (scope) {
       await pg.run('DELETE FROM cube_location_daily WHERE brand = ? AND date >= ? AND date <= ?', [
@@ -480,6 +542,21 @@ async function writeLocationDaily(brand, rows, scope) {
 
 async function writeComponents(brand, rows, scope) {
   if (!rows.length && !scope) return
+  if (scope?.from && scope?.to) {
+    const fileRows = rows.map(r => ({
+      brand,
+      date: String(r.Date ?? '').slice(0, 10),
+      recipe: String(r['Recipe Group'] ?? ''),
+      item: String(r.Item ?? ''),
+      bu: String(r.BU ?? ''),
+      node_type: String(r['Node Type'] ?? ''),
+      article: String(r['Item No.'] ?? '').trim(),
+      actual: Number(r.Component_Actual_Qty) || 0,
+      forecast: Number(r.Component_Forecast_Qty) || 0,
+    }))
+    fileWriteBehind('component-daily:' + brand, () => fileComponentDailyReplace(brand, scope.from, scope.to, fileRows))
+  }
+  if (!pgliteWrites()) return
   await pg.tx(async () => {
     if (scope) {
       await pg.run('DELETE FROM cube_component_daily WHERE brand = ? AND date >= ? AND date <= ?', [
@@ -516,6 +593,7 @@ async function writeComponents(brand, rows, scope) {
  * month straddling the edge of a refresh would otherwise keep half its days.
  */
 async function rebuildMonthly(brand) {
+  if (!pgliteWrites()) return
   await pg.run('DELETE FROM cube_article_monthly WHERE brand = ?', [brand])
   await pg.run(
     `INSERT INTO cube_article_monthly (brand, month, article, product, actual, forecast)
@@ -537,6 +615,18 @@ async function rebuildMonthly(brand) {
 
 async function writeArticles(brand, rows, scope) {
   if (!rows.length && !scope) return
+  if (scope?.from && scope?.to) {
+    const fileRows = rows.map(r => ({
+      brand,
+      date: String(r.Date ?? '').slice(0, 10),
+      article: String(r.Clean_ItemID ?? ''),
+      product: String(r.ProductName_Fixed_Option ?? ''),
+      actual: Number(r.Actual_Qty) || 0,
+      forecast: Number(r.Forecast_Qty) || 0,
+    }))
+    fileWriteBehind('article-daily:' + brand, () => fileArticleDailyReplace(brand, scope.from, scope.to, fileRows))
+  }
+  if (!pgliteWrites()) return
   await pg.tx(async () => {
     if (scope) {
       const sql = ['brand = ?']
@@ -597,53 +687,54 @@ async function locationsOf(brand) {
  * not a date this copy can answer questions about.
  */
 async function noteCoverage(brand, _from, _to, detail = null, model = null, calendar = null) {
-  const spanOf = async (table) =>
-    (await pg.get(
-      `SELECT MIN(date) AS lo, MAX(date) AS hi, COUNT(*)::int AS n FROM ${table} WHERE brand = ?`,
-      [brand.code]
-    )) ?? { lo: null, hi: null, n: 0 }
-
-  const daily = await spanOf('cube_daily')
-  const branches = await spanOf('cube_location_daily')
-  const articles = await spanOf('cube_article_daily')
-  const components = await spanOf('cube_component_daily')
-
-  /*
-   * How many DAYS the recipe copy actually holds, not just its first and last.
-   *
-   * MIN and MAX cannot tell a complete copy from a sparse one. A brand whose
-   * component extract wrote two rows - one in March, one in September - records
-   * exactly the same span as one that wrote every day in between, and
-   * `canAnswerComponents` then serves a whole month's question from those two
-   * rows instead of going to Power BI. It does not fail; it answers, quietly
-   * and wrongly, and the page looks like a page with almost nothing on it.
-   *
-   * That is the failure the Production page hit: 1,151 rows live against 8 from
-   * a copy that claimed to cover the same window.
-   *
-   * Counting distinct dates is what makes the claim checkable.
-   */
-  const compDays =
-    (
-      await pg.get(
-        'SELECT COUNT(DISTINCT date)::int AS n FROM cube_component_daily WHERE brand = ?',
-        [brand.code]
-      )
-    )?.n ?? 0
-
-  /*
-   * ...and how many days that first-to-last span is worth.
-   *
-   * Stored beside the count rather than derived on read, because `comp_to` is
-   * widened in memory for a planned year and a span taken from the widened
-   * value would demand days the extract never fetched.
-   */
   const dayCount = (from, to) => {
     const lo = Date.parse(`${String(from ?? '').slice(0, 10)}T00:00:00Z`)
     const hi = Date.parse(`${String(to ?? '').slice(0, 10)}T00:00:00Z`)
     if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi < lo) return 0
     return Math.round((hi - lo) / 86_400_000) + 1
   }
+
+  const fileSpan = (rows) => {
+    let lo = null, hi = null
+    for (const r of rows) {
+      const d = r.date
+      if (!d) continue
+      if (!lo || d < lo) lo = d
+      if (!hi || d > hi) hi = d
+    }
+    return { lo, hi, n: rows.length }
+  }
+
+  let daily, branches, articles, components, compDays
+
+  if (!pgliteWrites()) {
+    daily = fileSpan(fileDailyAll(brand.code))
+    branches = fileSpan(fileLocationDailyAll(brand.code))
+    articles = fileSpan(fileArticleDailyAll(brand.code))
+    const compRows = fileComponentDailyAll(brand.code)
+    components = fileSpan(compRows)
+    compDays = new Set(compRows.map(r => r.date)).size
+  } else {
+    const spanOf = async (table) =>
+      (await pg.get(
+        `SELECT MIN(date) AS lo, MAX(date) AS hi, COUNT(*)::int AS n FROM ${table} WHERE brand = ?`,
+        [brand.code]
+      )) ?? { lo: null, hi: null, n: 0 }
+
+    daily = await spanOf('cube_daily')
+    branches = await spanOf('cube_location_daily')
+    articles = await spanOf('cube_article_daily')
+    components = await spanOf('cube_component_daily')
+
+    compDays =
+      (
+        await pg.get(
+          'SELECT COUNT(DISTINCT date)::int AS n FROM cube_component_daily WHERE brand = ?',
+          [brand.code]
+        )
+      )?.n ?? 0
+  }
+
   const compSpan = dayCount(components.lo, components.hi)
 
   // The overlap, and null the moment either side has nothing.
@@ -651,46 +742,68 @@ async function noteCoverage(brand, _from, _to, detail = null, model = null, cale
     branches.lo && articles.lo ? (branches.lo > articles.lo ? branches.lo : articles.lo) : null
   const wideTo = branches.hi && articles.hi ? (branches.hi < articles.hi ? branches.hi : articles.hi) : null
 
-  await pg.run(
-    `INSERT INTO cube_coverage
-       (brand, from_date, to_date, rows, refreshed_at, detail_from, detail_to,
-        components, model_from, model_to, comp_from, comp_to, cal_today, cal_last_actual,
-        comp_days, comp_span)
-     VALUES (?, ?, ?, ?, to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (brand) DO UPDATE SET
-       from_date = excluded.from_date,
-       to_date = excluded.to_date,
-       rows = excluded.rows,
-       refreshed_at = excluded.refreshed_at,
-       detail_from = excluded.detail_from,
-       detail_to = excluded.detail_to,
-       components = excluded.components,
-       comp_from = excluded.comp_from,
-       comp_to = excluded.comp_to,
-       model_from = COALESCE(excluded.model_from, cube_coverage.model_from),
-       model_to = COALESCE(excluded.model_to, cube_coverage.model_to),
-       cal_today = COALESCE(excluded.cal_today, cube_coverage.cal_today),
-       cal_last_actual = COALESCE(excluded.cal_last_actual, cube_coverage.cal_last_actual),
-       comp_days = excluded.comp_days,
-       comp_span = excluded.comp_span`,
-    [
-      brand.code,
-      wideFrom,
-      wideTo,
-      daily.n,
-      daily.lo,
-      daily.hi,
-      components.n,
-      model?.from ?? null,
-      model?.to ?? null,
-      components.lo,
-      components.hi,
-      calendar?.today ?? null,
-      calendar?.lastActual ?? null,
-      compDays,
-      compSpan,
-    ]
+  const now = new Date().toISOString().replace('T', ' ').slice(0, 19)
+  fileWriteBehind('coverage:extract:' + brand.code, () =>
+    fileCoverageUpsert(brand.code, {
+      from_date: wideFrom,
+      to_date: wideTo,
+      rows: daily.n,
+      refreshed_at: now,
+      detail_from: daily.lo,
+      detail_to: daily.hi,
+      components: components.n,
+      model_from: model?.from ?? null,
+      model_to: model?.to ?? null,
+      comp_from: components.lo,
+      comp_to: components.hi,
+      cal_today: calendar?.today ?? null,
+      cal_last_actual: calendar?.lastActual ?? null,
+      comp_days: compDays,
+      comp_span: compSpan,
+    })
   )
+  if (pgliteWrites()) {
+    await pg.run(
+      `INSERT INTO cube_coverage
+         (brand, from_date, to_date, rows, refreshed_at, detail_from, detail_to,
+          components, model_from, model_to, comp_from, comp_to, cal_today, cal_last_actual,
+          comp_days, comp_span)
+       VALUES (?, ?, ?, ?, to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (brand) DO UPDATE SET
+         from_date = excluded.from_date,
+         to_date = excluded.to_date,
+         rows = excluded.rows,
+         refreshed_at = excluded.refreshed_at,
+         detail_from = excluded.detail_from,
+         detail_to = excluded.detail_to,
+         components = excluded.components,
+         comp_from = excluded.comp_from,
+         comp_to = excluded.comp_to,
+         model_from = COALESCE(excluded.model_from, cube_coverage.model_from),
+         model_to = COALESCE(excluded.model_to, cube_coverage.model_to),
+         cal_today = COALESCE(excluded.cal_today, cube_coverage.cal_today),
+         cal_last_actual = COALESCE(excluded.cal_last_actual, cube_coverage.cal_last_actual),
+         comp_days = excluded.comp_days,
+         comp_span = excluded.comp_span`,
+      [
+        brand.code,
+        wideFrom,
+        wideTo,
+        daily.n,
+        daily.lo,
+        daily.hi,
+        components.n,
+        model?.from ?? null,
+        model?.to ?? null,
+        components.lo,
+        components.hi,
+        calendar?.today ?? null,
+        calendar?.lastActual ?? null,
+        compDays,
+        compSpan,
+      ]
+    )
+  }
   await loadCoverage()
 }
 
@@ -908,6 +1021,7 @@ export async function backfillWide(brand) {
  * logged so it can be looked at.
  */
 export async function trimLeadingGaps(brandCode) {
+  if (!pgliteWrites()) return null
   const days = (await pg.all('SELECT DISTINCT date FROM cube_component_daily WHERE brand = ? ORDER BY date', [brandCode])).map(
     (r) => String(r.date).slice(0, 10)
   )
@@ -1048,6 +1162,7 @@ const CUBE_TABLES = [
 ]
 
 export async function vacuum({ full = false } = {}) {
+  if (!pgliteWrites()) return { full, seconds: 0, skipped: 'pglite writes off' }
   const started = Date.now()
   for (const table of CUBE_TABLES) {
     try {
@@ -1079,6 +1194,24 @@ export async function refreshPlan(brand) {
   const k = kpis[0] ?? {}
   const planDate = k.Plan_Date ? String(k.Plan_Date).slice(0, 10) : null
 
+  fileWriteBehind('plan:' + brand.code, () => {
+    const fileRows = rows.map(r => ({
+      brand: brand.code,
+      plan_date: planDate,
+      article: String(r.Clean_ItemID ?? ''),
+      location: String(r.LocationID ?? ''),
+      product: String(r.ProductName_Fixed_Option ?? ''),
+      tomorrow_qty: Number(r.Tomorrow_Forecast_Qty) || 0,
+      last_avg: r.Last_Avg_Actual === null || r.Last_Avg_Actual === undefined ? null : Number(r.Last_Avg_Actual),
+      demand_change: r.Demand_Change_Pct === null || r.Demand_Change_Pct === undefined ? null : Number(r.Demand_Change_Pct),
+      prep_status: String(r.Prep_Status ?? ''),
+    }))
+    filePlanWrite(brand.code, fileRows)
+  })
+
+  if (!pgliteWrites()) {
+    // Skip PGlite plan write, go straight to KPIs
+  } else {
   await pg.run('DELETE FROM cube_plan WHERE brand = ?', [brand.code])
   await insertBatched(
     'cube_plan',
@@ -1097,31 +1230,47 @@ export async function refreshPlan(brand) {
       String(r.Prep_Status ?? ''),
     ]
   )
+  }
 
-  await pg.run(
-    `INSERT INTO cube_plan_kpis
-       (brand, plan_date, today_date, tomorrow_qty, to_prepare, high_demand, low_demand, today_qty, refreshed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, to_char(now(), 'YYYY-MM-DD HH24:MI:SS'))
-     ON CONFLICT (brand) DO UPDATE SET
-       plan_date = excluded.plan_date,
-       today_date = excluded.today_date,
-       tomorrow_qty = excluded.tomorrow_qty,
-       to_prepare = excluded.to_prepare,
-       high_demand = excluded.high_demand,
-       low_demand = excluded.low_demand,
-       today_qty = excluded.today_qty,
-       refreshed_at = excluded.refreshed_at`,
-    [
-      brand.code,
-      planDate,
-      k.Today_Date ? String(k.Today_Date).slice(0, 10) : null,
-      Number(k.Tomorrow_Forecast_Qty) || 0,
-      Number(k.Products_To_Prepare) || 0,
-      Number(k.High_Demand_Products) || 0,
-      Number(k.Low_Demand_Products) || 0,
-      Number(k.Today_Forecast_Qty) || 0,
-    ]
+  const kpiNow = new Date().toISOString().replace('T', ' ').slice(0, 19)
+  fileWriteBehind('planKpis:' + brand.code, () =>
+    filePlanKpisUpsert(brand.code, {
+      plan_date: planDate,
+      today_date: k.Today_Date ? String(k.Today_Date).slice(0, 10) : null,
+      tomorrow_qty: Number(k.Tomorrow_Forecast_Qty) || 0,
+      to_prepare: Number(k.Products_To_Prepare) || 0,
+      high_demand: Number(k.High_Demand_Products) || 0,
+      low_demand: Number(k.Low_Demand_Products) || 0,
+      today_qty: Number(k.Today_Forecast_Qty) || 0,
+      refreshed_at: kpiNow,
+    })
   )
+  if (pgliteWrites()) {
+    await pg.run(
+      `INSERT INTO cube_plan_kpis
+         (brand, plan_date, today_date, tomorrow_qty, to_prepare, high_demand, low_demand, today_qty, refreshed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, to_char(now(), 'YYYY-MM-DD HH24:MI:SS'))
+       ON CONFLICT (brand) DO UPDATE SET
+         plan_date = excluded.plan_date,
+         today_date = excluded.today_date,
+         tomorrow_qty = excluded.tomorrow_qty,
+         to_prepare = excluded.to_prepare,
+         high_demand = excluded.high_demand,
+         low_demand = excluded.low_demand,
+         today_qty = excluded.today_qty,
+         refreshed_at = excluded.refreshed_at`,
+      [
+        brand.code,
+        planDate,
+        k.Today_Date ? String(k.Today_Date).slice(0, 10) : null,
+        Number(k.Tomorrow_Forecast_Qty) || 0,
+        Number(k.Products_To_Prepare) || 0,
+        Number(k.High_Demand_Products) || 0,
+        Number(k.Low_Demand_Products) || 0,
+        Number(k.Today_Forecast_Qty) || 0,
+      ]
+    )
+  }
 
   return { brand: brand.code, rows: rows.length, planDate }
 }
@@ -1273,6 +1422,7 @@ export async function refreshAllRecent() {
  * full rather than track which brands changed.
  */
 export async function rebuildRollup() {
+  if (!pgliteWrites()) return
   await pg.tx(async () => {
     await pg.run('DELETE FROM cube_product_daily')
     await pg.run(`INSERT INTO cube_product_daily (brand, date, product, actual, forecast)
@@ -1281,6 +1431,10 @@ export async function rebuildRollup() {
   })
 }
 
-export function coverage() {
+export async function coverage() {
+  if (!pgliteWrites()) {
+    const { fileCoverageAll } = await import('./cubeStore.js')
+    return fileCoverageAll()
+  }
   return pg.all('SELECT * FROM cube_coverage ORDER BY brand')
 }

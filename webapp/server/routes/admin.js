@@ -67,6 +67,32 @@ import {
   localForecastBranches,
   verifyAgainstPowerBI,
 } from '../insights/localForecast.js'
+import { buildAllYearOutputs } from '../insights/yearForecast.js'
+import {
+  fileRecordAudit, fileRecentAudit, fileDigestRow, fileAckDigest,
+  fileLoginCountForUser, fileLoginDaily, fileLoginFailures,
+  fileRecentLogins, fileLoginsByUserIds, fileRecordLogin, fileLogEmail,
+  fileSendLog, fileSendSummary, fileEmailLogExists,
+} from '../insights/auditStore.js'
+import {
+  fileGetUser, fileGetUserByEmail, fileGetAllUsers, fileCreateUser,
+  fileUpdateUser, fileDeleteUser, fileWriteScopes, fileGetScopes,
+  fileGetAllScopes, fileScopeCountForUser,
+} from '../auth/userStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) { console.error(`[migration] JSON write failed: ${label}:`, err.message) }
+}
+import {
+  readProductQtyCached,
+  readIngredientQtyCached,
+  productQtyStatus,
+  ingredientQtyStatus,
+  outputCoverageAll,
+} from '../insights/yearForecastStore.js'
 
 export const admin = Router()
 
@@ -166,6 +192,12 @@ function audit(actorId, action, target, detail) {
    * join before they can read it.
    */
   mirrorAudit(actorId, action, target, detail)
+  fileWriteBehind('audit_log:insert', () =>
+    fileRecordAudit({ actorUserId: actorId, action, target, detail })
+  )
+
+  if (!pgliteWrites()) return Promise.resolve()
+
   return pg
     .run(
       'INSERT INTO audit_log (actor_user_id, action, target, detail_json) VALUES (?, ?, ?, ?)',
@@ -181,7 +213,7 @@ async function mirrorAudit(actorId, action, target, detail) {
   if (!usageEnabled()) return
   try {
     const actor = actorId
-      ? await pg.get('SELECT id, email, name, role, department FROM users WHERE id = ?', [actorId])
+      ? (readFromFiles() ? fileGetUser(actorId) : await pg.get('SELECT id, email, name, role, department FROM users WHERE id = ?', [actorId]))
       : null
     if (CHANGES_ACCESS.test(action)) {
       // Writes the event AND re-mirrors the access table, so the two cannot
@@ -196,6 +228,9 @@ async function mirrorAudit(actorId, action, target, detail) {
 }
 
 async function scopesOf(userId) {
+  if (readFromFiles()) {
+    return fileGetScopes(userId).map(r => ({ brand: r.brand_code, location: r.location_id }))
+  }
   const rows = await pg.all(
     'SELECT brand_code, location_id FROM user_scopes WHERE user_id = ? ORDER BY brand_code, location_id',
     [userId]
@@ -203,8 +238,15 @@ async function scopesOf(userId) {
   return rows.map((r) => ({ brand: r.brand_code, location: r.location_id }))
 }
 
-/** Every user's grants in one query, so a list of forty is not forty queries. */
 async function scopesByUser() {
+  if (readFromFiles()) {
+    const out = new Map()
+    for (const s of fileGetAllScopes()) {
+      if (!out.has(s.user_id)) out.set(s.user_id, [])
+      out.get(s.user_id).push({ brand: s.brand_code, location: s.location_id })
+    }
+    return out
+  }
   const rows = await pg.all(
     'SELECT user_id, brand_code, location_id FROM user_scopes ORDER BY brand_code, location_id'
   )
@@ -271,14 +313,21 @@ function userRow(row, scopes = []) {
 admin.get(
   '/users',
   handle(async (req, res) => {
-    const rows = await pg.all(
-      `SELECT u.id, u.email, u.name, u.role, u.status, u.department, u.pages, u.created_at, u.last_login_at,
-              u.locked_until,
-              (SELECT COUNT(*) FROM login_events e
-                WHERE e.user_id = u.id AND e.success = 1) AS login_count
-         FROM users u
-        ORDER BY (u.status = 'pending') DESC, u.created_at DESC`
-    )
+    let rows
+    if (readFromFiles()) {
+      rows = fileGetAllUsers()
+        .sort((a, b) => (b.status === 'pending' ? 1 : 0) - (a.status === 'pending' ? 1 : 0) || (b.created_at || '').localeCompare(a.created_at || ''))
+      for (const r of rows) r.login_count = fileLoginCountForUser(r.id)
+    } else {
+      rows = await pg.all(
+        `SELECT u.id, u.email, u.name, u.role, u.status, u.department, u.pages, u.created_at, u.last_login_at,
+                u.locked_until,
+                (SELECT COUNT(*) FROM login_events e
+                  WHERE e.user_id = u.id AND e.success = 1) AS login_count
+           FROM users u
+          ORDER BY (u.status = 'pending') DESC, u.created_at DESC`
+      )
+    }
     const scopes = await scopesByUser()
     res.json({
       users: rows.map((r) => userRow(r, scopes.get(r.id) ?? [])),
@@ -319,7 +368,10 @@ admin.post(
     if (department && !isDepartment(department)) {
       return res.status(400).json({ error: 'Unknown department' })
     }
-    if (await pg.get('SELECT 1 FROM users WHERE lower(email) = lower(?)', [email])) {
+    const dupe = readFromFiles()
+      ? fileGetUserByEmail(email)
+      : await pg.get('SELECT 1 FROM users WHERE lower(email) = lower(?)', [email])
+    if (dupe) {
       return res.status(409).json({ error: 'That email already has an account' })
     }
 
@@ -340,18 +392,29 @@ admin.post(
     // password — but it is NOT NULL, so it takes a value nobody holds rather
     // than a blank or a placeholder repeated on every account.
     const unusable = await hashPassword(generatePassword())
-    const { rows } = await pg.run(
-      `INSERT INTO users (email, name, password_hash, role, status, department, pages, auth_provider)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'microsoft')
-       RETURNING *`,
-      [email, name, unusable, role, status, department, serialisePages(req.body?.pages)]
-    )
-    const row = rows[0]
+    const pages = serialisePages(req.body?.pages)
 
-    await writeScopes(row.id, scopes)
+    fileWriteBehind('users:create', () => {
+      const u = fileCreateUser({ email, name, password_hash: unusable, role, status, department, pages, auth_provider: 'microsoft' })
+      fileWriteScopes(u.id, scopes)
+    })
+
+    let row
+    if (pgliteWrites()) {
+      const { rows } = await pg.run(
+        `INSERT INTO users (email, name, password_hash, role, status, department, pages, auth_provider)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'microsoft')
+         RETURNING *`,
+        [email, name, unusable, role, status, department, pages]
+      )
+      row = rows[0]
+      await writeScopes(row.id, scopes)
+    } else {
+      row = fileGetUserByEmail(email)
+    }
+
     audit(req.user.id, 'user.create', email, { role, status, department, scopes })
-
-    res.status(201).json({ user: userRow(row, await scopesOf(row.id)) })
+    res.status(201).json({ user: userRow(row, readFromFiles() ? fileGetScopes(row.id) : await scopesOf(row.id)) })
   })
 )
 
@@ -359,7 +422,9 @@ admin.patch(
   '/users/:id',
   handle(async (req, res) => {
     const id = Number(req.params.id)
-    const user = await pg.get('SELECT * FROM users WHERE id = ?', [id])
+    const user = readFromFiles()
+      ? fileGetUser(id)
+      : await pg.get('SELECT * FROM users WHERE id = ?', [id])
     if (!user) return res.status(404).json({ error: 'No such user' })
 
     const patch = {}
@@ -395,10 +460,16 @@ admin.patch(
     }
 
     if (Object.keys(patch).length) {
-      const sets = Object.keys(patch).map((k) => `${k} = ?`).join(', ')
-      await pg.run(`UPDATE users SET ${sets} WHERE id = ?`, [...Object.values(patch), id])
+      fileWriteBehind('users:update', () => fileUpdateUser(id, patch))
+      if (pgliteWrites()) {
+        const sets = Object.keys(patch).map((k) => `${k} = ?`).join(', ')
+        await pg.run(`UPDATE users SET ${sets} WHERE id = ?`, [...Object.values(patch), id])
+      }
     }
-    if (Array.isArray(req.body?.scopes)) await writeScopes(id, req.body.scopes)
+    if (Array.isArray(req.body?.scopes)) {
+      fileWriteBehind('users:writeScopes', () => fileWriteScopes(id, req.body.scopes))
+      if (pgliteWrites()) await writeScopes(id, req.body.scopes)
+    }
 
     // Losing access should take effect now, not whenever the session expires.
     if (patch.status && patch.status !== 'active') await revokeAllForUser(id)
@@ -422,8 +493,10 @@ admin.patch(
     }
 
     audit(req.user.id, 'user.update', user.email, { ...patch, scopes: req.body?.scopes })
-    const fresh = await pg.get('SELECT * FROM users WHERE id = ?', [id])
-    res.json({ user: userRow(fresh, await scopesOf(id)) })
+    const fresh = readFromFiles()
+      ? fileGetUser(id)
+      : await pg.get('SELECT * FROM users WHERE id = ?', [id])
+    res.json({ user: userRow(fresh, readFromFiles() ? fileGetScopes(id) : await scopesOf(id)) })
   })
 )
 
@@ -452,20 +525,27 @@ admin.delete(
   '/users/:id',
   handle(async (req, res) => {
     const id = Number(req.params.id)
-    const user = await pg.get('SELECT email, role FROM users WHERE id = ?', [id])
+    const user = readFromFiles()
+      ? fileGetUser(id)
+      : await pg.get('SELECT email, role FROM users WHERE id = ?', [id])
     if (!user) return res.status(404).json({ error: 'No such user' })
     if (id === req.user.id) return res.status(409).json({ error: 'You cannot delete your own account' })
     if (user.role === 'admin' && (await lastActiveAdmin(id))) {
       return res.status(409).json({ error: 'This is the last active admin' })
     }
 
-    await pg.run('DELETE FROM users WHERE id = ?', [id])
+    fileWriteBehind('users:delete', () => fileDeleteUser(id))
+    if (pgliteWrites()) await pg.run('DELETE FROM users WHERE id = ?', [id])
     audit(req.user.id, 'user.delete', user.email, null)
     res.json({ ok: true })
   })
 )
 
 async function lastActiveAdmin(excludingId) {
+  if (readFromFiles()) {
+    const n = fileGetAllUsers().filter(u => u.role === 'admin' && u.status === 'active' && u.id !== excludingId).length
+    return n === 0
+  }
   const { n } = await pg.get(
     `SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin' AND status = 'active' AND id != ?`,
     [excludingId]
@@ -495,115 +575,185 @@ admin.get(
   handle(async (req, res) => {
     const days = Math.min(180, Math.max(7, Number(req.query.days) || 30))
 
-    /*
-     * The cut-off, as the same TEXT shape the columns hold.
-     *
-     * Timestamps are stored as 'YYYY-MM-DD HH:MM:SS' strings rather than as
-     * timestamptz — the application slices and compares them as text in a dozen
-     * places — so the boundary is rendered into that shape and compared as
-     * text. Lexical order and chronological order agree for this format, which
-     * is the whole reason it was chosen.
-     */
+    const sinceDate = new Date(Date.now() - days * 86_400_000)
+    const sinceStr = sinceDate.toISOString().slice(0, 19).replace('T', ' ')
+
     const since = `${days} days`
     const SINCE = "to_char(now() - ?::interval, 'YYYY-MM-DD HH24:MI:SS')"
-    const DAY = 'substr(created_at, 1, 10)'
 
-    const totals = await pg.get(
-      `SELECT
-         COUNT(*)::int                                                            AS total,
-         SUM(CASE WHEN status = 'active'  THEN 1 ELSE 0 END)::int                 AS active,
-         SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END)::int                 AS pending,
-         SUM(CASE WHEN status IN ('suspended','disabled') THEN 1 ELSE 0 END)::int AS inactive,
-         SUM(CASE WHEN last_login_at >= ${SINCE} THEN 1 ELSE 0 END)::int          AS seen_recently,
-         SUM(CASE WHEN last_login_at IS NULL THEN 1 ELSE 0 END)::int              AS never_signed_in
-       FROM users`,
-      [since]
-    )
+    let totals
+    if (readFromFiles()) {
+      const allUsers = fileGetAllUsers()
+      totals = {
+        total: allUsers.length,
+        active: allUsers.filter(u => u.status === 'active').length,
+        pending: allUsers.filter(u => u.status === 'pending').length,
+        inactive: allUsers.filter(u => u.status === 'suspended' || u.status === 'disabled').length,
+        seen_recently: allUsers.filter(u => u.last_login_at && u.last_login_at >= sinceStr).length,
+        never_signed_in: allUsers.filter(u => !u.last_login_at).length,
+      }
+    } else {
+      totals = await pg.get(
+        `SELECT
+           COUNT(*)::int                                                            AS total,
+           SUM(CASE WHEN status = 'active'  THEN 1 ELSE 0 END)::int                 AS active,
+           SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END)::int                 AS pending,
+           SUM(CASE WHEN status IN ('suspended','disabled') THEN 1 ELSE 0 END)::int AS inactive,
+           SUM(CASE WHEN last_login_at >= ${SINCE} THEN 1 ELSE 0 END)::int          AS seen_recently,
+           SUM(CASE WHEN last_login_at IS NULL THEN 1 ELSE 0 END)::int              AS never_signed_in
+         FROM users`,
+        [since]
+      )
+    }
 
-    // Daily sign-ins, distinct people rather than raw events — one person
-    // logging in six times is one user, not six.
-    const daily = await pg.all(
-      `SELECT ${DAY} AS day,
-              COUNT(*)::int AS logins,
-              COUNT(DISTINCT user_id)::int AS users
-         FROM login_events
-        WHERE success = 1 AND created_at >= ${SINCE}
-        GROUP BY ${DAY} ORDER BY day`,
-      [since]
-    )
+    let daily, failures, byRole, byBrand, byLocation, byDepartment, recent
 
-    const failures = await pg.all(
-      `SELECT ${DAY} AS day, COUNT(*)::int AS failures
-         FROM login_events
-        WHERE success = 0 AND created_at >= ${SINCE}
-        GROUP BY ${DAY} ORDER BY day`,
-      [since]
-    )
+    if (readFromFiles()) {
+      daily = fileLoginDaily(sinceStr)
+      failures = fileLoginFailures(sinceStr)
 
-    const byRole = await pg.all(
-      `SELECT u.role,
-              COUNT(DISTINCT u.id)::int AS users,
-              COUNT(e.id)::int          AS logins
-         FROM users u
-         LEFT JOIN login_events e
-                ON e.user_id = u.id AND e.success = 1 AND e.created_at >= ${SINCE}
-        GROUP BY u.role ORDER BY u.role`,
-      [since]
-    )
+      const allUsers = fileGetAllUsers()
+      const allScopes = fileGetAllScopes()
 
-    // Usage per brand and per store, resolved through each user's grants.
-    //
-    // The DISTINCT subqueries matter: a store user granted two locations of one
-    // brand has two scope rows, and joining login events straight onto those
-    // would count every sign-in twice.
-    const brandRows = await pg.all(
-      `SELECT g.brand_code AS brand,
-              COUNT(DISTINCT g.user_id)::int AS users,
-              COUNT(e.id)::int               AS logins
-         FROM (SELECT DISTINCT user_id, brand_code FROM user_scopes
-                WHERE brand_code IS NOT NULL) g
-         LEFT JOIN login_events e
-                ON e.user_id = g.user_id AND e.success = 1 AND e.created_at >= ${SINCE}
-        GROUP BY g.brand_code
-        ORDER BY logins DESC, users DESC`,
-      [since]
-    )
+      const events = fileLoginsByUserIds(allUsers.map(u => u.id), sinceStr)
+      const loginsByUser = new Map()
+      for (const e of events) {
+        loginsByUser.set(e.user_id, (loginsByUser.get(e.user_id) || 0) + 1)
+      }
 
-    const byLocation = await pg.all(
-      `SELECT g.location_id AS location,
-              COUNT(DISTINCT g.user_id)::int AS users,
-              COUNT(e.id)::int               AS logins
-         FROM (SELECT DISTINCT user_id, location_id FROM user_scopes
-                WHERE location_id IS NOT NULL) g
-         LEFT JOIN login_events e
-                ON e.user_id = g.user_id AND e.success = 1 AND e.created_at >= ${SINCE}
-        GROUP BY g.location_id
-        ORDER BY logins DESC, users DESC
-        LIMIT 20`,
-      [since]
-    )
+      const roleMap = new Map()
+      for (const u of allUsers) {
+        if (!roleMap.has(u.role)) roleMap.set(u.role, { role: u.role, users: 0, logins: 0 })
+        const r = roleMap.get(u.role)
+        r.users++
+        r.logins += loginsByUser.get(u.id) || 0
+      }
+      byRole = [...roleMap.values()].sort((a, b) => a.role.localeCompare(b.role))
 
-    const labels = new Map(config.brands.map((b) => [b.code, b.label]))
-    const byBrand = brandRows.map((r) => ({ ...r, label: labels.get(r.brand) ?? r.brand }))
+      const brandMap = new Map()
+      for (const s of allScopes.filter(s => s.brand_code)) {
+        if (!brandMap.has(s.brand_code)) brandMap.set(s.brand_code, { userIds: new Set(), logins: 0 })
+        const b = brandMap.get(s.brand_code)
+        b.userIds.add(s.user_id)
+        b.logins += loginsByUser.get(s.user_id) || 0
+      }
+      const labels = new Map(config.brands.map((b) => [b.code, b.label]))
+      byBrand = [...brandMap.entries()]
+        .map(([brand, v]) => ({ brand, users: v.userIds.size, logins: v.logins, label: labels.get(brand) ?? brand }))
+        .sort((a, b) => b.logins - a.logins || b.users - a.users)
 
-    const byDepartment = await pg.all(
-      `SELECT COALESCE(u.department, 'Not set') AS department,
-              COUNT(DISTINCT u.id)::int AS users,
-              COUNT(e.id)::int          AS logins
-         FROM users u
-         LEFT JOIN login_events e
-                ON e.user_id = u.id AND e.success = 1 AND e.created_at >= ${SINCE}
-        GROUP BY COALESCE(u.department, 'Not set')
-        ORDER BY logins DESC, users DESC`,
-      [since]
-    )
+      const locMap = new Map()
+      for (const s of allScopes.filter(s => s.location_id)) {
+        if (!locMap.has(s.location_id)) locMap.set(s.location_id, { userIds: new Set(), logins: 0 })
+        const l = locMap.get(s.location_id)
+        l.userIds.add(s.user_id)
+        l.logins += loginsByUser.get(s.user_id) || 0
+      }
+      byLocation = [...locMap.entries()]
+        .map(([location, v]) => ({ location, users: v.userIds.size, logins: v.logins }))
+        .sort((a, b) => b.logins - a.logins || b.users - a.users)
+        .slice(0, 20)
 
-    const recent = await pg.all(
-      `SELECT e.created_at, e.email_attempted, e.success, e.reason, e.ip, u.name, u.role
-         FROM login_events e
-         LEFT JOIN users u ON u.id = e.user_id
-        ORDER BY e.id DESC LIMIT 50`
-    )
+      const deptMap = new Map()
+      for (const u of allUsers) {
+        const dept = u.department || 'Not set'
+        if (!deptMap.has(dept)) deptMap.set(dept, { userIds: new Set(), logins: 0 })
+        const d = deptMap.get(dept)
+        d.userIds.add(u.id)
+        d.logins += loginsByUser.get(u.id) || 0
+      }
+      byDepartment = [...deptMap.entries()]
+        .map(([department, v]) => ({ department, users: v.userIds.size, logins: v.logins }))
+        .sort((a, b) => b.logins - a.logins || b.users - a.users)
+
+      const recentRaw = fileRecentLogins(50)
+      const nameMap = new Map(allUsers.map(u => [u.id, u]))
+      recent = recentRaw.map(e => ({
+        created_at: e.created_at, email_attempted: e.email_attempted,
+        success: e.success, reason: e.reason, ip: e.ip,
+        name: nameMap.get(e.user_id)?.name ?? null,
+        role: nameMap.get(e.user_id)?.role ?? null,
+      }))
+    } else {
+      const DAY = 'substr(created_at, 1, 10)'
+
+      daily = await pg.all(
+        `SELECT ${DAY} AS day,
+                COUNT(*)::int AS logins,
+                COUNT(DISTINCT user_id)::int AS users
+           FROM login_events
+          WHERE success = 1 AND created_at >= ${SINCE}
+          GROUP BY ${DAY} ORDER BY day`,
+        [since]
+      )
+
+      failures = await pg.all(
+        `SELECT ${DAY} AS day, COUNT(*)::int AS failures
+           FROM login_events
+          WHERE success = 0 AND created_at >= ${SINCE}
+          GROUP BY ${DAY} ORDER BY day`,
+        [since]
+      )
+
+      byRole = await pg.all(
+        `SELECT u.role,
+                COUNT(DISTINCT u.id)::int AS users,
+                COUNT(e.id)::int          AS logins
+           FROM users u
+           LEFT JOIN login_events e
+                  ON e.user_id = u.id AND e.success = 1 AND e.created_at >= ${SINCE}
+          GROUP BY u.role ORDER BY u.role`,
+        [since]
+      )
+
+      const brandRows = await pg.all(
+        `SELECT g.brand_code AS brand,
+                COUNT(DISTINCT g.user_id)::int AS users,
+                COUNT(e.id)::int               AS logins
+           FROM (SELECT DISTINCT user_id, brand_code FROM user_scopes
+                  WHERE brand_code IS NOT NULL) g
+           LEFT JOIN login_events e
+                  ON e.user_id = g.user_id AND e.success = 1 AND e.created_at >= ${SINCE}
+          GROUP BY g.brand_code
+          ORDER BY logins DESC, users DESC`,
+        [since]
+      )
+      const labels = new Map(config.brands.map((b) => [b.code, b.label]))
+      byBrand = brandRows.map((r) => ({ ...r, label: labels.get(r.brand) ?? r.brand }))
+
+      byLocation = await pg.all(
+        `SELECT g.location_id AS location,
+                COUNT(DISTINCT g.user_id)::int AS users,
+                COUNT(e.id)::int               AS logins
+           FROM (SELECT DISTINCT user_id, location_id FROM user_scopes
+                  WHERE location_id IS NOT NULL) g
+           LEFT JOIN login_events e
+                  ON e.user_id = g.user_id AND e.success = 1 AND e.created_at >= ${SINCE}
+          GROUP BY g.location_id
+          ORDER BY logins DESC, users DESC
+          LIMIT 20`,
+        [since]
+      )
+
+      byDepartment = await pg.all(
+        `SELECT COALESCE(u.department, 'Not set') AS department,
+                COUNT(DISTINCT u.id)::int AS users,
+                COUNT(e.id)::int          AS logins
+           FROM users u
+           LEFT JOIN login_events e
+                  ON e.user_id = u.id AND e.success = 1 AND e.created_at >= ${SINCE}
+          GROUP BY COALESCE(u.department, 'Not set')
+          ORDER BY logins DESC, users DESC`,
+        [since]
+      )
+
+      recent = await pg.all(
+        `SELECT e.created_at, e.email_attempted, e.success, e.reason, e.ip, u.name, u.role
+           FROM login_events e
+           LEFT JOIN users u ON u.id = e.user_id
+          ORDER BY e.id DESC LIMIT 50`
+      )
+    }
 
     res.json({ days, totals, daily, failures, byRole, byBrand, byLocation, byDepartment, recent })
   })
@@ -614,12 +764,31 @@ admin.get(
 admin.get(
   '/audit',
   handle(async (req, res) => {
-    const rows = await pg.all(
-      `SELECT a.created_at, a.action, a.target, a.detail_json, u.email AS actor
-         FROM audit_log a
-         LEFT JOIN users u ON u.id = a.actor_user_id
-        ORDER BY a.id DESC LIMIT 200`
-    )
+    let rows
+    if (readFromFiles()) {
+      const raw = fileRecentAudit(200)
+      const actorIds = [...new Set(raw.map(r => r.actor_user_id).filter(Boolean))]
+      const userMap = new Map()
+      if (actorIds.length) {
+        if (readFromFiles()) {
+          for (const id of actorIds) {
+            const u = fileGetUser(id)
+            if (u) userMap.set(u.id, u.email)
+          }
+        } else {
+          const users = await pg.all(`SELECT id, email FROM users WHERE id IN (${actorIds.join(',')})`)
+          for (const u of users) userMap.set(u.id, u.email)
+        }
+      }
+      rows = raw.map(r => ({ ...r, actor: userMap.get(r.actor_user_id) ?? null }))
+    } else {
+      rows = await pg.all(
+        `SELECT a.created_at, a.action, a.target, a.detail_json, u.email AS actor
+           FROM audit_log a
+           LEFT JOIN users u ON u.id = a.actor_user_id
+          ORDER BY a.id DESC LIMIT 200`
+      )
+    }
     res.json({ entries: rows })
   })
 )
@@ -637,10 +806,10 @@ admin.get(
     const day = req.query.day ? String(req.query.day) : null
     const digest = day ? await digestFor(day) : await latestDigest()
     const row = digest
-      ? await pg.get('SELECT acked_by, acked_at FROM digests WHERE day = ?', [digest.day])
+      ? (readFromFiles() ? fileDigestRow(digest.day) : await pg.get('SELECT acked_by, acked_at FROM digests WHERE day = ?', [digest.day]))
       : null
     const ackedBy = row?.acked_by
-      ? await pg.get('SELECT email, name FROM users WHERE id = ?', [row.acked_by])
+      ? (readFromFiles() ? fileGetUser(row.acked_by) : await pg.get('SELECT email, name FROM users WHERE id = ?', [row.acked_by]))
       : null
 
     res.json({
@@ -668,10 +837,16 @@ admin.post(
   '/insights/ack',
   handle(async (req, res) => {
     const day = String(req.body?.day || today())
-    const { changes } = await pg.run(
-      `UPDATE digests SET acked_by = ?, acked_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE day = ?`,
-      [req.user.id, day]
-    )
+    fileWriteBehind('digests:ack', () => fileAckDigest(day, req.user.id))
+
+    let changes = 1
+    if (pgliteWrites()) {
+      const result = await pg.run(
+        `UPDATE digests SET acked_by = ?, acked_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE day = ?`,
+        [req.user.id, day]
+      )
+      changes = result.changes
+    }
     if (!changes) return res.status(404).json({ error: 'No digest for that day' })
     audit(req.user.id, 'digest.ack', day, null)
     res.json({ ok: true })
@@ -1601,9 +1776,18 @@ admin.get(
      * Only this route and the plan's own table pass the flag; every warehouse
      * page is untouched.
      */
-    const names = new Map()
-    for (const r of await pg.all('SELECT article, name, unit FROM cube_article')) {
-      names.set(String(r.article), { item: String(r.name ?? ''), unit: String(r.unit ?? '') })
+    let names
+    if (readFromFiles()) {
+      const { fileArticleAll } = await import('../cube/cubeStore.js')
+      names = new Map()
+      for (const [article, meta] of fileArticleAll()) {
+        names.set(article, { item: meta.name ?? '', unit: meta.unit ?? '' })
+      }
+    } else {
+      names = new Map()
+      for (const r of await pg.all('SELECT article, name, unit FROM cube_article')) {
+        names.set(String(r.article), { item: String(r.name ?? ''), unit: String(r.unit ?? '') })
+      }
     }
 
     /*
@@ -1860,5 +2044,61 @@ admin.get(
     const date = String(req.query.date ?? '').slice(0, 10)
     if (!brand || !date) return res.status(400).json({ error: 'brand and date are required' })
     res.json(await verifyAgainstPowerBI(brand, date))
+  })
+)
+
+/* ----------------------------------------- year forecast output tables */
+
+admin.get(
+  '/year-output/status',
+  handle(async (req, res) => {
+    const [product, ingredient, published] = await Promise.all([
+      productQtyStatus().catch((e) => ({ error: e.message })),
+      ingredientQtyStatus().catch((e) => ({ error: e.message })),
+      outputCoverageAll().catch((e) => ({ error: e.message })),
+    ])
+    res.json({ product, ingredient, published })
+  })
+)
+
+admin.get(
+  '/year-output/product',
+  handle(async (req, res) => {
+    const brand = String(req.query.brand ?? '').trim().toUpperCase()
+    if (!brand) return res.status(400).json({ error: 'brand is required' })
+    const f = {}
+    if (req.query.dateFrom) f.dateFrom = req.query.dateFrom
+    if (req.query.dateTo) f.dateTo = req.query.dateTo
+    if (req.query.location) f.locations = [].concat(req.query.location)
+    if (req.query.plu) f.plu = req.query.plu
+    if (req.query.product) f.product = req.query.product
+    const limit = Math.min(Number(req.query.limit) || 500, 5000)
+    const offset = Number(req.query.offset) || 0
+    res.json(await readProductQtyCached(brand, f, { limit, offset }))
+  })
+)
+
+admin.get(
+  '/year-output/ingredient',
+  handle(async (req, res) => {
+    const brand = String(req.query.brand ?? '').trim().toUpperCase()
+    if (!brand) return res.status(400).json({ error: 'brand is required' })
+    const f = {}
+    if (req.query.dateFrom) f.dateFrom = req.query.dateFrom
+    if (req.query.dateTo) f.dateTo = req.query.dateTo
+    if (req.query.location) f.locations = [].concat(req.query.location)
+    if (req.query.plu) f.plu = req.query.plu
+    if (req.query.article) f.article = req.query.article
+    if (req.query.item) f.item = req.query.item
+    const limit = Math.min(Number(req.query.limit) || 500, 5000)
+    const offset = Number(req.query.offset) || 0
+    res.json(await readIngredientQtyCached(brand, f, { limit, offset }))
+  })
+)
+
+admin.post(
+  '/year-output/build',
+  handle(async (req, res) => {
+    res.json(await buildAllYearOutputs())
   })
 )

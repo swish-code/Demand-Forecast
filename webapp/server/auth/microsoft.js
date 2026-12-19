@@ -2,6 +2,17 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { config } from '../config.js'
 import { pg } from '../db/accounts.js'
 import { hashPassword } from './passwords.js'
+import {
+  fileGetAllUsers, fileUpdateUser, fileDeleteUser, fileCreateUser,
+  fileScopeCountForUser,
+} from './userStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) { console.error(`[migration] JSON write failed: ${label}:`, err.message) }
+}
 
 /**
  * Interactive Microsoft sign-in (OpenID Connect authorization code + PKCE).
@@ -204,6 +215,9 @@ const isNamedAdmin = (...addresses) => {
  * ago by somebody who has since left.
  */
 const noAdministratorExists = async () => {
+  if (readFromFiles()) {
+    return fileGetAllUsers().filter(u => u.role === 'admin' && u.status === 'active').length === 0
+  }
   const row = await pg.get(
     "SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin' AND status = 'active'"
   )
@@ -240,16 +254,29 @@ export async function accountFor({ email, emails, name }) {
    * TRIM as well as lower(): an address pasted with a trailing space is the
    * same person, and the grant on it should still find them.
    */
-  const matches = await pg.all(
-    `SELECT id, email, name, role, status, auth_provider, last_login_at
-       FROM users
-      WHERE lower(trim(email)) IN (${marks})
-      ORDER BY (status = 'active') DESC,
-               (role = 'admin') DESC,
-               last_login_at DESC NULLS LAST,
-               id ASC`,
-    lookup
-  )
+  let matches
+  if (readFromFiles()) {
+    const lookupSet = new Set(lookup)
+    matches = fileGetAllUsers()
+      .filter(u => lookupSet.has(u.email.toLowerCase().trim()))
+      .sort((a, b) =>
+        (b.status === 'active' ? 1 : 0) - (a.status === 'active' ? 1 : 0)
+        || (b.role === 'admin' ? 1 : 0) - (a.role === 'admin' ? 1 : 0)
+        || (b.last_login_at || '').localeCompare(a.last_login_at || '')
+        || a.id - b.id
+      )
+  } else {
+    matches = await pg.all(
+      `SELECT id, email, name, role, status, auth_provider, last_login_at
+         FROM users
+        WHERE lower(trim(email)) IN (${marks})
+        ORDER BY (status = 'active') DESC,
+                 (role = 'admin') DESC,
+                 last_login_at DESC NULLS LAST,
+                 id ASC`,
+      lookup
+    )
+  }
 
   const existing = matches[0]
 
@@ -267,25 +294,28 @@ export async function accountFor({ email, emails, name }) {
       (m) => m.id !== existing.id && m.status === 'pending' && m.auth_provider === 'microsoft' && !m.last_login_at
     )
     for (const shell of shells) {
-      const { n } = (await pg.get('SELECT COUNT(*)::int AS n FROM user_scopes WHERE user_id = ?', [shell.id])) ?? { n: 0 }
+      const n = readFromFiles()
+        ? fileScopeCountForUser(shell.id)
+        : ((await pg.get('SELECT COUNT(*)::int AS n FROM user_scopes WHERE user_id = ?', [shell.id])) ?? { n: 0 }).n
       if (n > 0) continue
-      await pg.run('DELETE FROM users WHERE id = ?', [shell.id])
+      fileWriteBehind('users:deleteShell', () => fileDeleteUser(shell.id))
+      if (pgliteWrites()) await pg.run('DELETE FROM users WHERE id = ?', [shell.id])
       console.log(`  [auth] removed a duplicate pending account for ${shell.email} (${existing.email} is active)`)
     }
 
-    // Fill in a name we did not have, but never overwrite one an admin set.
     if (name && !existing.name) {
-      await pg.run('UPDATE users SET name = ? WHERE id = ?', [name, existing.id])
+      fileWriteBehind('users:setName', () => fileUpdateUser(existing.id, { name }))
+      if (pgliteWrites()) await pg.run('UPDATE users SET name = ? WHERE id = ?', [name, existing.id])
     }
-    await pg.run("UPDATE users SET auth_provider = 'microsoft' WHERE id = ?", [existing.id])
+    fileWriteBehind('users:setProvider', () => fileUpdateUser(existing.id, { auth_provider: 'microsoft' }))
+    if (pgliteWrites()) await pg.run("UPDATE users SET auth_provider = 'microsoft' WHERE id = ?", [existing.id])
 
-    // A named administrator who was created pending by an earlier sign-in is
-    // let in now rather than waiting for somebody who cannot exist yet.
     if (
       (existing.status !== 'active' || existing.role !== 'admin') &&
       (await isBootstrapAdmin(lookup))
     ) {
-      await pg.run("UPDATE users SET status = 'active', role = 'admin' WHERE id = ?", [existing.id])
+      fileWriteBehind('users:promote', () => fileUpdateUser(existing.id, { status: 'active', role: 'admin' }))
+      if (pgliteWrites()) await pg.run("UPDATE users SET status = 'active', role = 'admin' WHERE id = ?", [existing.id])
       console.log(
         `  [auth] ${email} activated as an administrator — named in ADMIN_EMAILS and this ` +
           'deployment had no active administrator'
@@ -299,20 +329,28 @@ export async function accountFor({ email, emails, name }) {
     return { user: existing, created: false }
   }
 
-  // No password is ever used for these accounts; the column is NOT NULL, so it
-  // gets an unusable random value rather than anything guessable.
   const unusable = await hashPassword(b64url(randomBytes(32)))
   const bootstrap = await isBootstrapAdmin(lookup)
   if (bootstrap) console.log(`  [auth] ${email} created as an administrator (named in ADMIN_EMAILS)`)
-  // RETURNING gives the whole row, so there is no second query and no reliance
-  // on a last-insert id that PostgreSQL does not report the same way.
-  const { rows } = await pg.run(
-    `INSERT INTO users (email, name, password_hash, role, status, auth_provider)
-     VALUES (?, ?, ?, ?, ?, 'microsoft')
-     RETURNING id, email, name, role, status`,
-    [email, name || '', unusable, bootstrap ? 'admin' : 'store', bootstrap ? 'active' : 'pending']
+
+  const newRole = bootstrap ? 'admin' : 'store'
+  const newStatus = bootstrap ? 'active' : 'pending'
+  fileWriteBehind('users:create', () =>
+    fileCreateUser({ email, name: name || '', password_hash: unusable, role: newRole, status: newStatus, auth_provider: 'microsoft' })
   )
-  return { user: rows[0], created: true }
+
+  if (pgliteWrites()) {
+    const { rows } = await pg.run(
+      `INSERT INTO users (email, name, password_hash, role, status, auth_provider)
+       VALUES (?, ?, ?, ?, ?, 'microsoft')
+       RETURNING id, email, name, role, status`,
+      [email, name || '', unusable, newRole, newStatus]
+    )
+    return { user: rows[0], created: true }
+  }
+
+  const fileUser = fileGetAllUsers().find(u => u.email.toLowerCase() === email.toLowerCase())
+  return { user: fileUser ?? { email, name: name || '', role: newRole, status: newStatus }, created: true }
 }
 
 export { STATE_COOKIE }

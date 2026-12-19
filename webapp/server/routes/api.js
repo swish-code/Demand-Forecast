@@ -5847,8 +5847,25 @@ export async function componentLevel(req, res) {
      * answered 2027 from Power BI, which returns an empty table and no error;
      * Stock Article then showed its non-recipe rows alone and said nothing.
      */
+    /*
+     * When the year forecast store is unavailable (Snowflake not configured or
+     * the build has not run), the recipe rows genuinely cannot be produced —
+     * but the non-recipe pipeline (NR Brand, WH Forecast) still works because
+     * it reads Power BI FORECAST (2) and PGlite, neither of which needs
+     * Snowflake. Catching the year-forecast error and continuing with empty
+     * recipe rows lets that pipeline run; recipe brands will be flagged
+     * PM_COVERAGE_UNAVAILABLE while non-recipe brands get their figure.
+     */
+    let yearForecastFailed = false
     const rows = needsYearForecast(f)
-      ? await futureYearComponentRows(f.brand, f, grain)
+      ? await futureYearComponentRows(f.brand, f, grain).catch((err) => {
+          if (err.futureYear) {
+            yearForecastFailed = true
+            console.warn(`  [year-forecast] ${brand.code} ${monthOf(f.dateFrom)}: recipe unavailable, non-recipe pipeline will run`)
+            return []
+          }
+          throw err
+        })
       : await data.componentLevel(f, ds, grain)
 
     /*
@@ -6133,7 +6150,8 @@ export async function componentLevel(req, res) {
           }
         })
       )
-      out = stampMonthlyFinal(out, combineMonthlyEntries(monthly), { brandSplit: grain.brand })
+      const combined = combineMonthlyEntries(monthly)
+      out = stampMonthlyFinal(out, combined, { brandSplit: grain.brand })
       if (failed.length) {
         const note = `months_unavailable:${failed.sort().join(',')}`
         out = out.map((r) => (r.Final_Forecast_Brands ? { ...r, Final_Forecast_Status: note } : r))

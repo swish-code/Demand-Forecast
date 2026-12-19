@@ -44,6 +44,10 @@
 import { config } from '../config.js'
 import { pg } from '../db/accounts.js'
 import { fetchForecastMonths } from './planShape.js'
+import { filePlanSourceAll, filePlanSourceReplace } from './cubeStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
 
 const MONTHS = 12
 
@@ -91,7 +95,9 @@ export function forecastAnnual(sourceMonths) {
 
 /** Read every stored monthly source figure, keyed `brand|year`. */
 export async function loadPlanSources() {
-  const rows = await pg.all(`SELECT brand, year, month, value FROM cube_plan_source`, [])
+  const rows = readFromFiles()
+    ? filePlanSourceAll()
+    : await pg.all(`SELECT brand, year, month, value FROM cube_plan_source`, [])
   const gathered = new Map()
   for (const r of rows) {
     const k = `${String(r.brand)}|${Number(r.year)}`
@@ -106,6 +112,15 @@ export async function loadPlanSources() {
 /** Store one brand-year's twelve figures, replacing whatever was there. */
 async function store(brand, year, months) {
   const now = new Date().toISOString()
+  const monthRows = months.map((v, i) => ({
+    brand: String(brand), year: Number(year), month: i + 1,
+    value: v, source: 'forecast', updated_at: now,
+  }))
+  try { filePlanSourceReplace(String(brand), Number(year), monthRows) } catch (err) {
+    console.error(`[file-write-behind] planSource:store:${brand}/${year}: ${err.message}`)
+  }
+
+  if (!pgliteWrites()) return
   await pg.tx(async () => {
     await pg.run('DELETE FROM cube_plan_source WHERE brand = ? AND year = ?', [
       String(brand),
@@ -173,10 +188,17 @@ export async function refreshPlanSources(year, onBrand = null) {
  * `ensurePlanShape`: once twelve rows are there this is a single count.
  */
 export async function ensurePlanSource(brand, year) {
-  const held = await pg.all(
-    'SELECT COUNT(*)::int AS n FROM cube_plan_source WHERE brand = ? AND year = ?',
-    [String(brand), Number(year)]
-  )
-  if (Number(held[0]?.n ?? 0) === MONTHS) return { brand: String(brand), cached: true }
+  if (readFromFiles()) {
+    const rows = filePlanSourceAll().filter(
+      (r) => String(r.brand) === String(brand) && Number(r.year) === Number(year)
+    )
+    if (rows.length === MONTHS) return { brand: String(brand), cached: true }
+  } else {
+    const held = await pg.all(
+      'SELECT COUNT(*)::int AS n FROM cube_plan_source WHERE brand = ? AND year = ?',
+      [String(brand), Number(year)]
+    )
+    if (Number(held[0]?.n ?? 0) === MONTHS) return { brand: String(brand), cached: true }
+  }
   return refreshPlanSourceFor(String(brand), year)
 }

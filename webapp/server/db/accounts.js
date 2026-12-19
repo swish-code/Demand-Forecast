@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { db as pg, connect, databaseUrl, describeConnection, DATA_DIR } from './driver.js'
+import { db as pg, connect, databaseUrl, describeConnection, DATA_DIR, pgliteSkipped } from './driver.js'
 
 /**
  * The application's database. PostgreSQL, and only PostgreSQL.
@@ -992,26 +992,15 @@ async function importFromSqlite() {
  * fires against an empty accounts table.
  */
 export async function initDatabase() {
+  if (pgliteSkipped()) {
+    await connect()
+    console.log('  Accounts: JSON files (PGlite skipped — FORECAST_READ_SOURCE=files, FORECAST_PGLITE_WRITES=off)')
+    return { users: 0, imported: false, reason: 'pglite skipped' }
+  }
+
   await connect()
   await pg.exec(SCHEMA)
 
-  /*
-   * The JSON backup first, the SQLite file second - 7 Oct 2026.
-   *
-   * ORDER MATTERS, and this is the whole reason the order is this way round.
-   * The backup is written after every extract and on every clean shutdown, so
-   * it is as current as the last time the app ran. The SQLite file stopped
-   * being written on 25 Aug 2026 when the local engine took over, so it is a
-   * floor rather than a source of truth.
-   *
-   * Both refuse to touch a table that already has rows, so running them in this
-   * order gives newest-wins: the backup fills what it has, and the migration
-   * then fills only what the backup could not - the history tables it carries
-   * and the backup deliberately does not.
-   *
-   * On a database that is merely restarting, both do nothing: every table is
-   * already populated.
-   */
   let restored = null
   try {
     const { restoreEntered } = await import('./backup.js')

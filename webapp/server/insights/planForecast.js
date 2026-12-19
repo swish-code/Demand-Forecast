@@ -1,5 +1,8 @@
 import { pg } from '../db/accounts.js'
+import { fileArticleDailyAll, fileComponentDailyAll, fileSalesDailyAll } from '../cube/cubeStore.js'
 import { forecastMonthlyValues, salesPlanBaseYear } from './salesPlan.js'
+
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
 
 /**
  * The plan year's product forecast — Method C.
@@ -88,13 +91,19 @@ const shares = (units) => {
  * honestly be said about.
  */
 async function completeThrough(brand) {
-  const rows = await pg.all(
-    `SELECT (SELECT MAX(date) FROM cube_article_daily   WHERE brand = ? AND actual > 0) AS p,
-            (SELECT MAX(date) FROM cube_component_daily WHERE brand = ? AND actual > 0) AS c`,
-    [brand, brand]
-  )
-  const p = rows[0]?.p ?? null
-  const c = rows[0]?.c ?? null
+  let p = null, c = null
+  if (readFromFiles()) {
+    for (const r of fileArticleDailyAll(brand)) if (r.actual > 0 && (!p || r.date > p)) p = r.date
+    for (const r of fileComponentDailyAll(brand)) if (r.actual > 0 && (!c || r.date > c)) c = r.date
+  } else {
+    const rows = await pg.all(
+      `SELECT (SELECT MAX(date) FROM cube_article_daily   WHERE brand = ? AND actual > 0) AS p,
+              (SELECT MAX(date) FROM cube_component_daily WHERE brand = ? AND actual > 0) AS c`,
+      [brand, brand]
+    )
+    p = rows[0]?.p ?? null
+    c = rows[0]?.c ?? null
+  }
   if (!p) return c
   if (!c) return p
   return p < c ? p : c
@@ -145,11 +154,21 @@ export async function planBasis(brand, baseYear = salesPlanBaseYear()) {
      * Plan's two halves are never divided by two different sales figures.
      */
     const sales = new Array(13).fill(0)
-    for (const r of await pg.all(
-      'SELECT LEFT(date, 7) AS m, SUM(COALESCE(actual_fc, actual)) AS v FROM cube_sales_daily WHERE brand = ? AND date >= ? AND date <= ? GROUP BY LEFT(date, 7)',
-      [brand, from, to]
-    )) {
-      sales[Number(String(r.m).slice(5, 7))] = Number(r.v) || 0
+    const salesRows = readFromFiles()
+      ? fileSalesDailyAll(brand).filter(r => r.date >= from && r.date <= to)
+      : await pg.all(
+          'SELECT LEFT(date, 7) AS m, SUM(COALESCE(actual_fc, actual)) AS v FROM cube_sales_daily WHERE brand = ? AND date >= ? AND date <= ? GROUP BY LEFT(date, 7)',
+          [brand, from, to]
+        )
+    if (readFromFiles()) {
+      const byM = new Map()
+      for (const r of salesRows) {
+        const m = String(r.date).slice(0, 7)
+        byM.set(m, (byM.get(m) || 0) + (r.actual_fc ?? r.actual ?? 0))
+      }
+      for (const [m, v] of byM) sales[Number(m.slice(5, 7))] = Number(v) || 0
+    } else {
+      for (const r of salesRows) sales[Number(String(r.m).slice(5, 7))] = Number(r.v) || 0
     }
 
     // Product units and the article split beneath them, in one pass. The table
@@ -158,10 +177,22 @@ export async function planBasis(brand, baseYear = salesPlanBaseYear()) {
     const units = new Array(13).fill(0)
     const byMonth = Array.from({ length: 13 }, () => new Map())
     const split = new Map()
-    for (const r of await pg.all(
-      'SELECT LEFT(date, 7) AS m, product, article, SUM(actual) AS v FROM cube_article_daily WHERE brand = ? AND date >= ? AND date <= ? GROUP BY LEFT(date, 7), product, article',
-      [brand, from, to]
-    )) {
+    const articleRows = readFromFiles()
+      ? (() => {
+          const agg = new Map()
+          for (const r of fileArticleDailyAll(brand).filter(r => r.date >= from && r.date <= to)) {
+            const k = `${String(r.date).slice(0, 7)}|${r.product}|${r.article}`
+            const e = agg.get(k)
+            if (e) e.v += (r.actual ?? 0)
+            else agg.set(k, { m: String(r.date).slice(0, 7), product: r.product, article: r.article, v: r.actual ?? 0 })
+          }
+          return [...agg.values()]
+        })()
+      : await pg.all(
+          'SELECT LEFT(date, 7) AS m, product, article, SUM(actual) AS v FROM cube_article_daily WHERE brand = ? AND date >= ? AND date <= ? GROUP BY LEFT(date, 7), product, article',
+          [brand, from, to]
+        )
+    for (const r of articleRows) {
       const v = Number(r.v) || 0
       if (!(v > 0)) continue
       const m = Number(String(r.m).slice(5, 7))
@@ -195,10 +226,20 @@ export async function planBasis(brand, baseYear = salesPlanBaseYear()) {
     // The latest 28 whole days of actuals, ending where the evidence ends.
     const latestFrom = minus(through, LATEST_DAYS - 1)
     const latestUnits = new Map()
-    for (const r of await pg.all(
-      'SELECT product, SUM(actual) AS v FROM cube_article_daily WHERE brand = ? AND date >= ? AND date <= ? GROUP BY product',
-      [brand, latestFrom, through]
-    )) {
+    const latestRows = readFromFiles()
+      ? (() => {
+          const agg = new Map()
+          for (const r of fileArticleDailyAll(brand).filter(r => r.date >= latestFrom && r.date <= through)) {
+            const p = String(r.product)
+            agg.set(p, (agg.get(p) || 0) + (r.actual ?? 0))
+          }
+          return [...agg.entries()].map(([product, v]) => ({ product, v }))
+        })()
+      : await pg.all(
+          'SELECT product, SUM(actual) AS v FROM cube_article_daily WHERE brand = ? AND date >= ? AND date <= ? GROUP BY product',
+          [brand, latestFrom, through]
+        )
+    for (const r of latestRows) {
       const v = Number(r.v) || 0
       if (v > 0) latestUnits.set(String(r.product), v)
     }

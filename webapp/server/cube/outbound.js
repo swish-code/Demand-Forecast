@@ -11,6 +11,21 @@ import { siteOutboundByMonth } from '../powerbi/siteOutbound.js'
 import { outboundFromMc, siteOutboundFromMc } from '../mc/warehouse.js'
 import { forgetShipped, forgetElsewhere, forgetMaster, forgetShipHistory } from './query.js'
 import { forgetConstants } from '../insights/whConstant.js'
+import {
+  fileCoverageUpsert, fileArticleWrite, fileElsewhereWrite,
+  fileConstantWrite, fileArticleAll,
+  fileOutboundDailyReplace, fileOutboundDailyAll,
+  fileSiteOutboundReplace,
+} from './cubeStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) {
+    console.error(`[file-write-behind] ${label}: ${err.message}`)
+  }
+}
 
 /**
  * Keeping the outbound figures locally, for the same reason as everything else.
@@ -123,20 +138,29 @@ export async function refreshOutboundAllBrands({ from, to }) {
         for (const [article, qty] of byArticle) rows.push({ bucket, date, article, qty })
       }
 
-      await pg.tx(async () => {
-        await pg.run('DELETE FROM cube_outbound_daily WHERE brand = ? AND date >= ? AND date <= ?', [
-          bucket,
-          start,
-          end,
-        ])
-        await insertRows(
-          'cube_outbound_daily',
-          ['brand', 'date', 'article', 'qty'],
-          ['brand', 'date', 'article'],
-          rows,
-          (r) => [r.bucket, r.date, r.article, Number(r.qty) || 0]
-        )
+      fileWriteBehind(`outboundDaily:${bucket}:${start}`, () => {
+        const fileRows = rows.map(r => ({
+          brand: r.bucket, date: r.date, article: r.article, qty: Number(r.qty) || 0,
+        }))
+        fileOutboundDailyReplace(bucket, start, end, fileRows)
       })
+
+      if (pgliteWrites()) {
+        await pg.tx(async () => {
+          await pg.run('DELETE FROM cube_outbound_daily WHERE brand = ? AND date >= ? AND date <= ?', [
+            bucket,
+            start,
+            end,
+          ])
+          await insertRows(
+            'cube_outbound_daily',
+            ['brand', 'date', 'article', 'qty'],
+            ['brand', 'date', 'article'],
+            rows,
+            (r) => [r.bucket, r.date, r.article, Number(r.qty) || 0]
+          )
+        })
+      }
       written += rows.length
 
       // Hand the event loop back before the next bucket.
@@ -155,13 +179,15 @@ export async function refreshOutboundAllBrands({ from, to }) {
   // Cheap because a real bucket is never one character long: a brand code is at
   // least two and the catch-all is seven. A NOT IN over every bucket could not
   // use the index and scanned the whole table on every run.
-  await pg.run('DELETE FROM cube_outbound_daily WHERE length(brand) < 2')
+  if (pgliteWrites()) {
+    await pg.run('DELETE FROM cube_outbound_daily WHERE length(brand) < 2')
+  }
 
   for (const brand of config.brands) {
-    await rebuildOutboundMonthly(brand.code)
+    if (pgliteWrites()) await rebuildOutboundMonthly(brand.code)
     await noteOutboundCoverage(brand.code)
   }
-  await rebuildOutboundMonthly(OTHER_BUCKET)
+  if (pgliteWrites()) await rebuildOutboundMonthly(OTHER_BUCKET)
   await noteOutboundCoverage(OTHER_BUCKET)
 
   return { rows: written }
@@ -208,14 +234,13 @@ export async function refreshOutboundAllBrands({ from, to }) {
  * Returns the number of brands repaired, so the caller can say so.
  */
 export async function repairOutboundRollup() {
+  if (!pgliteWrites()) return 0
   const brands = [...config.brands.map((b) => b.code), OTHER_BUCKET]
   const repaired = []
   for (const brand of brands) {
     const monthly = (await pg.get('SELECT COUNT(*)::int AS n FROM cube_outbound_monthly WHERE brand = ?', [brand]))?.n ?? 0
     if (monthly > 0) continue
     const daily = (await pg.get('SELECT COUNT(*)::int AS n FROM cube_outbound_daily WHERE brand = ?', [brand]))?.n ?? 0
-    // Nothing daily either means this brand was genuinely never pulled. That is
-    // a job for the refresh, not for a rollup that has nothing to roll up.
     if (!daily) continue
     await rebuildOutboundMonthly(brand)
     repaired.push(brand)
@@ -296,16 +321,23 @@ export async function refreshSiteOutbound({ now = new Date() } = {}) {
    * into a hole in the training history.
    */
   const seen = [...new Set(rows.map((r) => r.month))]
-  for (const month of seen) {
-    await pg.run('DELETE FROM cube_site_outbound_monthly WHERE month = ?', [month])
-  }
-  await insertRows(
-    'cube_site_outbound_monthly',
-    ['brand', 'month', 'article', 'qty'],
-    ['brand', 'month', 'article'],
-    rows,
-    (r) => [r.brand, r.month, r.article, r.qty]
+
+  fileWriteBehind('siteOutbound:refresh', () =>
+    fileSiteOutboundReplace(seen, rows)
   )
+
+  if (pgliteWrites()) {
+    for (const month of seen) {
+      await pg.run('DELETE FROM cube_site_outbound_monthly WHERE month = ?', [month])
+    }
+    await insertRows(
+      'cube_site_outbound_monthly',
+      ['brand', 'month', 'article', 'qty'],
+      ['brand', 'month', 'article'],
+      rows,
+      (r) => [r.brand, r.month, r.article, r.qty]
+    )
+  }
   forgetConstants()
   /*
    * Says so when it works, not only when it fails.
@@ -325,10 +357,27 @@ export async function refreshSiteOutbound({ now = new Date() } = {}) {
 
 /** Measured from the rows, like every other coverage figure here. */
 async function noteOutboundCoverage(brand) {
-  const span = (await pg.get(
-    'SELECT MIN(date) AS lo, MAX(date) AS hi FROM cube_outbound_daily WHERE brand = ?',
-    [brand]
-  )) ?? { lo: null, hi: null }
+  let span
+  if (readFromFiles()) {
+    const all = fileOutboundDailyAll(brand)
+    let lo = null, hi = null
+    for (const r of all) {
+      if (!lo || r.date < lo) lo = r.date
+      if (!hi || r.date > hi) hi = r.date
+    }
+    span = { lo, hi }
+  } else {
+    span = (await pg.get(
+      'SELECT MIN(date) AS lo, MAX(date) AS hi FROM cube_outbound_daily WHERE brand = ?',
+      [brand]
+    )) ?? { lo: null, hi: null }
+  }
+
+  fileWriteBehind(`coverage:outbound:${brand}`, () =>
+    fileCoverageUpsert(brand, { out_from: span.lo, out_to: span.hi })
+  )
+
+  if (!pgliteWrites()) return
   await pg.run(
     `INSERT INTO cube_coverage (brand, out_from, out_to)
      VALUES (?, ?, ?)
@@ -342,11 +391,16 @@ export async function refreshArticles() {
   const names = await articleNames()
   if (!names.size) return { rows: 0 }
   const rows = [...names.entries()].map(([article, v]) => ({ article, ...v }))
-  await insertRows('cube_article', ['article', 'name', 'unit'], ['article'], rows, (r) => [
-    r.article,
-    r.name ?? '',
-    r.unit ?? '',
-  ])
+
+  fileWriteBehind('article:refresh', () => fileArticleWrite(rows))
+
+  if (pgliteWrites()) {
+    await insertRows('cube_article', ['article', 'name', 'unit'], ['article'], rows, (r) => [
+      r.article,
+      r.name ?? '',
+      r.unit ?? '',
+    ])
+  }
   return { rows: rows.length }
 }
 
@@ -365,14 +419,18 @@ export async function refreshElsewhere({ from, to } = {}) {
   const brands = new Set(config.brands.map((b) => b.code))
   const other = rows.filter((r) => !brands.has(r.destination) && r.qty > 0)
 
-  await pg.run('DELETE FROM cube_article_elsewhere')
-  await insertRows(
-    'cube_article_elsewhere',
-    ['article', 'destination', 'qty'],
-    ['article', 'destination'],
-    other,
-    (r) => [r.article, r.destination, r.qty]
-  )
+  fileWriteBehind('elsewhere:refresh', () => fileElsewhereWrite(other))
+
+  if (pgliteWrites()) {
+    await pg.run('DELETE FROM cube_article_elsewhere')
+    await insertRows(
+      'cube_article_elsewhere',
+      ['article', 'destination', 'qty'],
+      ['article', 'destination'],
+      other,
+      (r) => [r.article, r.destination, r.qty]
+    )
+  }
   return { rows: other.length }
 }
 
@@ -417,14 +475,30 @@ export async function refreshConstants(brand, { month, from, to, allBrands = fal
     [brand.code, from, to]
   )
 
-  await pg.run('DELETE FROM cube_constant WHERE brand = ?', [brand.code])
-  await insertRows(
-    'cube_constant',
-    ['brand', 'article', 'month', 'constant', 'outbound'],
-    ['brand', 'article'],
-    rows,
-    (r) => [brand.code, r.article, month, lastSales / Number(r.qty), Number(r.qty)]
-  )
+  // Pre-join with article master for the file store
+  fileWriteBehind(`constant:refresh:${brand.code}`, () => {
+    const master = fileArticleAll()
+    const fileRows = rows.map(r => {
+      const a = master.get(String(r.article))
+      return {
+        brand: brand.code, article: r.article, month,
+        constant: lastSales / Number(r.qty), outbound: Number(r.qty),
+        name: a?.name ?? '', unit: a?.unit ?? '',
+      }
+    })
+    fileConstantWrite(brand.code, fileRows)
+  })
+
+  if (pgliteWrites()) {
+    await pg.run('DELETE FROM cube_constant WHERE brand = ?', [brand.code])
+    await insertRows(
+      'cube_constant',
+      ['brand', 'article', 'month', 'constant', 'outbound'],
+      ['brand', 'article'],
+      rows,
+      (r) => [brand.code, r.article, month, lastSales / Number(r.qty), Number(r.qty)]
+    )
+  }
   return { brand: brand.code, rows: rows.length }
 }
 

@@ -24,9 +24,11 @@
  *
  *   Recipe brand
  *     decision MC > 0, no MC record in the look-back, or MC unavailable
- *                                    -> Product Mix. Never falls through: no
- *                                       mix row is 0 when the brand's build
- *                                       completed, blank (flagged) when it did not
+ *                                    -> Product Mix when the brand's build ran
+ *                                       (0 when no mix row; blank when it did not).
+ *                                       Build unavailable (year forecast not
+ *                                       built): NR Brand, else WH — missing
+ *                                       coverage is not zero demand.
  *     decision MC = 0                -> NR Brand, else WH
  *       latest or all six months negative -> WH, else NR Brand
  *   Non-recipe brand                 -> NR Brand, else WH (no negative override)
@@ -206,10 +208,15 @@ export function selectBrandSource({ recipeBrand, mc, pm, pmBuildOk, nr, wh, late
     if (whv !== null) return { qty: whv, source: FINAL_SOURCE.WAREHOUSE, flag: FINAL_FLAG.NR_UNAVAILABLE_USED_WH, negException: false }
     return { qty: null, source: null, flag: FINAL_FLAG.NO_SOURCE, negException: false }
   }
-  // MC > 0, no record, or unavailable: Product Mix, and only Product Mix.
+  // MC > 0, no record, or unavailable: Product Mix when the build ran.
   if (has(pm)) return { qty: Number(pm), source: FINAL_SOURCE.PRODUCT_MIX, flag: Number(pm) === 0 ? FINAL_FLAG.NO_FORECAST_DEMAND : FINAL_FLAG.OK, negException: false }
   if (pmBuildOk) return { qty: 0, source: FINAL_SOURCE.PRODUCT_MIX, flag: FINAL_FLAG.NO_FORECAST_DEMAND, negException: false }
-  return { qty: null, source: FINAL_SOURCE.PRODUCT_MIX, flag: FINAL_FLAG.PM_COVERAGE_UNAVAILABLE, negException: false }
+  // The build itself is unavailable (year forecast not built, or Power BI
+  // returned nothing): fall through to NR Brand or WH rather than leaving
+  // the article blank — missing coverage is not zero demand.
+  if (nrv !== null) return { qty: nrv, source: FINAL_SOURCE.NR_BRAND, flag: FINAL_FLAG.OK, negException: false }
+  if (whv !== null) return { qty: whv, source: FINAL_SOURCE.WAREHOUSE, flag: FINAL_FLAG.NR_UNAVAILABLE_USED_WH, negException: false }
+  return { qty: null, source: null, flag: FINAL_FLAG.PM_COVERAGE_UNAVAILABLE, negException: false }
 }
 
 /** The brand-level Recipe Kind label. Pure. */

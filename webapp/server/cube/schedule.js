@@ -12,10 +12,14 @@ import { clearCache, clearCopyDependents } from '../cache.js'
 import { loadCoverage, canAnswerComponents } from './query.js'
 import { refreshPlanShapes } from './planShape.js'
 import { refreshPlanSources } from './planSource.js'
+import { fileCoverageAll, fileDailyAll, fileSalesDailyAll } from './cubeStore.js'
 import { loadSalesPlans, salesPlans } from '../insights/salesPlan.js'
 import { raise, clear } from '../insights/alerts.js'
 import { buildAllLocalForecasts } from '../insights/localForecast.js'
-import { buildAllYearForecasts } from '../insights/yearForecast.js'
+import { buildAllYearForecasts, buildAllYearOutputs } from '../insights/yearForecast.js'
+import { loadOutputCache } from '../insights/yearForecastStore.js'
+
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
 
 /**
  * Keeping the local copy current.
@@ -50,27 +54,41 @@ let lastError = null
  */
 const enabled = () => !config.demoMode && process.env.CUBE_ENABLED !== '0'
 
-const state = async () => ({
-  enabled: enabled(),
-  running,
-  last,
-  lastError,
-  brands: await coverage(),
-  rows: (await pg.get('SELECT COUNT(*)::int AS n FROM cube_daily'))?.n ?? 0,
-  /*
-   * The sales value the warehouse constant divides by.
-   *
-   * Reported because when it is empty every warehouse forecast is blank and
-   * nothing else on the page says why — the article rows, the outbound and the
-   * product-mix figures all carry on working, so it reads as one broken column
-   * rather than one missing table.
-   */
-  sales: (await pg.get(
-    `SELECT COUNT(*)::int AS rows, COUNT(DISTINCT brand)::int AS brands,
-            MIN(date) AS lo, MAX(date) AS hi, SUM(value) AS total
-       FROM cube_sales_daily`
-  )) ?? { rows: 0, brands: 0, lo: null, hi: null, total: 0 },
-})
+const state = async () => {
+  let rows = 0
+  let sales = { rows: 0, brands: 0, lo: null, hi: null, total: 0 }
+  if (readFromFiles()) {
+    for (const b of config.brands) rows += fileDailyAll(b.code).length
+    const salesByBrand = new Map()
+    for (const b of config.brands) {
+      const sr = fileSalesDailyAll(b.code)
+      for (const r of sr) {
+        salesByBrand.set(r.brand ?? b.code, true)
+        sales.rows += 1
+        sales.total = (sales.total || 0) + (r.value ?? 0)
+        if (!sales.lo || r.date < sales.lo) sales.lo = r.date
+        if (!sales.hi || r.date > sales.hi) sales.hi = r.date
+      }
+    }
+    sales.brands = salesByBrand.size
+  } else {
+    rows = (await pg.get('SELECT COUNT(*)::int AS n FROM cube_daily'))?.n ?? 0
+    sales = (await pg.get(
+      `SELECT COUNT(*)::int AS rows, COUNT(DISTINCT brand)::int AS brands,
+              MIN(date) AS lo, MAX(date) AS hi, SUM(value) AS total
+         FROM cube_sales_daily`
+    )) ?? sales
+  }
+  return {
+    enabled: enabled(),
+    running,
+    last,
+    lastError,
+    brands: await coverage(),
+    rows,
+    sales,
+  }
+}
 
 export { state as cubeState }
 
@@ -675,7 +693,9 @@ async function salesValuesIfEmpty() {
   )
   const held = new Map(per.map((r) => [String(r.brand), r]))
   // How far forward the last extract actually reached, per brand.
-  const horizons = await pg.all(`SELECT brand, sales_to FROM cube_coverage`, [])
+  const horizons = readFromFiles()
+    ? fileCoverageAll().map((r) => ({ brand: r.brand, sales_to: r.sales_to }))
+    : await pg.all(`SELECT brand, sales_to FROM cube_coverage`, [])
   const salesTo = new Map(
     horizons.filter((r) => r.sales_to).map((r) => [String(r.brand), String(r.sales_to).slice(0, 10)])
   )
@@ -802,6 +822,9 @@ export function startCubeSchedule() {
       })
   }
 
+  // Populate the in-memory year-output cache from JSON backups on disk
+  // before anything else, so reads can be served while Snowflake builds run.
+  loadOutputCache()
 
 /**
  * Re-read every brand's seasonal shape for the years that have a plan.
@@ -935,7 +958,7 @@ async function refreshShapesForPlannedYears() {
     detached('local forecast', () => buildAllLocalForecasts())
     // The next-year product forecast the Products page reads for 2027 - see
     // insights/yearForecast.js. Its own task, built on boot if stale.
-    detached('year forecast', () => buildAllYearForecasts())
+    detached('year forecast', () => buildAllYearForecasts().then(() => buildAllYearOutputs()))
     // Stock Article's PM Forecast (store) was built ahead of the page here
     // (`warmRawL1`, every 5 hours). The column was removed on 2 Dec 2026, on
     // request - Forecast qty is the page's forecast - so nothing is warmed.
@@ -965,6 +988,7 @@ async function refreshShapesForPlannedYears() {
         // Rebuilt nightly for the same reason: every rate re-anchors on the
         // item's last sale, and the 3-day activity window moves with it.
         .then(() => buildAllYearForecasts({ force: true }))
+        .then(() => buildAllYearOutputs())
         .then(() => vacuum({ full: true }))
     detached('nightly backfill', nightly)
     setInterval(() => detached('nightly backfill', nightly), 24 * HOUR).unref?.()

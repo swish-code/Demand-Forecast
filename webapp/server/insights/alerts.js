@@ -1,18 +1,15 @@
 import { pg } from '../db/accounts.js'
+import {
+  fileRaise, fileClear, fileOpenAlerts, fileRecentlyResolved,
+  fileResolveAlert, fileResolveAll, fileLoadOpenAlerts, fileIsOpen,
+} from './auditStore.js'
 
-/**
- * Operational alerts: things that went wrong while the app was running, as
- * opposed to the daily digest, which is about what the forecast says.
- *
- * The distinction matters. "Accuracy fell 8pp" is a business finding and
- * belongs in the morning message. "Power BI refused three queries" and "the
- * store report failed to send" are faults — nobody chose them, and they stay on
- * screen until somebody clears them.
- *
- * Repeats are folded into one row with a count rather than appended, so a
- * failure looping every thirty seconds produces one alert saying "×214"
- * instead of burying everything else.
- */
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) { console.error(`[migration] JSON write failed: ${label}:`, err.message) }
+}
 
 export const SOURCES = {
   powerbi: 'Power BI',
@@ -40,6 +37,11 @@ let openKeyCache = new Set()
  * knows the answer to.
  */
 export async function loadOpenAlerts() {
+  if (readFromFiles()) {
+    const count = fileLoadOpenAlerts()
+    openKeyCache = new Set() // file store manages its own cache
+    return count
+  }
   const rows = await pg.all('SELECT key FROM alerts WHERE resolved_at IS NULL')
   openKeyCache = new Set(rows.map((r) => r.key))
   return openKeyCache.size
@@ -51,6 +53,7 @@ function openKeys() {
 
 /** True when this key has an unresolved alert against it. */
 export function isOpen(key) {
+  if (readFromFiles()) return fileIsOpen(key)
   return openKeys().has(key)
 }
 
@@ -62,9 +65,10 @@ export function isOpen(key) {
  * fold together.
  */
 export function raise({ source, key, severity = 'warning', title, detail = null }) {
-  // The cache is updated first and synchronously, so isOpen() is right the
-  // instant this returns even though the row is still being written.
   openKeys().add(key)
+  fileWriteBehind(`alerts:raise:${key}`, () => fileRaise({ source, key, severity, title, detail }))
+
+  if (!pgliteWrites()) return Promise.resolve(null)
 
   return (async () => {
     const existing = await pg.get(
@@ -93,7 +97,6 @@ export function raise({ source, key, severity = 'warning', title, detail = null 
     )
     return rows[0]?.id ?? null
   })().catch((err) => {
-    // An alert that cannot be recorded must not break whatever raised it.
     console.warn(`  [alerts] could not record "${key}" (${err.message})`)
     return null
   })
@@ -102,6 +105,10 @@ export function raise({ source, key, severity = 'warning', title, detail = null 
 /** Clears an alert because the underlying thing started working again. */
 export function clear(key) {
   openKeys().delete(key)
+  fileWriteBehind(`alerts:clear:${key}`, () => fileClear(key))
+
+  if (!pgliteWrites()) return Promise.resolve(0)
+
   return pg
     .run(`UPDATE alerts SET resolved_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE key = ? AND resolved_at IS NULL`, [key])
     .then((r) => r.changes)
@@ -111,7 +118,29 @@ export function clear(key) {
     })
 }
 
-export function openAlerts(limit = 50) {
+async function enrichWithUser(rows) {
+  const ids = [...new Set(rows.map(r => r.resolved_by).filter(Boolean))]
+  if (!ids.length) return rows.map(r => ({ ...r, resolved_by_name: null, resolved_by_email: null }))
+  let map
+  if (readFromFiles()) {
+    const { fileGetUser } = await import('../auth/userStore.js')
+    map = new Map()
+    for (const id of ids) {
+      const u = fileGetUser(id)
+      if (u) map.set(id, u)
+    }
+  } else {
+    const users = await pg.all(`SELECT id, name, email FROM users WHERE id IN (${ids.join(',')})`)
+    map = new Map(users.map(u => [u.id, u]))
+  }
+  return rows.map(r => {
+    const u = map.get(r.resolved_by)
+    return { ...r, resolved_by_name: u?.name ?? null, resolved_by_email: u?.email ?? null }
+  })
+}
+
+export async function openAlerts(limit = 50) {
+  if (readFromFiles()) return enrichWithUser(fileOpenAlerts(limit))
   return pg.all(
     `SELECT a.*, u.name AS resolved_by_name, u.email AS resolved_by_email
        FROM alerts a
@@ -124,7 +153,8 @@ export function openAlerts(limit = 50) {
   )
 }
 
-export function recentlyResolved(limit = 10) {
+export async function recentlyResolved(limit = 10) {
+  if (readFromFiles()) return enrichWithUser(fileRecentlyResolved(limit))
   return pg.all(
     `SELECT a.*, u.name AS resolved_by_name, u.email AS resolved_by_email
        FROM alerts a
@@ -138,17 +168,30 @@ export function recentlyResolved(limit = 10) {
 
 /** Dismissed by a person, who is recorded — a fault should not vanish namelessly. */
 export async function resolve(id, userId) {
+  fileWriteBehind(`alerts:resolve:${id}`, () => fileResolveAlert(id, userId))
+
+  if (!pgliteWrites()) {
+    await loadOpenAlerts()
+    return 1
+  }
+
   const { changes } = await pg.run(
     `UPDATE alerts SET resolved_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), resolved_by = ?
       WHERE id = ? AND resolved_at IS NULL`,
     [userId, id]
   )
-  // A person cleared something; reseed rather than guess which key it was.
   await loadOpenAlerts()
   return changes
 }
 
 export async function resolveAll(userId) {
+  fileWriteBehind(`alerts:resolveAll`, () => fileResolveAll(userId))
+
+  if (!pgliteWrites()) {
+    await loadOpenAlerts()
+    return 1
+  }
+
   const { changes } = await pg.run(
     `UPDATE alerts SET resolved_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), resolved_by = ? WHERE resolved_at IS NULL`,
     [userId]

@@ -60,9 +60,21 @@ export function policyFor(req) {
   // A fully future window (dateFrom > today) is as stable as a past one — the
   // forecast doesn't change every two minutes.
   const future = !settled && isFutureWindow(src?.dateFrom)
-  return settled || future
-    ? { revalidateMs: 10 * MIN, maxStaleMs: 24 * HOUR }
-    : { revalidateMs: 2 * MIN, maxStaleMs: 10 * MIN }
+  if (settled || future) return { revalidateMs: 10 * MIN, maxStaleMs: 24 * HOUR }
+  // A window that spans today (like the current month) is live but mostly
+  // historical — PBI refreshes on a schedule, not in real time, so the data
+  // is not changing every two minutes. Five-minute revalidate keeps it fresh
+  // enough while letting readers hit cache far more often.
+  if (spansToday(src?.dateFrom, src?.dateTo)) return { revalidateMs: 5 * MIN, maxStaleMs: 30 * MIN }
+  return { revalidateMs: 2 * MIN, maxStaleMs: 10 * MIN }
+}
+
+function spansToday(dateFrom, dateTo) {
+  const from = String(dateFrom ?? '').slice(0, 10)
+  const to = String(dateTo ?? '').slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return false
+  const today = new Date().toISOString().slice(0, 10)
+  return from <= today && to >= today
 }
 
 function isFutureWindow(dateFrom) {

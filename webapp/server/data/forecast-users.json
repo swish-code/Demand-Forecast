@@ -1,0 +1,137 @@
+[
+  {
+    "id": 1,
+    "email": "admin@swishhh.net",
+    "name": "Administrator",
+    "password_hash": "scrypt$16384$8$1$zYckUwTPUKSU/ZFD4Lf90g==$F52ixpATvV2vd6uSLHsFa/MquMFVzoaZHmArMP9UaLA=",
+    "role": "admin",
+    "status": "active",
+    "failed_attempts": 0,
+    "locked_until": null,
+    "created_at": "2026-08-20 08:17:56",
+    "last_login_at": "2026-08-25 08:21:26",
+    "department": null,
+    "auth_provider": "local",
+    "pages": null,
+    "scopes": []
+  },
+  {
+    "id": 2,
+    "email": "store@test.local",
+    "name": "SMY Store",
+    "password_hash": "scrypt$16384$8$1$si5pkV8eT8ojTageMQT0ZQ==$U9UwYVbl68B1fpNV5UhNiVW1YG/BeF5fr6wPxJBYKM8=",
+    "role": "store",
+    "status": "active",
+    "failed_attempts": 0,
+    "locked_until": null,
+    "created_at": "2026-08-20 08:24:11",
+    "last_login_at": "2026-08-20 12:14:25",
+    "department": null,
+    "auth_provider": "local",
+    "pages": null,
+    "scopes": [
+      {
+        "brand_code": "BBT",
+        "location_id": "SMY"
+      },
+      {
+        "brand_code": "BBT",
+        "location_id": "OMH"
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "email": "stake@test.local",
+    "name": "Regional",
+    "password_hash": "scrypt$16384$8$1$8jsiVtVmq+5+knWRQddgnA==$GIlYLzsIhJrxupOLY+EjHzt8rH9JyIkTBvHZGiVt74A=",
+    "role": "stakeholder",
+    "status": "active",
+    "failed_attempts": 0,
+    "locked_until": null,
+    "created_at": "2026-08-20 08:24:11",
+    "last_login_at": "2026-08-20 08:24:35",
+    "department": null,
+    "auth_provider": "local",
+    "pages": null,
+    "scopes": [
+      {
+        "brand_code": "BBT",
+        "location_id": null
+      },
+      {
+        "brand_code": "CHP",
+        "location_id": null
+      }
+    ]
+  },
+  {
+    "id": 8,
+    "email": "automation@swishhh.net",
+    "name": "Swish Projects Automation",
+    "password_hash": "scrypt$16384$8$1$Lits62Qp5WjKDAF6xRjZYA==$qmbXep8PpW2mdY/Xep6BowotpxqO4kKSvoqRLgI6AXc=",
+    "role": "store",
+    "status": "active",
+    "failed_attempts": 0,
+    "locked_until": null,
+    "created_at": "2026-08-23 16:56:02",
+    "last_login_at": "2026-08-23 16:56:58",
+    "department": "Production",
+    "auth_provider": "microsoft",
+    "pages": null,
+    "scopes": [
+      {
+        "brand_code": "BBT",
+        "location_id": null
+      }
+    ]
+  },
+  {
+    "id": 11,
+    "email": "m.alfadi@swishhh.net",
+    "name": "Fadi",
+    "password_hash": "scrypt$16384$8$1$8vk6+u9W5F8t6jXc05HbPQ==$PTZTx3KEiqvCeYk7JEOBVE4gipq1WWAIfK//ypHxcIM=",
+    "role": "admin",
+    "status": "active",
+    "failed_attempts": 0,
+    "locked_until": null,
+    "created_at": "2026-08-25 08:28:21",
+    "last_login_at": null,
+    "department": "Analytics",
+    "auth_provider": "local",
+    "pages": null,
+    "scopes": []
+  },
+  {
+    "id": 6,
+    "email": "Thalbish@swishhh.net",
+    "name": "Thalbish Nadoola Kandy",
+    "password_hash": "scrypt$16384$8$1$d+9aj7UlSgA6QnWCitQf/g==$n5Q7xK5x3ZiH8jMgEgKsYurtaJZv0yKJG85rJ0R+fxU=",
+    "role": "viewer",
+    "status": "active",
+    "failed_attempts": 0,
+    "locked_until": null,
+    "created_at": "2026-08-23 10:56:41",
+    "last_login_at": "2026-12-11 21:16:04",
+    "department": "Procurement",
+    "auth_provider": "microsoft",
+    "pages": null,
+    "scopes": []
+  },
+  {
+    "id": 5,
+    "email": "farha@swishhh.net",
+    "name": "Fathima Farha Thoufeeq Mahal",
+    "password_hash": "scrypt$16384$8$1$Axhxh4au75zwn1jlJSqbfw==$hvemzOEg2yZigSo97TZKV8YPiz6TECpe7qus6vipZ5c=",
+    "role": "admin",
+    "status": "active",
+    "failed_attempts": 0,
+    "locked_until": null,
+    "created_at": "2026-08-23 07:45:10",
+    "last_login_at": "2026-12-18 18:21:04",
+    "department": null,
+    "auth_provider": "microsoft",
+    "pages": null,
+    "scopes": []
+  }
+]

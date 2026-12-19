@@ -569,6 +569,8 @@ integration.post('/freeze/auto', requireService, async (req, res, next) => {
  * exactly what the Supplier System receives.
  * ======================================================================== */
 
+const PREVIEW_TIMEOUT_MS = Number(process.env.PREVIEW_TIMEOUT_MS) || 120_000
+
 integration.get('/preview', requireAuth, async (req, res, next) => {
   try {
     const month = String(req.query.month ?? '')
@@ -579,7 +581,19 @@ integration.get('/preview', requireAuth, async (req, res, next) => {
     const mo = monthsBetween(month, month)[0]
     if (!mo) return res.status(400).json({ error: 'Invalid month' })
 
-    const articles = await cachedMonthV2(mo, req.user)
+    console.log(`  [preview] ${month} requested by ${req.user?.email ?? 'unknown'}`)
+    const started = Date.now()
+    const articles = await Promise.race([
+      cachedMonthV2(mo, req.user),
+      new Promise((_, reject) => setTimeout(() => {
+        monthCacheV2.delete(mo.key)
+        reject(Object.assign(
+          new Error(`Preview timed out after ${Math.round(PREVIEW_TIMEOUT_MS / 1000)}s — the data pipeline for ${month} did not respond in time`),
+          { status: 504 }
+        ))
+      }, PREVIEW_TIMEOUT_MS)),
+    ])
+    console.log(`  [preview] ${month} pipeline done in ${((Date.now() - started) / 1000).toFixed(1)}s — ${articles.length} articles`)
     const snap = await loadFreeze(month)
     const frozenMap = new Map()
     if (snap) {

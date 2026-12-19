@@ -135,11 +135,18 @@ test('non-recipe brand: NR Brand first, WH only when NR is missing, negative fla
   assert.equal(selectBrandSource({ recipeBrand: false, nr: 150, wh: 120 }).qty, 150)
 })
 
-test('missing Product Mix: 0 when the brand build completed, blank and flagged when it did not', () => {
+test('missing Product Mix: 0 when the brand build completed; NR Brand fallback when it did not', () => {
   const ok = selectBrandSource({ ...base, recipeBrand: true, mc: mc(MC_STATUS.RECORD), pm: null, pmBuildOk: true })
   assert.deepEqual([ok.qty, ok.source, ok.flag], [0, FINAL_SOURCE.PRODUCT_MIX, FINAL_FLAG.NO_FORECAST_DEMAND])
-  const failed = selectBrandSource({ ...base, recipeBrand: true, mc: mc(MC_STATUS.RECORD), pm: null, pmBuildOk: false })
-  assert.deepEqual([failed.qty, failed.flag], [null, FINAL_FLAG.PM_COVERAGE_UNAVAILABLE])
+  // Build unavailable (year forecast not built): NR Brand when available
+  const nr = selectBrandSource({ ...base, recipeBrand: true, mc: mc(MC_STATUS.RECORD), pm: null, pmBuildOk: false })
+  assert.deepEqual([nr.qty, nr.source], [40, FINAL_SOURCE.NR_BRAND])
+  // NR Brand also unavailable: WH Forecast
+  const wh = selectBrandSource({ ...base, recipeBrand: true, mc: mc(MC_STATUS.RECORD), pm: null, pmBuildOk: false, nr: null })
+  assert.deepEqual([wh.qty, wh.source], [60, FINAL_SOURCE.WAREHOUSE])
+  // Nothing available: blank and flagged
+  const none = selectBrandSource({ ...base, recipeBrand: true, mc: mc(MC_STATUS.RECORD), pm: null, pmBuildOk: false, nr: null, wh: null })
+  assert.deepEqual([none.qty, none.flag], [null, FINAL_FLAG.PM_COVERAGE_UNAVAILABLE])
 })
 
 /* ------------------------------------------- hybrid article 101600001 --- */

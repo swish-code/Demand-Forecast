@@ -452,6 +452,33 @@ export const api = {
       if (limit) q.set('limit', String(limit))
       return get(`/admin/local-forecast?${q.toString()}`)
     },
+    yearOutputStatus: () => get('/admin/year-output/status'),
+    yearOutputProduct: ({ brand, dateFrom, dateTo, location, plu, product, limit, offset } = {}) => {
+      const q = new URLSearchParams()
+      if (brand) q.set('brand', brand)
+      if (dateFrom) q.set('dateFrom', dateFrom)
+      if (dateTo) q.set('dateTo', dateTo)
+      if (location) q.set('location', location)
+      if (plu) q.set('plu', plu)
+      if (product) q.set('product', product)
+      if (limit) q.set('limit', String(limit))
+      if (offset) q.set('offset', String(offset))
+      return get(`/admin/year-output/product?${q.toString()}`)
+    },
+    yearOutputIngredient: ({ brand, dateFrom, dateTo, location, plu, article, item, limit, offset } = {}) => {
+      const q = new URLSearchParams()
+      if (brand) q.set('brand', brand)
+      if (dateFrom) q.set('dateFrom', dateFrom)
+      if (dateTo) q.set('dateTo', dateTo)
+      if (location) q.set('location', location)
+      if (plu) q.set('plu', plu)
+      if (article) q.set('article', article)
+      if (item) q.set('item', item)
+      if (limit) q.set('limit', String(limit))
+      if (offset) q.set('offset', String(offset))
+      return get(`/admin/year-output/ingredient?${q.toString()}`)
+    },
+    yearOutputBuild: () => post('/admin/year-output/build'),
     analytics: (days) => get(`/admin/analytics${days ? `?days=${days}` : ''}`),
     audit: () => get('/admin/audit'),
     // The catalogue of every figure and the measure or formula behind it.

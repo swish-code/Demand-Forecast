@@ -1,6 +1,17 @@
 import { pg } from '../db/accounts.js'
 import { config } from '../config.js'
 export { DEPARTMENTS } from '../departments.js'
+import {
+  fileGetRecipients, fileSaveRecipients, fileCreateRecipient,
+  fileUpdateRecipient, fileDeleteRecipient, fileSetAllActive,
+} from './settingsStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) { console.error(`[migration] JSON write failed: ${label}:`, err.message) }
+}
 
 /**
  * Who receives what, chosen explicitly by an administrator.
@@ -109,13 +120,19 @@ function shape(row) {
 }
 
 export async function listRecipients() {
+  if (readFromFiles()) {
+    const rows = fileGetRecipients()
+    return [...rows].sort((a, b) => (a.report ?? '').localeCompare(b.report ?? '') || (a.email ?? '').localeCompare(b.email ?? '')).map(shape)
+  }
   const rows = await pg.all('SELECT * FROM email_recipients ORDER BY report, email')
   return rows.map(shape)
 }
 
 /** Active recipients, resolved to the brands and stores each one covers. */
 export async function dueRecipients() {
-  const rows = await pg.all('SELECT * FROM email_recipients WHERE active = 1 ORDER BY report, email')
+  const rows = readFromFiles()
+    ? fileGetRecipients().filter(r => r.active === 1 || r.active === true).sort((a, b) => (a.report ?? '').localeCompare(b.report ?? '') || (a.email ?? '').localeCompare(b.email ?? ''))
+    : await pg.all('SELECT * FROM email_recipients WHERE active = 1 ORDER BY report, email')
   return rows
     .map((row) => {
       const r = shape(row)
@@ -134,22 +151,35 @@ export async function createRecipient(
   { email, name, report, department = null, brands, locations, active = true, userId = null },
   actorId
 ) {
-  const { rows } = await pg.run(
-    `INSERT INTO email_recipients (email, name, report, department, brands, locations, active, user_id, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-    [
-      String(email).trim(),
-      name ? String(name).trim() : null,
-      report,
-      department,
-      brands?.length ? JSON.stringify(brands) : null,
-      locations?.length ? JSON.stringify(locations) : null,
-      active ? 1 : 0,
-      userId,
-      actorId,
-    ]
-  )
-  return rows[0]?.id ?? null
+  const data = {
+    email: String(email).trim(),
+    name: name ? String(name).trim() : null,
+    report,
+    department,
+    brands: brands?.length ? JSON.stringify(brands) : null,
+    locations: locations?.length ? JSON.stringify(locations) : null,
+    active: active ? 1 : 0,
+    user_id: userId,
+    created_by: actorId,
+    created_at: new Date().toISOString().slice(0, 19).replace('T', ' '),
+  }
+
+  let id = null
+  if (pgliteWrites()) {
+    const { rows } = await pg.run(
+      `INSERT INTO email_recipients (email, name, report, department, brands, locations, active, user_id, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      [data.email, data.name, data.report, data.department, data.brands, data.locations, data.active, data.user_id, data.created_by]
+    )
+    id = rows[0]?.id ?? null
+  }
+
+  fileWriteBehind('createRecipient', () => {
+    if (id) fileCreateRecipient({ ...data, id })
+    else id = fileCreateRecipient(data)
+  })
+
+  return id
 }
 
 /**
@@ -161,52 +191,73 @@ export async function createRecipient(
  * its setup and stops receiving.
  */
 export async function setAllActive(active) {
-  const { changes } = await pg.run('UPDATE email_recipients SET active = ? WHERE active != ?', [
-    active ? 1 : 0,
-    active ? 1 : 0,
-  ])
+  let changes = 0
+  if (pgliteWrites()) {
+    const result = await pg.run('UPDATE email_recipients SET active = ? WHERE active != ?', [active ? 1 : 0, active ? 1 : 0])
+    changes = result.changes
+  }
+  fileWriteBehind('setAllActive', () => {
+    const c = fileSetAllActive(active)
+    if (!pgliteWrites()) changes = c
+  })
   return changes
 }
 
 export async function updateRecipient(id, patch) {
-  const row = await pg.get('SELECT * FROM email_recipients WHERE id = ?', [id])
-  if (!row) return null
+  const source = readFromFiles() ? fileGetRecipients().find(r => r.id === id) : await pg.get('SELECT * FROM email_recipients WHERE id = ?', [id])
+  if (!source) return null
 
   const next = {
-    name: patch.name !== undefined ? (patch.name ? String(patch.name).trim() : null) : row.name,
-    report: patch.report ?? row.report,
+    name: patch.name !== undefined ? (patch.name ? String(patch.name).trim() : null) : source.name,
+    report: patch.report ?? source.report,
     department:
       patch.department !== undefined
         ? patch.department
           ? String(patch.department)
           : null
-        : row.department,
+        : source.department,
     brands:
       patch.brands !== undefined
         ? patch.brands?.length
           ? JSON.stringify(patch.brands)
           : null
-        : row.brands,
+        : source.brands,
     locations:
       patch.locations !== undefined
         ? patch.locations?.length
           ? JSON.stringify(patch.locations)
           : null
-        : row.locations,
-    active: patch.active !== undefined ? (patch.active ? 1 : 0) : row.active,
+        : source.locations,
+    active: patch.active !== undefined ? (patch.active ? 1 : 0) : source.active,
   }
 
-  await pg.run(
-    `UPDATE email_recipients
-        SET name = ?, report = ?, department = ?, brands = ?, locations = ?, active = ?
-      WHERE id = ?`,
-    [next.name, next.report, next.department, next.brands, next.locations, next.active, id]
-  )
+  if (pgliteWrites()) {
+    await pg.run(
+      `UPDATE email_recipients
+          SET name = ?, report = ?, department = ?, brands = ?, locations = ?, active = ?
+        WHERE id = ?`,
+      [next.name, next.report, next.department, next.brands, next.locations, next.active, id]
+    )
+  }
 
+  fileWriteBehind('updateRecipient', () => fileUpdateRecipient(id, next))
+
+  if (readFromFiles()) {
+    const updated = fileGetRecipients().find(r => r.id === id)
+    return updated ? shape(updated) : null
+  }
   return shape(await pg.get('SELECT * FROM email_recipients WHERE id = ?', [id]))
 }
 
 export async function deleteRecipient(id) {
-  const { changes } = await pg.run('DELETE FROM email_recipients WHERE id = ?', [id])
+  let changes = 0
+  if (pgliteWrites()) {
+    const result = await pg.run('DELETE FROM email_recipients WHERE id = ?', [id])
+    changes = result.changes
+  }
+  fileWriteBehind('deleteRecipient', () => {
+    const c = fileDeleteRecipient(id)
+    if (!pgliteWrites()) changes = c
+  })
   return changes
 }

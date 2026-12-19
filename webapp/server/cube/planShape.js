@@ -45,6 +45,10 @@
 import { config } from '../config.js'
 import { pg } from '../db/accounts.js'
 import { executeQuery } from '../powerbi/client.js'
+import { filePlanShapeFor, filePlanShapeReplace } from './cubeStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
 
 const SEASONAL = `'Seasonal Effect Branch'`
 const MONTHS = 12
@@ -224,11 +228,16 @@ export async function planShapeFor(brand, year) {
  * when it is already there, which is every save after the first.
  */
 export async function ensurePlanShape(brand, year) {
-  const held = await pg.all(
-    'SELECT COUNT(*)::int AS n FROM cube_plan_shape WHERE brand = ? AND year = ?',
-    [String(brand), Number(year)]
-  )
-  if (Number(held[0]?.n ?? 0) === MONTHS) return { brand: String(brand), cached: true }
+  if (readFromFiles()) {
+    const existing = filePlanShapeFor(String(brand), Number(year))
+    if (existing.length === MONTHS) return { brand: String(brand), cached: true }
+  } else {
+    const held = await pg.all(
+      'SELECT COUNT(*)::int AS n FROM cube_plan_shape WHERE brand = ? AND year = ?',
+      [String(brand), Number(year)]
+    )
+    if (Number(held[0]?.n ?? 0) === MONTHS) return { brand: String(brand), cached: true }
+  }
 
   const found = config.brands.find((b) => b.code === String(brand))
   if (!found) return { brand: String(brand), skipped: 'unknown brand' }
@@ -236,18 +245,28 @@ export async function ensurePlanShape(brand, year) {
   const shape = await planShapeFor(found, year)
   if (!shape) return { brand: String(brand), skipped: 'no usable pattern' }
 
-  await pg.tx(async () => {
-    await pg.run('DELETE FROM cube_plan_shape WHERE brand = ? AND year = ?', [String(brand), Number(year)])
-    for (let m = 1; m <= MONTHS; m += 1) {
-      await pg.run(
-        `INSERT INTO cube_plan_shape (brand, year, month, weight, source)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (brand, year, month) DO UPDATE
-           SET weight = EXCLUDED.weight, source = EXCLUDED.source`,
-        [String(brand), Number(year), m, shape.weights[m - 1], shape.source]
-      )
-    }
-  })
+  const monthRows = []
+  for (let m = 1; m <= MONTHS; m += 1) {
+    monthRows.push({ brand: String(brand), year: Number(year), month: m, weight: shape.weights[m - 1], source: shape.source })
+  }
+  try { filePlanShapeReplace(String(brand), Number(year), monthRows) } catch (err) {
+    console.error(`[file-write-behind] planShape:ensure:${brand}/${year}: ${err.message}`)
+  }
+
+  if (pgliteWrites()) {
+    await pg.tx(async () => {
+      await pg.run('DELETE FROM cube_plan_shape WHERE brand = ? AND year = ?', [String(brand), Number(year)])
+      for (let m = 1; m <= MONTHS; m += 1) {
+        await pg.run(
+          `INSERT INTO cube_plan_shape (brand, year, month, weight, source)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (brand, year, month) DO UPDATE
+             SET weight = EXCLUDED.weight, source = EXCLUDED.source`,
+          [String(brand), Number(year), m, shape.weights[m - 1], shape.source]
+        )
+      }
+    })
+  }
   return { brand: String(brand), source: shape.source, from: shape.from, cached: false }
 }
 
@@ -268,18 +287,28 @@ export async function refreshPlanShapes(year, onBrand = null) {
         onBrand?.({ brand: brand.code, skipped: 'no usable pattern' })
         continue
       }
-      await pg.tx(async () => {
-        await pg.run('DELETE FROM cube_plan_shape WHERE brand = ? AND year = ?', [brand.code, Number(year)])
-        for (let m = 1; m <= MONTHS; m += 1) {
-          await pg.run(
-            `INSERT INTO cube_plan_shape (brand, year, month, weight, source)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT (brand, year, month) DO UPDATE
-               SET weight = EXCLUDED.weight, source = EXCLUDED.source`,
-            [brand.code, Number(year), m, shape.weights[m - 1], shape.source]
-          )
-        }
-      })
+      const monthRows = []
+      for (let m = 1; m <= MONTHS; m += 1) {
+        monthRows.push({ brand: brand.code, year: Number(year), month: m, weight: shape.weights[m - 1], source: shape.source })
+      }
+      try { filePlanShapeReplace(brand.code, Number(year), monthRows) } catch (err) {
+        console.error(`[file-write-behind] planShape:refresh:${brand.code}/${year}: ${err.message}`)
+      }
+
+      if (pgliteWrites()) {
+        await pg.tx(async () => {
+          await pg.run('DELETE FROM cube_plan_shape WHERE brand = ? AND year = ?', [brand.code, Number(year)])
+          for (let m = 1; m <= MONTHS; m += 1) {
+            await pg.run(
+              `INSERT INTO cube_plan_shape (brand, year, month, weight, source)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT (brand, year, month) DO UPDATE
+                 SET weight = EXCLUDED.weight, source = EXCLUDED.source`,
+              [brand.code, Number(year), m, shape.weights[m - 1], shape.source]
+            )
+          }
+        })
+      }
       const row = { brand: brand.code, source: shape.source, from: shape.from }
       out.push(row)
       onBrand?.(row)

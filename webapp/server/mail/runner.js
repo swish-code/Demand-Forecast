@@ -6,6 +6,14 @@ import { buildForRecipient } from './reports.js'
 import { dueRecipients } from './recipients.js'
 import { latestDigest } from '../insights/digest.js'
 import { raise, clear } from '../insights/alerts.js'
+import { fileLogEmail, fileSendLog, fileSendSummary, fileEmailLogExists } from '../insights/auditStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) { console.error(`[migration] JSON write failed: ${label}:`, err.message) }
+}
 
 /**
  * Sends the daily reports and records what happened to each one.
@@ -21,6 +29,12 @@ function today() {
 }
 
 function log({ day, userId, email, role, subject, status, error, meta }) {
+  fileWriteBehind('email_log:insert', () =>
+    fileLogEmail({ day, userId, email, role, subject, status, error, meta })
+  )
+
+  if (!pgliteWrites()) return Promise.resolve()
+
   return pg
     .run(
       `INSERT INTO email_log (day, user_id, email, role, subject, status, error, meta_json)
@@ -167,6 +181,7 @@ export async function sendDailyReports({ dryRun = false, onlyUserId = null, reas
 }
 
 export function sendLog(limit = 100) {
+  if (readFromFiles()) return Promise.resolve(fileSendLog(limit))
   return pg.all(
     `SELECT id, day, email, role, subject, status, error, created_at, meta_json
        FROM email_log ORDER BY id DESC LIMIT ?`,
@@ -175,8 +190,7 @@ export function sendLog(limit = 100) {
 }
 
 export function sendSummary(days = 14) {
-  // SUM over a boolean is a SQLite idiom; PostgreSQL wants the comparison
-  // spelled out as a CASE, and the counts cast back to plain integers.
+  if (readFromFiles()) return Promise.resolve(fileSendSummary(days))
   return pg.all(
     `SELECT day,
             SUM(CASE WHEN status = 'sent'    THEN 1 ELSE 0 END)::int AS sent,
@@ -239,7 +253,9 @@ export function startMailSchedule() {
     if (running) return
     const nowHour = new Date().getHours()
     if (nowHour < hour) return
-    const already = await pg.get(`SELECT 1 FROM email_log WHERE day = ? LIMIT 1`, [today()])
+    const already = readFromFiles()
+      ? fileEmailLogExists(today())
+      : await pg.get(`SELECT 1 FROM email_log WHERE day = ? LIMIT 1`, [today()])
     if (already) return
 
     const fresh = await dataIsFresh()

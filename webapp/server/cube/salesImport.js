@@ -18,6 +18,10 @@
  * for brands it owns, so an import survives every refresh.
  */
 import { pg } from '../db/accounts.js'
+import { fileSalesDailyAll, fileSalesDailyReplace } from './cubeStore.js'
+
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
 
 /** Rows per INSERT. The same size the extract uses. */
 const BATCH = 500
@@ -300,30 +304,27 @@ export async function importSales(brand, perBranch) {
   const from = dates[0]
   const to = dates[dates.length - 1]
 
-  await pg.tx(async () => {
-    await pg.run('DELETE FROM cube_sales_daily WHERE brand = ? AND date >= ? AND date <= ?', [code, from, to])
-    /*
-     * Into the value columns, not the quantity ones.
-     *
-     * These sales are money. The quantity columns feed the Overview trend and
-     * the branch panel, where the figure is labelled Qty and genuinely is one —
-     * so a brand with no item count contributes nothing there, and everything
-     * to the value total the constant divides by.
-     */
-    const columns = ['brand', 'date', 'value']
-    const marks = `(${columns.map(() => '?').join(', ')})`
-    for (let i = 0; i < rows.length; i += BATCH) {
-      const slice = rows.slice(i, i + BATCH)
-      const args = []
-      for (const r of slice) args.push(code, r.date, r.actual)
-      await pg.run(
-        `INSERT INTO cube_sales_daily (${columns.join(', ')})
-         VALUES ${slice.map(() => marks).join(', ')}
-         ON CONFLICT (brand, date) DO UPDATE SET value = excluded.value`,
-        args
-      )
-    }
-  })
+  if (pgliteWrites()) {
+    await pg.tx(async () => {
+      await pg.run('DELETE FROM cube_sales_daily WHERE brand = ? AND date >= ? AND date <= ?', [code, from, to])
+      const columns = ['brand', 'date', 'value']
+      const marks = `(${columns.map(() => '?').join(', ')})`
+      for (let i = 0; i < rows.length; i += BATCH) {
+        const slice = rows.slice(i, i + BATCH)
+        const args = []
+        for (const r of slice) args.push(code, r.date, r.actual)
+        await pg.run(
+          `INSERT INTO cube_sales_daily (${columns.join(', ')})
+           VALUES ${slice.map(() => marks).join(', ')}
+           ON CONFLICT (brand, date) DO UPDATE SET value = excluded.value`,
+          args
+        )
+      }
+    })
+  }
+  if (readFromFiles()) {
+    fileSalesDailyReplace(code, { from, to }, rows.map(r => ({ brand: code, date: r.date, value: r.actual })))
+  }
 
   return {
     written: rows.length,
@@ -335,11 +336,18 @@ export async function importSales(brand, perBranch) {
 
 /** What is already loaded for a brand, so the admin screen can show it. */
 export async function importedSales(brand) {
+  const code = String(brand ?? '').trim()
+  if (readFromFiles()) {
+    const all = fileSalesDailyAll(code).filter(r => r.value != null)
+    if (!all.length) return null
+    const dates = all.map(r => r.date).sort()
+    return { lo: dates[0], hi: dates[dates.length - 1], n: all.length, actual: all.reduce((s, r) => s + (r.value ?? 0), 0), forecast: 0 }
+  }
   const row = await pg.get(
     `SELECT MIN(date) AS lo, MAX(date) AS hi, COUNT(*)::int AS n,
             SUM(value) AS actual, 0 AS forecast
        FROM cube_sales_daily WHERE brand = ?`,
-    [String(brand ?? '').trim()]
+    [code]
   )
   if (!row || !row.n) return null
   return {

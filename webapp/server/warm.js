@@ -54,6 +54,16 @@ function defaultWindow(range) {
   return { dateFrom: from, dateTo: end }
 }
 
+function currentMonthWindow() {
+  const now = new Date()
+  const y = now.getUTCFullYear()
+  const m = now.getUTCMonth()
+  const from = `${y}-${String(m + 1).padStart(2, '0')}-01`
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+  const to = `${y}-${String(m + 1).padStart(2, '0')}-${String(last).padStart(2, '0')}`
+  return { dateFrom: from, dateTo: to }
+}
+
 async function warmBrand(brand) {
   const base = { brand: brand.code, ...(brand.chain ? { brands: [brand.chain] } : {}) }
 
@@ -152,6 +162,19 @@ async function warmBrand(brand) {
         .catch(() => null)
       if (!daily) return null
       return pmByArticle(brand.code, { from, to, daily, salesLevel: 'forecast' })
+    },
+
+    // The current month: the most commonly viewed window and previously never
+    // warmed because it includes today. The response cache now holds it for
+    // 5 min / 30 min, but the PBI data under it still needs to be fetched at
+    // least once so the first visitor doesn't wait for 9 brands × all queries.
+    () => {
+      const cm = currentMonthWindow()
+      return data.componentLevel({ ...base, ...cm }, brand.datasetId)
+    },
+    () => {
+      const cm = currentMonthWindow()
+      return data.productLevel({ ...base, ...cm }, brand.datasetId)
     },
   ]
 

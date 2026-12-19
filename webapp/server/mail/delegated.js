@@ -1,6 +1,17 @@
 import { createHash, randomBytes, createCipheriv, createDecipheriv, scryptSync } from 'node:crypto'
 import { config } from '../config.js'
 import { pg } from '../db/accounts.js'
+import {
+  fileGetIdentity, fileSaveIdentity, fileDeleteIdentity,
+  fileRememberConsent, fileRedeemConsent,
+} from './settingsStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) { console.error(`[migration] JSON write failed: ${label}:`, err.message) }
+}
 
 /**
  * Sending as a real mailbox, with that mailbox's own consent.
@@ -42,17 +53,20 @@ const STATE_TTL_MS = 10 * 60_000
  * The row is deleted the moment it is redeemed, so a code cannot be replayed.
  */
 async function rememberState(state, verifier) {
-  await pg.run(
-    `INSERT INTO mail_consents (state, verifier, expires_at)
-     VALUES (?, ?, to_char(now() + interval '10 minutes', 'YYYY-MM-DD HH24:MI:SS'))
-     ON CONFLICT (state) DO UPDATE SET verifier = excluded.verifier, expires_at = excluded.expires_at`,
-    [state, verifier]
-  )
-  // Anything long abandoned goes with it; there is no other sweeper.
-  await pg.run("DELETE FROM mail_consents WHERE expires_at < to_char(now(), 'YYYY-MM-DD HH24:MI:SS')")
+  if (pgliteWrites()) {
+    await pg.run(
+      `INSERT INTO mail_consents (state, verifier, expires_at)
+       VALUES (?, ?, to_char(now() + interval '10 minutes', 'YYYY-MM-DD HH24:MI:SS'))
+       ON CONFLICT (state) DO UPDATE SET verifier = excluded.verifier, expires_at = excluded.expires_at`,
+      [state, verifier]
+    )
+    await pg.run("DELETE FROM mail_consents WHERE expires_at < to_char(now(), 'YYYY-MM-DD HH24:MI:SS')")
+  }
+  fileRememberConsent(state, verifier)
 }
 
 async function redeemState(state) {
+  if (readFromFiles()) return fileRedeemConsent(state)
   const row = await pg.get('SELECT verifier, expires_at FROM mail_consents WHERE state = ?', [state])
   if (row) await pg.run('DELETE FROM mail_consents WHERE state = ?', [state])
   if (!row) return null
@@ -78,7 +92,9 @@ function unseal(packed) {
   return Buffer.concat([d.update(Buffer.from(body, 'base64')), d.final()]).toString('utf8')
 }
 
-const row = () => pg.get('SELECT * FROM mail_identity WHERE id = 1')
+const row = () => readFromFiles()
+  ? Promise.resolve(fileGetIdentity())
+  : pg.get('SELECT * FROM mail_identity WHERE id = 1')
 
 /** Who we are currently able to send as, without exposing the token. */
 export async function connectedMailbox() {
@@ -88,7 +104,8 @@ export async function connectedMailbox() {
 }
 
 export async function disconnectMailbox() {
-  await pg.run('DELETE FROM mail_identity WHERE id = 1')
+  if (pgliteWrites()) await pg.run('DELETE FROM mail_identity WHERE id = 1')
+  fileWriteBehind('disconnectMailbox', () => fileDeleteIdentity())
 }
 
 /* --------------------------------------------------------- the consent --- */
@@ -175,15 +192,24 @@ export async function completeConnect({ code, state, actorId }) {
   if (!email) {
     throw new Error('Signed in, but that account has no mailbox address on it, so there is nothing to send as.')
   }
-  await pg.run(
-    `INSERT INTO mail_identity (id, email, refresh_token, connected_at, connected_by)
-     VALUES (1, ?, ?, to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), ?)
-     ON CONFLICT(id) DO UPDATE SET
-       email = excluded.email,
-       refresh_token = excluded.refresh_token,
-       connected_at = excluded.connected_at,
-       connected_by = excluded.connected_by`,
-    [email, seal(token.refresh_token), actorId ?? null]
+  const now = new Date().toISOString().slice(0, 19).replace('T', ' ')
+  const sealedToken = seal(token.refresh_token)
+
+  if (pgliteWrites()) {
+    await pg.run(
+      `INSERT INTO mail_identity (id, email, refresh_token, connected_at, connected_by)
+       VALUES (1, ?, ?, to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), ?)
+       ON CONFLICT(id) DO UPDATE SET
+         email = excluded.email,
+         refresh_token = excluded.refresh_token,
+         connected_at = excluded.connected_at,
+         connected_by = excluded.connected_by`,
+      [email, sealedToken, actorId ?? null]
+    )
+  }
+
+  fileWriteBehind('completeConnect', () =>
+    fileSaveIdentity({ id: 1, email, refresh_token: sealedToken, connected_at: now, connected_by: actorId ?? null })
   )
 
   return { email }
@@ -204,10 +230,13 @@ async function accessToken() {
     refresh_token: unseal(r.refresh_token),
   })
 
-  // Microsoft usually rotates the refresh token; keeping the new one is what
-  // stops this quietly expiring in ninety days.
   if (token.refresh_token) {
-    await pg.run('UPDATE mail_identity SET refresh_token = ? WHERE id = 1', [seal(token.refresh_token)])
+    const sealedNew = seal(token.refresh_token)
+    if (pgliteWrites()) await pg.run('UPDATE mail_identity SET refresh_token = ? WHERE id = 1', [sealedNew])
+    fileWriteBehind('refreshToken', () => {
+      const cur = fileGetIdentity()
+      if (cur) fileSaveIdentity({ ...cur, refresh_token: sealedNew })
+    })
   }
 
   cached = { value: token.access_token, expiresAt: Date.now() + (Number(token.expires_in) || 3600) * 1000 }

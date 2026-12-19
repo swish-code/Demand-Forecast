@@ -68,6 +68,7 @@ const StoreSupply = lazyPage(() => import('./pages/StoreSupply.jsx'), 'StoreSupp
 // Prepare Production Plan - 6 Dec 2026.
 const PrepareProductionPlan = lazyPage(() => import('./pages/PrepareProductionPlan.jsx'), 'PrepareProductionPlan')
 const SupplierPreview = lazyPage(() => import('./pages/SupplierPreview.jsx'), 'SupplierPreview')
+const YearOutput = lazyPage(() => import('./pages/YearOutput.jsx'), 'YearOutput')
 const Admin = lazyPage(() => import('./pages/Admin.jsx'), 'Admin')
 const SalesPlan = lazyPage(() => import('./pages/SalesPlan.jsx'), 'SalesPlan')
 const Guide = lazyPage(() => import('./pages/Guide.jsx'), 'Guide')
@@ -904,6 +905,16 @@ const PAGES = [
     blurb: 'The exact v2 integration response: article forecast, freeze status, brand breakdown',
     Icon: IconBox,
     Component: SupplierPreview,
+    slicers: [],
+    adminOnly: true,
+  },
+  {
+    id: 'year-output',
+    label: '2027 Forecast',
+    kicker: 'Product & ingredient output',
+    blurb: 'Inspect the persisted daily 2027 product and ingredient forecast quantities',
+    Icon: IconCalendar,
+    Component: YearOutput,
     slicers: [],
     adminOnly: true,
   },

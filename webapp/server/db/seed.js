@@ -1,4 +1,5 @@
 import { pg } from './accounts.js'
+import { pgliteSkipped } from './driver.js'
 import { generatePassword, hashPassword } from '../auth/passwords.js'
 
 /**
@@ -19,6 +20,7 @@ import { generatePassword, hashPassword } from '../auth/passwords.js'
  * deliberately removed.
  */
 export async function seedFirstAdmin() {
+  if (pgliteSkipped()) return null
   const { count } = (await pg.get('SELECT COUNT(*)::int AS count FROM users')) ?? { count: 0 }
   if (count > 0) return null
 

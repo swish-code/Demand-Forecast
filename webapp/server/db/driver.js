@@ -552,10 +552,28 @@ export function databaseUrl() {
   return process.env.DATABASE_URL || process.env.POSTGRES_URL || ''
 }
 
+export function pgliteSkipped() {
+  const url = databaseUrl()
+  if (url) return false
+  return String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+    && String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() === 'off'
+}
+
 /** Opened once, shared. Concurrent callers wait on the same connection. */
 export async function connect() {
   if (driver) return driver
   if (opening) return opening
+
+  if (pgliteSkipped()) {
+    const stub = {
+      kind: 'none',
+      async query() { throw new Error('PGlite is disabled (FORECAST_READ_SOURCE=files, FORECAST_PGLITE_WRITES=off). This query should use a file-based path.') },
+      async script() {},
+      async close() {},
+    }
+    driver = stub
+    return stub
+  }
 
   const url = databaseUrl()
   opening = (url ? openPg(url) : openPglite()).then((d) => {

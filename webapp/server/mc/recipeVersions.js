@@ -704,6 +704,10 @@ export async function watchPosting(readDailyTotals) {
  */
 export async function startRecipeCapture({ pg, dataDir, readDailyTotals }) {
   if (!mcOracleConfigured()) return false
+  if (pg.kind === 'none') {
+    console.log('  [mc-recipes] PGlite skipped — recipe capture disabled')
+    return false
+  }
   await pg.exec(DDL)
   await pg.exec(`ALTER TABLE mc_recipe_probe ADD COLUMN IF NOT EXISTS full_read BOOLEAN`)
   store = { pg, dataDir }

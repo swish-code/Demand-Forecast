@@ -121,13 +121,20 @@ export async function syncAccess({ reason = null } = {}) {
   if (!snowflakeConfigured()) return 0
   try {
     await ensureSchema()
-    const users = await pg.all(
-      `SELECT id, email, name, role, status, department, auth_provider, pages,
-              created_at, last_login_at
-         FROM users ORDER BY id`
-    )
-    if (!users.length) return 0
-    const scopes = await pg.all('SELECT user_id, brand_code, location_id FROM user_scopes')
+    const _readFromFiles = String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+    let users, scopes
+    if (_readFromFiles) {
+      const { fileGetAllUsers, fileGetAllScopes } = await import('../auth/userStore.js')
+      users = fileGetAllUsers()
+      scopes = fileGetAllScopes()
+    } else {
+      users = await pg.all(
+        `SELECT id, email, name, role, status, department, auth_provider, pages,
+                created_at, last_login_at
+           FROM users ORDER BY id`
+      )
+      scopes = await pg.all('SELECT user_id, brand_code, location_id FROM user_scopes')
+    }
     const byUser = new Map()
     for (const s of scopes ?? []) {
       if (!byUser.has(s.user_id)) byUser.set(s.user_id, [])

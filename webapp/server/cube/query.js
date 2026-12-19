@@ -2,6 +2,68 @@ import { timed } from '../perf.js'
 import { pg } from '../db/accounts.js'
 import { planWindow, plannedThrough, salesPlans, planBoundaryError, forecastSourceError } from '../insights/salesPlan.js'
 import { planProductRows } from '../insights/planForecast.js'
+import {
+  fileCoverageAll, fileArticleAll, fileElsewhereAll,
+  fileConstantFor, filePlanKpisGet,
+  fileSalesDailyAll, fileSalesVintageAll,
+  fileOutboundDailyAll, fileOutboundDailyFor, fileOutboundDailyBrands,
+  fileOutboundMonthly,
+  fileSiteOutboundAll, fileSiteOutboundAllBrands,
+  aggregateToMonthly,
+  filePlanAll,
+  fileLocationDailyAll,
+  fileDailyAll, fileDailyFor,
+  fileProductDaily,
+  fileArticleDailyAll, fileArticleDailyFor,
+  fileArticleMonthly,
+  fileComponentDailyAll, fileComponentDailyFor,
+  fileComponentMonthly,
+  rollupByKeys,
+} from './cubeStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+import { config } from '../config.js'
+
+function allSalesDaily(brand, allBrands = false) {
+  if (allBrands) {
+    const all = []
+    for (const b of config.brands) all.push(...fileSalesDailyAll(b.code))
+    return all
+  }
+  return fileSalesDailyAll(brand)
+}
+
+function filterRows(rows, brand, f) {
+  let out = rows
+  if (brand) out = out.filter(r => r.brand === brand)
+  if (f.dateFrom) out = out.filter(r => r.date >= f.dateFrom)
+  if (f.dateTo) out = out.filter(r => r.date <= f.dateTo)
+  if (f.locations?.length) {
+    const set = new Set(f.locations.map(String))
+    out = out.filter(r => set.has(String(r.location)))
+  }
+  if (f.products?.length) {
+    const set = new Set(f.products.map(String))
+    out = out.filter(r => set.has(String(r.product)))
+  }
+  return out
+}
+
+function allOutboundDaily(brands = null) {
+  const all = []
+  const dirs = brands ?? fileOutboundDailyBrands()
+  for (const b of dirs) all.push(...fileOutboundDailyAll(b))
+  return all
+}
+
+function allOutboundMonthly(brands = null) {
+  const all = []
+  const dirs = brands ?? fileOutboundDailyBrands()
+  for (const b of dirs) all.push(...fileOutboundMonthly(b))
+  return all
+}
 
 /**
  * Answering the Overview page from the local copy.
@@ -53,7 +115,9 @@ const HARMLESS = new Set(['defaultFrom', 'defaultTo', 'need', 'top', 'supply', '
 const coverageCache = new Map()
 
 export async function loadCoverage() {
-  const rows = await pg.all('SELECT * FROM cube_coverage')
+  const rows = readFromFiles()
+    ? fileCoverageAll()
+    : await pg.all('SELECT * FROM cube_coverage')
   coverageCache.clear()
   for (const r of rows) coverageCache.set(r.brand, r)
   widenForPlans()
@@ -465,6 +529,26 @@ export async function trend(brand, f) {
     : f.products?.length
       ? 'cube_product_daily'
       : 'cube_location_daily'
+
+  if (readFromFiles()) {
+    let rows
+    if (table === 'cube_location_daily') rows = fileLocationDailyAll(brand)
+    else if (table === 'cube_product_daily') {
+      rows = fileProductDaily(brand)
+      if (!rows.length) rows = fileDailyAll(brand)
+    } else rows = fileDailyAll(brand)
+    rows = filterRows(rows, brand, f)
+    const agg = new Map()
+    for (const r of rows) {
+      const d = r.date
+      if (!agg.has(d)) agg.set(d, { Date: d, Actual_Qty: 0, Forecast_Qty: 0 })
+      const e = agg.get(d)
+      e.Actual_Qty += Number(r.actual) || 0
+      e.Forecast_Qty += Number(r.forecast) || 0
+    }
+    return [...agg.values()].sort((a, b) => (a.Date < b.Date ? -1 : 1))
+  }
+
   const w = where(brand, f)
   return fromRollupOr(
     table,
@@ -483,6 +567,23 @@ export async function byLocation(brand, f) {
   // Only a product filter forces the big table here — the branch rollup has
   // every branch for the whole calendar and no product column to filter on.
   const table = f.products?.length ? 'cube_daily' : 'cube_location_daily'
+
+  if (readFromFiles()) {
+    let rows
+    if (table === 'cube_location_daily') rows = fileLocationDailyAll(brand)
+    else rows = fileDailyAll(brand)
+    rows = filterRows(rows, brand, f)
+    const agg = new Map()
+    for (const r of rows) {
+      const loc = String(r.location ?? '')
+      if (!agg.has(loc)) agg.set(loc, { LocationID: loc, Actual_Qty: 0, Forecast_Qty: 0 })
+      const e = agg.get(loc)
+      e.Actual_Qty += Number(r.actual) || 0
+      e.Forecast_Qty += Number(r.forecast) || 0
+    }
+    return [...agg.values()].sort((a, b) => (b.Actual_Qty || 0) - (a.Actual_Qty || 0))
+  }
+
   const w = where(brand, f)
   return fromRollupOr(
     table,
@@ -506,7 +607,29 @@ export async function topProducts(brand, f, top = 0) {
    * cube_product_daily only reaches as far as cube_daily does, so it is the
    * fallback rather than the first choice.
    */
-  const limit = Number(top) > 0 ? ` LIMIT ${Math.floor(Number(top))}` : ''
+  const lim = Number(top) > 0 ? Math.floor(Number(top)) : 0
+
+  if (readFromFiles()) {
+    let rows
+    if (f.locations?.length) {
+      rows = filterRows(fileDailyAll(brand), brand, f)
+    } else {
+      rows = filterRows(fileArticleDailyAll(brand), brand, f)
+    }
+    const agg = new Map()
+    for (const r of rows) {
+      const p = String(r.product ?? '')
+      if (!agg.has(p)) agg.set(p, { ProductName_Fixed_Option: p, Actual_Qty: 0, Forecast_Qty: 0 })
+      const e = agg.get(p)
+      e.Actual_Qty += Number(r.actual) || 0
+      e.Forecast_Qty += Number(r.forecast) || 0
+    }
+    let result = [...agg.values()].sort((a, b) => (b.Actual_Qty || 0) - (a.Actual_Qty || 0))
+    if (lim > 0) result = result.slice(0, lim)
+    return result
+  }
+
+  const limit = lim > 0 ? ` LIMIT ${lim}` : ''
 
   // A branch filter forces the detail table, which has no monthly twin — it is
   // already confined to a few months, so a window it can answer is small.
@@ -572,6 +695,18 @@ export async function topProducts(brand, f, top = 0) {
  * sells, exactly as the live query does.
  */
 export async function locations(brand, f) {
+  if (readFromFiles()) {
+    const table = f.products?.length ? 'cube_daily' : 'cube_location_daily'
+    let rows = table === 'cube_location_daily' ? fileLocationDailyAll(brand) : fileDailyAll(brand)
+    rows = filterRows(rows, brand, { ...f, locations: null })
+    const set = new Set()
+    for (const r of rows) {
+      const v = String(r.location ?? '')
+      if (v) set.add(v)
+    }
+    return [...set].sort()
+  }
+
   const { sql, args } = where(brand, { ...f, locations: null })
   // The branch rollup carries every branch for the whole calendar; only a
   // product filter needs the table that has a product column to filter on.
@@ -584,6 +719,21 @@ export async function locations(brand, f) {
 }
 
 export async function products(brand, f) {
+  if (readFromFiles()) {
+    let rows
+    if (f.locations?.length) {
+      rows = filterRows(fileDailyAll(brand), brand, { ...f, products: null })
+    } else {
+      rows = filterRows(fileArticleDailyAll(brand), brand, { ...f, products: null })
+    }
+    const set = new Set()
+    for (const r of rows) {
+      const v = String(r.product ?? '')
+      if (v) set.add(v)
+    }
+    return [...set].sort()
+  }
+
   // A branch filter falls back to the detail table, which has no monthly twin.
   // It is confined to a few months anyway, so that scan is small either way.
   if (f.locations?.length) {
@@ -618,7 +768,19 @@ export async function products(brand, f) {
  */
 export async function articleNames(brand, f) {
   if (f?.locations?.length) return null
-  const { sql, args } = where(brand, { ...f, locations: null, products: null })
+
+  if (readFromFiles()) {
+    const rows = filterRows(fileArticleDailyAll(brand), brand, { ...f, locations: null, products: null })
+    const seen = new Map()
+    for (const r of rows) {
+      const v = String(r.article ?? '')
+      if (v && !seen.has(v)) seen.set(v, String(r.product ?? ''))
+    }
+    return [...seen.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+      .map(([v, p]) => ({ value: v, label: v, hint: p }))
+  }
+
   const rows = await distinctOverWindow({
     brand,
     daily: 'cube_article_daily',
@@ -641,6 +803,21 @@ export async function articleNames(brand, f) {
  * component list you are about to choose from.
  */
 async function recipeList(brand, f, column) {
+  if (readFromFiles()) {
+    const rows = filterRows(fileComponentDailyAll(brand), brand, f)
+    const seen = new Set()
+    const out = []
+    for (const r of rows) {
+      const raw = r[column]
+      const v = typeof raw === 'string' ? raw.trim() : raw
+      const k = String(v ?? '')
+      if (!k || seen.has(k)) continue
+      seen.add(k)
+      out.push(v)
+    }
+    return out.sort((a, b) => (String(a) < String(b) ? -1 : 1))
+  }
+
   const rows = await distinctOverWindow({
     brand,
     daily: 'cube_component_daily',
@@ -938,6 +1115,47 @@ export async function componentLevel(brand, f, grain = {}) {
     }))
   }
 
+  if (readFromFiles()) {
+    let rows = fileComponentDailyAll(brand)
+    rows = rows.filter(r => r.brand === brand && r.date >= f.dateFrom && r.date <= f.dateTo)
+    for (const [key, column] of [['items', 'item'], ['recipeGroups', 'recipe'], ['nodeTypes', 'node_type']]) {
+      if (f[key]?.length) {
+        const set = new Set(f[key].map(v => String(v).trim()))
+        rows = rows.filter(r => set.has(String(r[column] ?? '').trim()))
+      }
+    }
+    if (grain.date) {
+      const agg = new Map()
+      for (const r of rows) {
+        const nt = String(r.node_type ?? '').trim()
+        const key = `${r.date}|${r.recipe}|${r.item}|${r.article}|${r.bu}|${nt}`
+        if (!agg.has(key)) agg.set(key, {
+          Date: r.date, 'Recipe Group': r.recipe, Item: r.item,
+          'Item No.': r.article, BU: r.bu, 'Node Type': nt,
+          Component_Actual_Qty: 0, Component_Forecast_Qty: 0,
+        })
+        const e = agg.get(key)
+        e.Component_Actual_Qty += Number(r.actual) || 0
+        e.Component_Forecast_Qty += Number(r.forecast) || 0
+      }
+      return [...agg.values()].sort((a, b) => (b.Component_Forecast_Qty || 0) - (a.Component_Forecast_Qty || 0))
+    }
+    const agg = new Map()
+    for (const r of rows) {
+      const nt = String(r.node_type ?? '').trim()
+      const key = `${r.recipe}|${r.item}|${r.article}|${r.bu}|${nt}`
+      if (!agg.has(key)) agg.set(key, {
+        'Recipe Group': r.recipe, Item: r.item, 'Item No.': r.article,
+        BU: r.bu, 'Node Type': nt,
+        Component_Actual_Qty: 0, Component_Forecast_Qty: 0,
+      })
+      const e = agg.get(key)
+      e.Component_Actual_Qty += Number(r.actual) || 0
+      e.Component_Forecast_Qty += Number(r.forecast) || 0
+    }
+    return [...agg.values()].sort((a, b) => (b.Component_Forecast_Qty || 0) - (a.Component_Forecast_Qty || 0))
+  }
+
   // The recipe-side predicates, held apart from the date and the brand so the
   // same list can be dropped into either grain's query.
   const filters = { sql: [], args: [] }
@@ -1029,6 +1247,16 @@ export async function outboundByArticle(brand, f) {
   const win = outboundWindow(coverageCache.get(brand), f)
   if (!win) return null
 
+  if (readFromFiles()) {
+    const src = fileOutboundDailyAll(brand)
+      .filter(r => r.date >= win.from && r.date <= win.to)
+    const agg = new Map()
+    for (const r of src) {
+      const a = String(r.article)
+      agg.set(a, (agg.get(a) || 0) + (Number(r.qty) || 0))
+    }
+    return agg
+  }
   const rows = await sumOverWindow({
     brand,
     daily: 'cube_outbound_daily',
@@ -1065,6 +1293,16 @@ export async function outboundByDay(brand, f, articles = null) {
   if (!win) return null
   if (articles && !articles.size) return new Map()
 
+  if (readFromFiles()) {
+    const src = fileOutboundDailyAll(brand)
+      .filter(r => r.date >= win.from && r.date <= win.to && (!articles || articles.has(String(r.article))))
+    const agg = new Map()
+    for (const r of src) {
+      const d = String(r.date).slice(0, 10)
+      agg.set(d, (agg.get(d) || 0) + (Number(r.qty) || 0))
+    }
+    return new Map([...agg.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)))
+  }
   const rows = await rowsOf(
     `SELECT date, SUM(qty) AS qty
        FROM cube_outbound_daily
@@ -1091,6 +1329,16 @@ export async function outboundByDay(brand, f, articles = null) {
  */
 export async function forecastSalesByDay(brand, f, { allBrands = false } = {}) {
   if (!f?.dateFrom || !f?.dateTo) return new Map()
+  if (readFromFiles()) {
+    const src = allSalesDaily(brand, allBrands)
+      .filter(r => r.date >= f.dateFrom && r.date <= f.dateTo)
+    const agg = new Map()
+    for (const r of src) {
+      const d = String(r.date).slice(0, 10)
+      agg.set(d, (agg.get(d) || 0) + (Number(r.value) || 0))
+    }
+    return new Map([...agg.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)))
+  }
   const rows = await rowsOf(
     `SELECT date, SUM(value) AS forecast
        FROM cube_sales_daily
@@ -1109,6 +1357,16 @@ export async function outboundByArticleDay(brand, f) {
   const win = outboundWindow(coverageCache.get(brand), f)
   if (!win) return null
 
+  if (readFromFiles()) {
+    const src = fileOutboundDailyAll(brand)
+      .filter(r => r.date >= win.from && r.date <= win.to)
+    const agg = new Map()
+    for (const r of src) {
+      const key = `${r.article}|${String(r.date).slice(0, 10)}`
+      agg.set(key, (agg.get(key) || 0) + (Number(r.qty) || 0))
+    }
+    return agg
+  }
   const rows = await rowsOf(
     `SELECT date, article, SUM(qty) AS qty
        FROM cube_outbound_daily
@@ -1142,6 +1400,12 @@ const shippedCache = new Map()
 export async function articlesShippedTo(brand) {
   const held = shippedCache.get(brand)
   if (held) return held
+  if (readFromFiles()) {
+    const monthly = fileOutboundMonthly(brand)
+    const out = new Set(monthly.map(r => String(r.article)))
+    shippedCache.set(brand, out)
+    return out
+  }
   const rows = await rowsOf('SELECT DISTINCT article FROM cube_outbound_monthly WHERE brand = ?', [brand])
   const out = new Set(rows.map((r) => String(r.article)))
   shippedCache.set(brand, out)
@@ -1201,6 +1465,21 @@ export async function monthlySales(brand, months, { allBrands = false } = {}) {
    * Warehouse Forecast, Stock Article and the Sales Plan's article forecast -
    * the three places asked to move. Nothing else reads it.
    */
+  if (readFromFiles()) {
+    const monthSet = new Set(months)
+    const src = allSalesDaily(brand, allBrands)
+      .filter(r => monthSet.has(String(r.date).slice(0, 7)))
+    const agg = new Map()
+    for (const r of src) {
+      const m = String(r.date).slice(0, 7)
+      if (!agg.has(m)) agg.set(m, { actual: 0, forecast: 0 })
+      const e = agg.get(m)
+      const act = r.actual_fc ?? r.actual
+      e.actual += (act !== null && act !== undefined && Number.isFinite(Number(act))) ? Number(act) : 0
+      e.forecast += Number(r.value) || 0
+    }
+    return agg
+  }
   const rows = await rowsOf(
     `SELECT LEFT(date, 7) AS month,
             SUM(COALESCE(actual_fc, actual)) AS actual,
@@ -1220,6 +1499,17 @@ export async function monthlySales(brand, months, { allBrands = false } = {}) {
 /** What went out to this brand, by article and by month. */
 export async function outboundByMonth(brand, months) {
   if (!months?.length) return new Map()
+  if (readFromFiles()) {
+    const monthSet = new Set(months)
+    const monthly = fileOutboundMonthly(brand).filter(r => monthSet.has(r.month))
+    const out = new Map()
+    for (const r of monthly) {
+      const a = String(r.article)
+      if (!out.has(a)) out.set(a, new Map())
+      out.get(a).set(String(r.month), Number(r.qty) || 0)
+    }
+    return out
+  }
   const rows = await rowsOf(
     `SELECT article, month, qty
        FROM cube_outbound_monthly
@@ -1258,6 +1548,17 @@ export async function outboundByMonth(brand, months) {
  */
 export async function siteOutboundByMonth(brand, months) {
   if (!months?.length) return new Map()
+  if (readFromFiles()) {
+    const monthSet = new Set(months)
+    const rows = fileSiteOutboundAll(brand).filter(r => monthSet.has(r.month))
+    const out = new Map()
+    for (const r of rows) {
+      const a = String(r.article)
+      if (!out.has(a)) out.set(a, new Map())
+      out.get(a).set(String(r.month), Number(r.qty) || 0)
+    }
+    return out
+  }
   const rows = await rowsOf(
     `SELECT article, month, qty
        FROM cube_site_outbound_monthly
@@ -1287,6 +1588,23 @@ export async function siteOutboundByMonth(brand, months) {
  */
 export async function siteOutboundAllByMonth(months) {
   if (!months?.length) return new Map()
+  if (readFromFiles()) {
+    const monthSet = new Set(months)
+    const all = fileSiteOutboundAllBrands().filter(r => monthSet.has(r.month))
+    const agg = new Map()
+    for (const r of all) {
+      const key = `${r.article}|${r.month}`
+      if (!agg.has(key)) agg.set(key, { article: r.article, month: r.month, qty: 0 })
+      agg.get(key).qty += Number(r.qty) || 0
+    }
+    const out = new Map()
+    for (const v of agg.values()) {
+      const a = String(v.article)
+      if (!out.has(a)) out.set(a, new Map())
+      out.get(a).set(String(v.month), v.qty)
+    }
+    return out
+  }
   const rows = await rowsOf(
     `SELECT article, month, SUM(qty) AS qty
        FROM cube_site_outbound_monthly
@@ -1314,6 +1632,14 @@ export async function siteOutboundAllByMonth(months) {
  */
 export async function actualSales(brand, f, { allBrands = false } = {}) {
   if (!f?.dateFrom || !f?.dateTo) return null
+  if (readFromFiles()) {
+    const src = allSalesDaily(brand, allBrands)
+      .filter(r => r.date >= f.dateFrom && r.date <= f.dateTo)
+    if (!src.length) return null
+    let total = 0
+    for (const r of src) total += Number(r.value) || 0
+    return Number.isFinite(total) ? total : null
+  }
   const rows = await rowsOf(
     `SELECT SUM(value) AS actual
        FROM cube_sales_daily
@@ -1339,6 +1665,25 @@ export async function actualSales(brand, f, { allBrands = false } = {}) {
  */
 export async function salesVintage(brand, f, { allBrands = false } = {}) {
   if (!f?.dateFrom || !f?.dateTo) return null
+  if (readFromFiles()) {
+    const brands = allBrands ? config.brands.map(b => b.code) : [brand]
+    let maxAsOf = null
+    for (const b of brands) {
+      for (const r of fileSalesVintageAll(b)) {
+        if (r.as_of < f.dateFrom && (!maxAsOf || r.as_of > maxAsOf)) maxAsOf = r.as_of
+      }
+    }
+    if (!maxAsOf) return null
+    let total = 0
+    for (const b of brands) {
+      for (const r of fileSalesVintageAll(b)) {
+        if (r.as_of === maxAsOf && r.date >= f.dateFrom && r.date <= f.dateTo) {
+          total += Number(r.value) || 0
+        }
+      }
+    }
+    return Number.isFinite(total) && total > 0 ? total : null
+  }
   const rows = await rowsOf(
     `SELECT SUM(value) AS forecast
        FROM cube_sales_vintage
@@ -1413,6 +1758,14 @@ function guardForecastSource(brand, f) {
  * would mean "the copy says these days are worth nothing".
  */
 async function copySales(brand, from, to, allBrands = false) {
+  if (readFromFiles()) {
+    const src = allSalesDaily(brand, allBrands)
+      .filter(r => r.date >= from && r.date <= to)
+    if (!src.length) return null
+    let total = 0
+    for (const r of src) total += Number(r.value) || 0
+    return Number.isFinite(total) ? total : null
+  }
   const rows = await rowsOf(
     `SELECT SUM(value) AS v, COUNT(*) AS n FROM cube_sales_daily
       WHERE ${allBrands ? '' : 'brand = ? AND '}date >= ? AND date <= ?`,
@@ -1432,6 +1785,23 @@ async function copySales(brand, from, to, allBrands = false) {
  * screen would say which month came from where.
  */
 async function copyMonthlySales(brand, year) {
+  if (readFromFiles()) {
+    const from = `${year}-01-01`
+    const to = `${year}-12-31`
+    const src = fileSalesDailyAll(brand).filter(r => r.date >= from && r.date <= to)
+    if (!src.length) return null
+    const out = new Array(12).fill(null)
+    const agg = new Map()
+    for (const r of src) {
+      const m = String(r.date).slice(0, 7)
+      agg.set(m, (agg.get(m) || 0) + (Number(r.value) || 0))
+    }
+    for (const [m, v] of agg) {
+      const idx = Number(m.slice(5, 7))
+      if (idx >= 1 && idx <= 12) out[idx - 1] = v
+    }
+    return out
+  }
   const rows = await rowsOf(
     `SELECT LEFT(date, 7) AS m, SUM(value) AS v FROM cube_sales_daily
       WHERE brand = ? AND date >= ? AND date <= ?
@@ -1522,6 +1892,13 @@ async function plannedSales(brand, f, allBrands) {
  */
 async function planMix(brand, plan, window = null) {
   const salesOf = async (from, to) => {
+    if (readFromFiles()) {
+      let total = 0
+      for (const r of fileSalesDailyAll(brand)) {
+        if (r.date >= from && r.date <= to) total += Number(r.value) || 0
+      }
+      return total
+    }
     const rows = await rowsOf(
       `SELECT SUM(value) AS forecast FROM cube_sales_daily
         WHERE brand = ? AND date >= ? AND date <= ?`,
@@ -1586,6 +1963,13 @@ export async function forecastSales(brand, f, { allBrands = false, allowUnplanne
   // of the plan. Null here means there is no plan and nothing changes.
   const planned = await plannedSales(brand, f, allBrands)
   if (planned !== null) return planned
+  if (readFromFiles()) {
+    const src = allSalesDaily(brand, allBrands)
+      .filter(r => r.date >= f.dateFrom && r.date <= f.dateTo)
+    let total = 0
+    for (const r of src) total += Number(r.value) || 0
+    return Number.isFinite(total) ? total : null
+  }
   // Same reasoning as monthlySales: the bucket borrows everyone's denominator.
   const rows = await rowsOf(
     `SELECT SUM(value) AS forecast
@@ -1612,6 +1996,20 @@ export function todayFor(brand) {
 let elsewhereCache = null
 
 export async function outboundElsewhere() {
+  if (readFromFiles()) {
+    if (elsewhereCache) return elsewhereCache
+    const rows = fileElsewhereAll().sort((a, b) => (Number(b.qty) || 0) - (Number(a.qty) || 0))
+    const out = new Map()
+    for (const r of rows) {
+      const a = String(r.article)
+      const held = out.get(a) ?? { total: 0, top: null }
+      held.total += Number(r.qty) || 0
+      if (!held.top) held.top = { destination: String(r.destination), qty: Number(r.qty) || 0 }
+      out.set(a, held)
+    }
+    elsewhereCache = out
+    return out
+  }
   if (elsewhereCache) return elsewhereCache
   const work = (async () => {
     const rows = await rowsOf(
@@ -1622,7 +2020,6 @@ export async function outboundElsewhere() {
       const a = String(r.article)
       const held = out.get(a) ?? { total: 0, top: null }
       held.total += Number(r.qty) || 0
-      // Rows arrive largest first, so the first one seen is the main route.
       if (!held.top) held.top = { destination: String(r.destination), qty: Number(r.qty) || 0 }
       out.set(a, held)
     }
@@ -1652,6 +2049,15 @@ export async function articlesShippedSince(months = 6, today = new Date()) {
   if (held) return held
 
   const work = (async () => {
+    if (readFromFiles()) {
+      const monthSet = new Set(list)
+      const all = allOutboundMonthly()
+      const out = new Set()
+      for (const r of all) {
+        if (monthSet.has(r.month) && Number(r.qty) > 0) out.add(String(r.article))
+      }
+      return out
+    }
     const rows = await rowsOf(
       `SELECT DISTINCT article FROM cube_outbound_monthly
         WHERE month IN (${list.map(() => '?').join(', ')}) AND qty > 0`,
@@ -1678,9 +2084,14 @@ let everShippedCache = null
 export async function articlesEverShipped() {
   if (everShippedCache) return everShippedCache
   const work = (async () => {
-    // An empty bind list, not none: `rowsOf` passes its second argument
-    // straight to the driver, and `undefined` arrives as one null parameter
-    // against a statement that takes none.
+    if (readFromFiles()) {
+      const all = allOutboundMonthly()
+      const out = new Set()
+      for (const r of all) {
+        if (Number(r.qty) > 0) out.add(String(r.article))
+      }
+      return out
+    }
     const rows = await rowsOf(`SELECT DISTINCT article FROM cube_outbound_monthly WHERE qty > 0`, [])
     return new Set(rows.map((r) => String(r.article)))
   })()
@@ -1713,10 +2124,9 @@ export function forgetElsewhere() {
 let masterCache = null
 
 export async function articleMaster() {
+  if (readFromFiles()) return fileArticleAll()
   if (masterCache) return masterCache
   const work = (async () => {
-    // An explicit empty list: the driver binds whatever it is handed, and
-    // `undefined` reaches PostgreSQL as one bad parameter.
     const rows = await rowsOf('SELECT article, name, unit FROM cube_article', [])
     const out = new Map()
     for (const r of rows) {
@@ -1749,6 +2159,14 @@ export function forgetMaster() {
  */
 export async function articleHistory(article, months) {
   if (!article || !months?.length) return []
+  if (readFromFiles()) {
+    const monthSet = new Set(months)
+    const a = String(article)
+    const all = allOutboundMonthly()
+    return all
+      .filter(r => String(r.article) === a && monthSet.has(r.month))
+      .sort((x, y) => (x.month < y.month ? -1 : 1))
+  }
   return rowsOf(
     `SELECT brand, month, qty
        FROM cube_outbound_monthly
@@ -1797,6 +2215,16 @@ let recipeCache = null
 export async function recipeArticles() {
   if (recipeCache) return recipeCache
   const work = (async () => {
+    if (readFromFiles()) {
+      const set = new Set()
+      for (const b of config.brands) {
+        for (const r of fileComponentDailyAll(b.code)) {
+          const a = String(r.article ?? '')
+          if (a) set.add(a)
+        }
+      }
+      return set
+    }
     const rows = await rowsOf(
       "SELECT DISTINCT article FROM cube_component_daily WHERE article <> ''",
       []
@@ -1839,6 +2267,31 @@ export async function shipHistory({ asAt, recentFrom }) {
   if (held) return held
 
   const work = (async () => {
+    if (readFromFiles()) {
+      const all = allOutboundDaily()
+      const acc = new Map()
+      for (const r of all) {
+        if (!(Number(r.qty) > 0) || r.date > asAt) continue
+        const a = String(r.article)
+        if (!acc.has(a)) acc.set(a, { last: null, first: null, total: 0, recentDays: new Set() })
+        const e = acc.get(a)
+        const d = String(r.date).slice(0, 10)
+        if (!e.last || d > e.last) e.last = d
+        if (!e.first || d < e.first) e.first = d
+        e.total += Number(r.qty) || 0
+        if (d >= recentFrom) e.recentDays.add(d)
+      }
+      const out = new Map()
+      for (const [a, e] of acc) {
+        out.set(a, {
+          lastShipped: e.last,
+          firstShipped: e.first,
+          totalQty: e.total,
+          recentDays: e.recentDays.size,
+        })
+      }
+      return out
+    }
     const rows = await rowsOf(
       `SELECT article,
               MAX(date) AS last_date,
@@ -1879,6 +2332,25 @@ export function forgetShipHistory() {
  * only be counted by subtracting from the weeks available.
  */
 export async function shippingWeeks(from, to) {
+  if (readFromFiles()) {
+    const all = allOutboundDaily()
+    const acc = new Map()
+    for (const r of all) {
+      if (!(Number(r.qty) > 0) || r.date < from || r.date > to) continue
+      const a = String(r.article)
+      if (!acc.has(a)) acc.set(a, { weeks: new Set(), qty: 0 })
+      const e = acc.get(a)
+      const d = new Date(r.date + 'T00:00:00Z')
+      const thu = new Date(d); thu.setUTCDate(d.getUTCDate() + (4 - ((d.getUTCDay() + 6) % 7 + 1)))
+      const jan1 = new Date(Date.UTC(thu.getUTCFullYear(), 0, 1))
+      const wn = Math.ceil(((thu - jan1) / 86400000 + 1) / 7)
+      e.weeks.add(`${thu.getUTCFullYear()}-${String(wn).padStart(2, '0')}`)
+      e.qty += Number(r.qty) || 0
+    }
+    return [...acc.entries()].map(([article, e]) => ({
+      article, weeks_shipped: e.weeks.size, qty: e.qty,
+    }))
+  }
   return rowsOf(
     `SELECT article,
             COUNT(DISTINCT to_char(date::date, 'IYYY-IW')) AS weeks_shipped,
@@ -1897,6 +2369,17 @@ export async function shippingWeeks(from, to) {
  * divides by, so the chart and the forecast are reading one number.
  */
 export async function salesByDate(from, to) {
+  if (readFromFiles()) {
+    const src = allSalesDaily(null, true).filter(r => r.date >= from && r.date <= to)
+    const agg = new Map()
+    for (const r of src) {
+      const d = String(r.date).slice(0, 10)
+      agg.set(d, (agg.get(d) || 0) + (Number(r.value) || 0))
+    }
+    return [...agg.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+      .map(([date, value]) => ({ date, value }))
+  }
   return rowsOf(
     `SELECT date, SUM(value) AS value
        FROM cube_sales_daily
@@ -1915,6 +2398,17 @@ export async function salesByDate(from, to) {
  * holds one pile per article whoever it is destined for.
  */
 export async function outboundByArticleDates(from, to) {
+  if (readFromFiles()) {
+    const all = allOutboundDaily()
+    const agg = new Map()
+    for (const r of all) {
+      if (r.date < from || r.date > to || !(Number(r.qty) > 0)) continue
+      const key = `${r.article}|${r.date}`
+      if (!agg.has(key)) agg.set(key, { article: String(r.article), date: String(r.date), qty: 0 })
+      agg.get(key).qty += Number(r.qty) || 0
+    }
+    return [...agg.values()]
+  }
   return rowsOf(
     `SELECT article, date, SUM(qty) AS qty
        FROM cube_outbound_daily
@@ -1926,6 +2420,18 @@ export async function outboundByArticleDates(from, to) {
 
 /** What each article shipped by day of week, Sunday = 0. */
 export async function shippingWeekdays(from, to) {
+  if (readFromFiles()) {
+    const all = allOutboundDaily()
+    const agg = new Map()
+    for (const r of all) {
+      if (!(Number(r.qty) > 0) || r.date < from || r.date > to) continue
+      const dow = new Date(r.date + 'T00:00:00Z').getUTCDay()
+      const key = `${r.article}|${dow}`
+      if (!agg.has(key)) agg.set(key, { article: String(r.article), dow, qty: 0 })
+      agg.get(key).qty += Number(r.qty) || 0
+    }
+    return [...agg.values()]
+  }
   return rowsOf(
     `SELECT article,
             EXTRACT(DOW FROM date::date) AS dow,
@@ -1939,6 +2445,19 @@ export async function shippingWeekdays(from, to) {
 
 /** The constants for items no recipe covers, and the article master. */
 export async function constantsFromCopy(brand) {
+  if (readFromFiles()) {
+    const rows = fileConstantFor(brand)
+    const out = new Map()
+    for (const r of rows) {
+      out.set(String(r.article), {
+        constant: Number(r.constant),
+        outbound: Number(r.outbound) || 0,
+        name: r.name ?? '',
+        unit: r.unit ?? '',
+      })
+    }
+    return out
+  }
   const rows = await rowsOf(
     `SELECT c.article, c.constant, c.outbound, a.name, a.unit
        FROM cube_constant c
@@ -2017,6 +2536,29 @@ export async function productLevel(brand, f) {
     return rows.filter((r) => wanted.has(String(r.ProductName_Fixed_Option)))
   }
 
+  if (readFromFiles()) {
+    let rows = filterRows(fileArticleDailyAll(brand), brand, f)
+    const agg = new Map()
+    for (const r of rows) {
+      const key = `${r.article}|${r.product}`
+      if (!agg.has(key)) agg.set(key, {
+        Clean_ItemID: r.article, ProductName_Fixed_Option: r.product,
+        Actual_Qty: 0, Forecast_Qty: 0,
+      })
+      const e = agg.get(key)
+      e.Actual_Qty += Number(r.actual) || 0
+      e.Forecast_Qty += Number(r.forecast) || 0
+    }
+    return [...agg.values()]
+      .map(r => ({
+        ...r,
+        Variance_Qty: r.Actual_Qty - r.Forecast_Qty,
+        Variance_Pct: r.Forecast_Qty === 0 ? 0 : (r.Actual_Qty - r.Forecast_Qty) / r.Forecast_Qty,
+        CHAINID: brand,
+      }))
+      .sort((a, b) => (b.Actual_Qty || 0) - (a.Actual_Qty || 0))
+  }
+
   const filters = { sql: [], args: [] }
   if (f.products?.length) {
     filters.sql.push(`product IN (${f.products.map(() => '?').join(', ')})`)
@@ -2057,6 +2599,34 @@ export async function productLevel(brand, f) {
  * Power BI exactly as it did before.
  */
 export async function planFor(brand, f = {}) {
+  if (readFromFiles()) {
+    let rows = filePlanAll(brand)
+    if (!rows.length) return null
+    for (const [column, values] of [
+      ['location', f.locations],
+      ['product', f.products],
+      ['article', f.articles],
+      ['prep_status', Array.isArray(f.prepStatus) ? f.prepStatus : f.prepStatus ? [f.prepStatus] : null],
+    ]) {
+      const list = (values ?? []).filter(v => v && v !== 'All')
+      if (!list.length) continue
+      const set = new Set(list.map(String))
+      rows = rows.filter(r => set.has(String(r[column])))
+    }
+    rows = rows.filter(r => Number(r.tomorrow_qty) > 0)
+    rows.sort((a, b) => (Number(b.tomorrow_qty) || 0) - (Number(a.tomorrow_qty) || 0))
+    return rows.map(r => ({
+      Clean_ItemID: r.article,
+      LocationID: r.location,
+      ProductName_Fixed_Option: r.product,
+      Tomorrow_Forecast_Qty: Number(r.tomorrow_qty) || 0,
+      Last_Avg_Actual: Number(r.last_avg) || 0,
+      Demand_Change_Pct: Number(r.demand_change) || 0,
+      Prep_Status: r.prep_status,
+      CHAINID: brand,
+    }))
+  }
+
   const held = await rowsOf('SELECT COUNT(*)::int AS n FROM cube_plan WHERE brand = ?', [brand])
   if (!(held[0]?.n > 0)) return null
 
@@ -2092,6 +2662,19 @@ export async function planFor(brand, f = {}) {
 
 /** The five cards above it. Null when nothing has been copied. */
 export async function planKpisFor(brand) {
+  if (readFromFiles()) {
+    const r = filePlanKpisGet(brand)
+    if (!r) return null
+    return {
+      Tomorrow_Forecast_Qty: Number(r.tomorrow_qty) || 0,
+      Products_To_Prepare: Number(r.to_prepare) || 0,
+      High_Demand_Products: Number(r.high_demand) || 0,
+      Low_Demand_Products: Number(r.low_demand) || 0,
+      Today_Forecast_Qty: Number(r.today_qty) || 0,
+      Plan_Date: r.plan_date ?? null,
+      Today_Date: r.today_date ?? null,
+    }
+  }
   const rows = await rowsOf('SELECT * FROM cube_plan_kpis WHERE brand = ?', [brand])
   const r = rows[0]
   if (!r) return null
@@ -2107,6 +2690,9 @@ export async function planKpisFor(brand) {
 }
 
 export async function stats() {
+  if (readFromFiles()) {
+    return { rows: 0, brands: fileCoverageAll() }
+  }
   const { n } = (await pg.get('SELECT COUNT(*)::int AS n FROM cube_daily')) ?? { n: 0 }
   return { rows: n, brands: await pg.all('SELECT * FROM cube_coverage ORDER BY brand') }
 }

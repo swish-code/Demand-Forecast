@@ -80,6 +80,19 @@
  */
 import { pg } from '../db/accounts.js'
 import { loadPlanSources, forecastAnnual } from '../cube/planSource.js'
+import {
+  fileSalesPlanAll, fileSalesPlanSave, fileSalesPlanDelete,
+  filePlanShapeAll,
+} from '../cube/cubeStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) {
+    console.error(`[file-write-behind] ${label}: ${err.message}`)
+  }
+}
 
 /*
  * Held in memory, and readable synchronously.
@@ -218,7 +231,9 @@ export async function loadSalesPlans() {
   }
 
   const [rows, scoped, shaped, sources] = await Promise.all([
-    pg.all(`SELECT brand, year, value, updated_at, updated_by FROM cube_sales_plan`, []),
+    readFromFiles()
+      ? fileSalesPlanAll()
+      : pg.all(`SELECT brand, year, value, updated_at, updated_by FROM cube_sales_plan`, []),
     baseYear
       ? pg.all(
           `SELECT brand, SUM(value) AS total FROM cube_sales_daily
@@ -226,7 +241,9 @@ export async function loadSalesPlans() {
           [`${baseYear}-01-01`, `${baseYear}-12-31`]
         )
       : Promise.resolve([]),
-    pg.all(`SELECT brand, year, month, weight, source FROM cube_plan_shape`, []),
+    readFromFiles()
+      ? filePlanShapeAll()
+      : pg.all(`SELECT brand, year, month, weight, source FROM cube_plan_shape`, []),
     loadPlanSources(),
   ])
   const base = new Map(scoped.map((r) => [String(r.brand), Number(r.total) || 0]))
@@ -632,23 +649,33 @@ export async function saveSalesPlan(brand, year, value, who = null) {
   if (!Number.isInteger(y) || y < 2000 || y > 2100) throw new Error('That is not a usable year.')
   if (!Number.isFinite(v) || v < 0) throw new Error('The sales figure has to be a number, and not negative.')
 
-  await pg.run(
-    `INSERT INTO cube_sales_plan (brand, year, value, updated_at, updated_by)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (brand, year) DO UPDATE
-       SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
-    [code, y, v, new Date().toISOString(), who]
-  )
+  fileWriteBehind(`salesPlan:save:${code}/${y}`, () => fileSalesPlanSave(code, y, v, who))
+
+  if (pgliteWrites()) {
+    await pg.run(
+      `INSERT INTO cube_sales_plan (brand, year, value, updated_at, updated_by)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (brand, year) DO UPDATE
+         SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by`,
+      [code, y, v, new Date().toISOString(), who]
+    )
+  }
   await loadSalesPlans()
   return salesPlanFor(code, y)
 }
 
 /** Remove one brand's figure, and with it everything derived from it. */
 export async function clearSalesPlan(brand, year) {
-  await pg.run(`DELETE FROM cube_sales_plan WHERE brand = ? AND year = ?`, [
-    String(brand ?? '').trim(),
-    Number(year),
-  ])
+  fileWriteBehind(`salesPlan:clear:${brand}/${year}`, () =>
+    fileSalesPlanDelete(String(brand ?? '').trim(), Number(year))
+  )
+
+  if (pgliteWrites()) {
+    await pg.run(`DELETE FROM cube_sales_plan WHERE brand = ? AND year = ?`, [
+      String(brand ?? '').trim(),
+      Number(year),
+    ])
+  }
   await loadSalesPlans()
 }
 

@@ -2,7 +2,10 @@ import { config } from '../config.js'
 import { cached, ttlForWindow } from '../cache.js'
 import { timed } from '../perf.js'
 import { pg } from '../db/accounts.js'
+import { fileSiteOutboundAll, fileSiteOutboundAllBrands } from '../cube/cubeStore.js'
 import { executeQuery } from './client.js'
+
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
 import { SITE_COST_CENTRES } from '../insights/productionSource.js'
 
 /**
@@ -116,6 +119,11 @@ function wholeMonths(dateFrom, dateTo) {
 }
 
 async function copyHoldsEvery(months) {
+  if (readFromFiles()) {
+    const held = new Set()
+    for (const r of fileSiteOutboundAllBrands()) held.add(String(r.month))
+    return months.every((m) => held.has(m))
+  }
   const rows = await timed('copy', () =>
     pg.all(
       `SELECT DISTINCT month FROM cube_site_outbound_monthly
@@ -128,6 +136,17 @@ async function copyHoldsEvery(months) {
 }
 
 async function siteOutboundFromCopy(brandCode, months) {
+  if (readFromFiles()) {
+    const monthSet = new Set(months)
+    const out = new Map()
+    for (const r of fileSiteOutboundAll(brandCode)) {
+      if (!monthSet.has(r.month)) continue
+      const article = String(r.article ?? '').trim()
+      if (!article) continue
+      out.set(article, (out.get(article) ?? 0) + (Number(r.qty) || 0))
+    }
+    return out
+  }
   const rows = await timed('copy', () =>
     pg.all(
       `SELECT article, SUM(qty) AS qty

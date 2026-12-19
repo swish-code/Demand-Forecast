@@ -56,6 +56,16 @@ import {
   yearStoreConfigured,
   yearStoreMissing,
   yearUnitRows,
+  newBuildId,
+  stageProductQty,
+  stageIngredientQty,
+  validateProductQtyBuild,
+  validateIngredientQtyBuild,
+  publishOutputBuild,
+  discardProductQtyBuild,
+  discardIngredientQtyBuild,
+  cacheOutputBuild,
+  loadOutputCache,
 } from './yearForecastStore.js'
 
 const DAY = 86_400_000
@@ -684,4 +694,148 @@ export async function yearForecastComponentRows(code, f, grain = {}) {
 export async function yearForecastStatus() {
   if (!yearStoreConfigured()) return []
   return yearMetaAll()
+}
+
+/**
+ * Materialize daily product and ingredient quantities for one brand into the
+ * output tables. Reads from the brand's published rate/order build, so it must
+ * be called AFTER a successful `buildYearForecast`.
+ *
+ * Uses the same stage → validate → publish → retire pattern as the source
+ * forecast. The output BUILD_ID is distinct from the source BUILD_ID; the
+ * SOURCE_BUILD_ID column links back to the rate/order build it was derived from.
+ */
+export async function buildYearOutputs(brandCode) {
+  if (!yearStoreConfigured()) return { error: 'Snowflake not configured' }
+  const code = String(brandCode).toUpperCase()
+  const cov = await yearCoverage(code)
+  if (!cov?.buildId) return { error: `no published forecast build for ${code}` }
+
+  const sourceBuildId = cov.buildId
+  const buildId = newBuildId(code)
+  const builtAt = new Date().toISOString()
+  const f = { dateFrom: cov.ordersFrom, dateTo: cov.ordersTo }
+
+  const productRows = await yearUnitRows(code, f, {
+    grain: { location: true, date: true },
+    withProduct: true,
+    rounded: true,
+    buildId: sourceBuildId,
+  })
+
+  let ingredientRows = []
+  let ingredientError = null
+  const brand = brandOf(code)
+  if (brand) {
+    try {
+      const unrounded = await yearUnitRows(code, f, {
+        grain: { location: true, date: true },
+        withProduct: false,
+        rounded: false,
+        buildId: sourceBuildId,
+      })
+      if (unrounded.length) {
+        const lines = await recipeLines(brand, unrounded.map((u) => u.plu))
+        if (lines.length) {
+          const byPlu = new Map()
+          for (const l of lines) {
+            if (!byPlu.has(l.plu)) byPlu.set(l.plu, [])
+            byPlu.get(l.plu).push(l)
+          }
+          for (const u of unrounded) {
+            const qty = Number(u.qty) || 0
+            if (!qty) continue
+            for (const l of byPlu.get(String(Number(u.plu))) ?? []) {
+              ingredientRows.push({
+                location: u.location,
+                plu: u.plu,
+                date: u.date,
+                recipe: l.recipe,
+                item: l.item,
+                article: l.article,
+                unit: l.unit,
+                nodeType: l.nodeType,
+                rate: l.rate,
+                qty: qty * l.rate,
+              })
+            }
+          }
+        }
+      }
+    } catch (err) {
+      ingredientError = String(err.message).slice(0, 200)
+      console.warn(`  [year output] ${code} ingredients FAILED: ${ingredientError}`)
+    }
+  }
+
+  if (ingredientError) {
+    return {
+      brand: code,
+      error: `ingredient retrieval failed — build not published: ${ingredientError}`,
+      ingredientError,
+      productRows: productRows.length,
+    }
+  }
+
+  try {
+    await stageProductQty({ brand: code, rows: productRows, sourceBuildId, buildId, builtAt })
+    if (ingredientRows.length) {
+      await stageIngredientQty({ brand: code, rows: ingredientRows, sourceBuildId, buildId, builtAt })
+    }
+
+    const pValid = await validateProductQtyBuild(code, buildId, productRows.length)
+    const iValid = !ingredientRows.length || await validateIngredientQtyBuild(code, buildId, ingredientRows.length)
+    if (!pValid || !iValid) {
+      await discardProductQtyBuild(code, buildId).catch(() => {})
+      await discardIngredientQtyBuild(code, buildId).catch(() => {})
+      return { brand: code, error: `validation failed: product=${pValid}, ingredient=${iValid}` }
+    }
+
+    await publishOutputBuild(code, {
+      sourceBuildId,
+      productBuildId: buildId,
+      ingredientBuildId: ingredientRows.length ? buildId : null,
+      builtAt,
+      productRows: productRows.length,
+      ingredientRows: ingredientRows.length,
+    })
+
+    await cacheOutputBuild(code,
+      productRows.map((r) => ({ PLU: r.plu, PRODUCT: r.product, LOCATION: r.location, DT: r.date, QTY: r.qty })),
+      ingredientRows.map((r) => ({ PLU: r.plu, LOCATION: r.location, DT: r.date, RECIPE_GROUP: r.recipe, ITEM: r.item, ARTICLE: r.article, BU: r.unit, NODE_TYPE: r.nodeType, RECIPE_RATE: r.rate, QTY: r.qty })),
+      { buildId, sourceBuildId, builtAt },
+    ).catch(() => {})
+
+    return {
+      brand: code,
+      buildId,
+      sourceBuildId,
+      productRows: productRows.length,
+      ingredientRows: ingredientRows.length,
+    }
+  } catch (err) {
+    await discardProductQtyBuild(code, buildId).catch(() => {})
+    await discardIngredientQtyBuild(code, buildId).catch(() => {})
+    throw err
+  }
+}
+
+export async function buildAllYearOutputs() {
+  if (!yearStoreConfigured()) {
+    await loadOutputCache().catch(() => {})
+    return [{ error: 'Snowflake not configured' }]
+  }
+  const out = []
+  for (const b of config.brands ?? []) {
+    if (!b.datasetId) continue
+    try {
+      const result = await buildYearOutputs(b.code)
+      console.log(`  [year output] ${b.code}: ${result.productRows ?? 0} products, ${result.ingredientRows ?? 0} ingredients`)
+      out.push(result)
+    } catch (err) {
+      console.warn(`  [year output] ${b.code}: ${String(err.message).slice(0, 160)}`)
+      out.push({ brand: b.code, error: err.message })
+    }
+  }
+  return out
 }

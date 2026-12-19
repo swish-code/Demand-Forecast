@@ -9,6 +9,17 @@ import {
   DAILY_ACCURACY_FLOOR,
 } from './rules.js'
 import { raise, clear } from './alerts.js'
+import {
+  fileUpsertDigest, fileLatestDigest, fileDigestFor,
+  fileRecentDigests, fileDigestRow, fileAckDigest, fileEmailLogExists,
+} from './auditStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) { console.error(`[migration] JSON write failed: ${label}:`, err.message) }
+}
 
 /**
  * Builds the daily digest: runs every brand through the rules and stores the
@@ -221,32 +232,40 @@ export async function buildDigest({ reason = 'scheduled' } = {}) {
     findings,
   }
 
-  // One row per day: a manual re-run replaces the morning's copy rather than
-  // stacking a second one the admin has to choose between.
-  await pg.run(
-    `INSERT INTO digests (day, generated_at, reason, payload_json)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(day) DO UPDATE SET
-       generated_at = excluded.generated_at,
-       reason       = excluded.reason,
-       payload_json = excluded.payload_json`,
-    [digest.day, digest.generated_at, reason, JSON.stringify(digest)]
+  const payloadStr = JSON.stringify(digest)
+  fileWriteBehind('digests:upsert', () =>
+    fileUpsertDigest({ day: digest.day, generated_at: digest.generated_at, reason, payload_json: payloadStr })
   )
+
+  if (pgliteWrites()) {
+    await pg.run(
+      `INSERT INTO digests (day, generated_at, reason, payload_json)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(day) DO UPDATE SET
+         generated_at = excluded.generated_at,
+         reason       = excluded.reason,
+         payload_json = excluded.payload_json`,
+      [digest.day, digest.generated_at, reason, payloadStr]
+    )
+  }
 
   return digest
 }
 
 export async function latestDigest() {
+  if (readFromFiles()) return fileLatestDigest()
   const row = await pg.get('SELECT payload_json FROM digests ORDER BY day DESC LIMIT 1')
   return row ? JSON.parse(row.payload_json) : null
 }
 
 export async function digestFor(day) {
+  if (readFromFiles()) return fileDigestFor(day)
   const row = await pg.get('SELECT payload_json FROM digests WHERE day = ?', [day])
   return row ? JSON.parse(row.payload_json) : null
 }
 
 export function recentDigests(limit = 14) {
+  if (readFromFiles()) return Promise.resolve(fileRecentDigests(limit))
   return pg.all('SELECT day, generated_at, reason FROM digests ORDER BY day DESC LIMIT ?', [limit])
 }
 
@@ -266,7 +285,10 @@ export function startDigestSchedule() {
     if (running) return
     const now = new Date()
     if (now.getHours() < hour) return
-    if (await pg.get('SELECT 1 FROM digests WHERE day = ?', [today()])) return
+    const alreadyRan = readFromFiles()
+      ? fileDigestRow(today())
+      : await pg.get('SELECT 1 FROM digests WHERE day = ?', [today()])
+    if (alreadyRan) return
 
     running = true
     try {

@@ -23,12 +23,15 @@
  */
 import { config } from '../config.js'
 import { pg } from '../db/accounts.js'
+import { fileGetAllUsers } from '../auth/userStore.js'
 import { sendMail } from '../mail/transport.js'
 import { raise, clear } from '../insights/alerts.js'
+import { fileLogEmail } from '../insights/auditStore.js'
 import { snowflakeConfigured } from './snowflake.js'
 import { anyAlerts, alertsToSend, loadClassifications, markAlerts, recordAlerts } from './store.js'
 import { ALERT_THRESHOLD, loadAnalysis, selectAlerts } from './analysis.js'
 
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
 const MAX_ATTEMPTS = Number(process.env.COSTING_ALERT_MAX_ATTEMPTS) || 5
 export const COSTING_DEPARTMENT = 'Cost Controller'
 
@@ -48,10 +51,17 @@ function today() {
 
 /** Who receives the alert: Cost Controller accounts, plus COSTING_ALERT_TO. */
 export async function alertRecipients() {
-  const rows = await pg.all(
-    `SELECT email FROM users WHERE status = 'active' AND lower(trim(department)) = lower(?)`,
-    [COSTING_DEPARTMENT]
-  )
+  let rows
+  if (readFromFiles()) {
+    const all = fileGetAllUsers()
+    rows = all.filter(u => u.status === 'active' && String(u.department ?? '').trim().toLowerCase() === COSTING_DEPARTMENT.toLowerCase())
+      .map(u => ({ email: u.email }))
+  } else {
+    rows = await pg.all(
+      `SELECT email FROM users WHERE status = 'active' AND lower(trim(department)) = lower(?)`,
+      [COSTING_DEPARTMENT]
+    )
+  }
   const extra = String(process.env.COSTING_ALERT_TO ?? '')
     .split(/[,;]/)
     .map((s) => s.trim())
@@ -131,6 +141,13 @@ export function buildAlertEmail(alerts, { link } = {}) {
 }
 
 function logEmail({ email, subject, status, error, meta }) {
+  try {
+    fileLogEmail({ day: today(), email, role: 'variance_alert', subject, status, error, meta })
+  } catch (err) { console.error(`[migration] JSON write failed: email_log:`, err.message) }
+
+  const pgliteOn = String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+  if (!pgliteOn) return Promise.resolve()
+
   return pg
     .run(
       `INSERT INTO email_log (day, email, role, subject, status, error, meta_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,

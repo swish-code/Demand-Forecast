@@ -35,6 +35,7 @@ import { ensurePlanSource } from './cube/planSource.js'
 import { startRecipeCapture } from './mc/recipeVersions.js'
 import { readDailyTotals } from './insights/datedPm.js'
 import { pg } from './db/accounts.js'
+import { fileGetUser } from './auth/userStore.js'
 import { startFreezeSchedule, CHECK_INTERVAL_MS } from './insights/freezeScheduler.js'
 import { cachedMonthV2, monthsBetween, SYSTEM_USER } from './routes/integration.js'
 
@@ -576,8 +577,11 @@ async function initServer() {
       !config.demoMode &&
       startReplayWarm({
         handlers: rememberedRoutes,
-        findUser: (id) =>
-          pg.get('SELECT id, email, name, role, status, department FROM users WHERE id = ?', [id]),
+        findUser: (id) => {
+          const readFromFiles = String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+          if (readFromFiles) return Promise.resolve(fileGetUser(id))
+          return pg.get('SELECT id, email, name, role, status, department FROM users WHERE id = ?', [id])
+        },
         loadScope,
       })
     ) {

@@ -1,7 +1,10 @@
 import { config } from '../config.js'
 import { cached } from '../cache.js'
 import { db as pg } from '../db/driver.js'
+import { fileLocalRateAll, fileLocalOrdersAll } from '../cube/cubeStore.js'
 import { executeQuery } from '../powerbi/client.js'
+
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
 import { recipeGroupNamesFor } from './recipeBrands.js'
 import { explodeArticles } from './planArticles.js'
 
@@ -60,6 +63,33 @@ export async function localUnitsByPlu(brandCode, from, to) {
   const brand = brandOf(brandCode)
   if (!brand || !from || !to) return new Map()
 
+  const out = new Map()
+  if (readFromFiles()) {
+    const f = String(from).slice(0, 10)
+    const t = String(to).slice(0, 10)
+    const rates = fileLocalRateAll(brand.code)
+    const rateMap = new Map()
+    for (const r of rates) {
+      const k = `${r.brand}|${r.location}|${r.dow}`
+      if (!rateMap.has(k)) rateMap.set(k, [])
+      rateMap.get(k).push(r)
+    }
+    for (const o of fileLocalOrdersAll(brand.code)) {
+      if (o.brand !== brand.code || o.date < f || o.date > t || o.orders == null) continue
+      const dow = new Date(o.date + 'T00:00:00Z').getUTCDay() || 7
+      const key = `${o.brand}|${o.location}|${dow}`
+      const matched = rateMap.get(key)
+      if (!matched) continue
+      for (const r of matched) {
+        const qty = (r.rate ?? 0) * o.orders
+        if (!(qty > 0)) continue
+        const plu = String(r.plu ?? '').trim()
+        if (plu) out.set(plu, (out.get(plu) ?? 0) + qty)
+      }
+    }
+    return out
+  }
+
   const rows = await pg.all(
     `SELECT r.plu AS plu,
             SUM((r.rate * o.orders)::numeric) AS qty
@@ -75,7 +105,6 @@ export async function localUnitsByPlu(brandCode, from, to) {
     [brand.code, String(from).slice(0, 10), String(to).slice(0, 10)]
   )
 
-  const out = new Map()
   for (const r of rows) {
     const plu = String(r.plu ?? '').trim()
     const qty = Number(r.qty) || 0

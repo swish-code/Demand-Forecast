@@ -64,6 +64,21 @@
 import { pg } from '../db/accounts.js'
 import { config } from '../config.js'
 import { executeQuery } from '../powerbi/client.js'
+import {
+  fileLocalForecastMetaAll, fileLocalForecastMetaUpsert,
+  fileLocalRateAll, fileLocalRateWrite,
+  fileLocalOrdersAll, fileLocalOrdersReplace,
+  fileLocalForecastAll, fileLocalForecastReplace,
+} from '../cube/cubeStore.js'
+
+const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
+
+function fileWriteBehind(label, fn) {
+  try { fn() } catch (err) {
+    console.error(`[file-write-behind] ${label}: ${err.message}`)
+  }
+}
 
 /* ---------------------------------------------------------------- pure bits */
 
@@ -407,22 +422,39 @@ export async function buildLocalForecast(brandCode, { from, to } = {}) {
     orderRows.push([brand.code, loc, date, ts, aov, aov === null ? null : ordersFrom(ts, aov)])
   }
 
-  await pg.run('DELETE FROM local_forecast_rate WHERE brand = ?', [brand.code])
-  await pg.run('DELETE FROM local_forecast_orders WHERE brand = ? AND date >= ? AND date <= ?', [
-    brand.code,
-    salesFrom,
-    salesTo,
-  ])
-  await insertMany(
-    'local_forecast_rate',
-    ['brand', 'chain', 'location', 'plu', 'product', 'dow', 'rate'],
-    rateRows
-  )
-  await insertMany(
-    'local_forecast_orders',
-    ['brand', 'location', 'date', 'total_sales', 'aov', 'orders'],
-    orderRows
-  )
+  /* --- file writes --- */
+  const fileRateRows = rateRows.map(r => ({
+    brand: r[0], chain: r[1], location: r[2], plu: r[3], product: r[4], dow: r[5], rate: r[6],
+  }))
+  const fileOrderRows = orderRows.map(r => ({
+    brand: r[0], location: r[1], date: r[2], total_sales: r[3], aov: r[4], orders: r[5],
+  }))
+
+  fileWriteBehind('local-rate:' + brand.code, () => fileLocalRateWrite(brand.code, fileRateRows))
+  fileWriteBehind('local-orders:' + brand.code, () => fileLocalOrdersReplace(brand.code, salesFrom, salesTo, fileOrderRows))
+
+  // Pre-compute joined forecast for file reads
+  const ratesByBLD = new Map()
+  for (const r of fileRateRows) {
+    const key = `${r.brand}|${r.location}|${r.dow}`
+    if (!ratesByBLD.has(key)) ratesByBLD.set(key, [])
+    ratesByBLD.get(key).push(r)
+  }
+  const joinedRows = []
+  for (const o of fileOrderRows) {
+    if (o.orders === null || o.orders === undefined) continue
+    const dow = weekday(o.date)
+    const matchRates = ratesByBLD.get(`${o.brand}|${o.location}|${dow}`) || []
+    for (const r of matchRates) {
+      const v = r.rate * o.orders
+      joinedRows.push({
+        brand: o.brand, chain: r.chain, location: o.location, plu: r.plu, product: r.product,
+        date: o.date, rate: r.rate, total_sales: o.total_sales, aov: o.aov, orders: o.orders,
+        qty: Math.sign(v) * Math.round(Math.abs(v)),
+      })
+    }
+  }
+  fileWriteBehind('local-forecast:' + brand.code, () => fileLocalForecastReplace(brand.code, salesFrom, salesTo, joinedRows))
 
   const meta = {
     brand: brand.code,
@@ -436,19 +468,41 @@ export async function buildLocalForecast(brandCode, { from, to } = {}) {
     order_rows: orderRows.length,
     note: '',
   }
-  await pg.run(
-    `INSERT INTO local_forecast_meta
-       (brand, built_at, rate_from, rate_to, sales_from, sales_to, combos, rate_rows, order_rows, note)
-     VALUES (?,?,?,?,?,?,?,?,?,?)
-     ON CONFLICT (brand) DO UPDATE SET
-       built_at = EXCLUDED.built_at, rate_from = EXCLUDED.rate_from, rate_to = EXCLUDED.rate_to,
-       sales_from = EXCLUDED.sales_from, sales_to = EXCLUDED.sales_to, combos = EXCLUDED.combos,
-       rate_rows = EXCLUDED.rate_rows, order_rows = EXCLUDED.order_rows, note = EXCLUDED.note`,
-    [
-      meta.brand, meta.built_at, meta.rate_from, meta.rate_to, meta.sales_from,
-      meta.sales_to, meta.combos, meta.rate_rows, meta.order_rows, meta.note,
-    ]
-  )
+  fileWriteBehind('local-meta:' + brand.code, () => fileLocalForecastMetaUpsert(brand.code, meta))
+
+  /* --- PGlite writes (gated) --- */
+  if (pgliteWrites()) {
+    await pg.run('DELETE FROM local_forecast_rate WHERE brand = ?', [brand.code])
+    await pg.run('DELETE FROM local_forecast_orders WHERE brand = ? AND date >= ? AND date <= ?', [
+      brand.code,
+      salesFrom,
+      salesTo,
+    ])
+    await insertMany(
+      'local_forecast_rate',
+      ['brand', 'chain', 'location', 'plu', 'product', 'dow', 'rate'],
+      rateRows
+    )
+    await insertMany(
+      'local_forecast_orders',
+      ['brand', 'location', 'date', 'total_sales', 'aov', 'orders'],
+      orderRows
+    )
+
+    await pg.run(
+      `INSERT INTO local_forecast_meta
+         (brand, built_at, rate_from, rate_to, sales_from, sales_to, combos, rate_rows, order_rows, note)
+       VALUES (?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT (brand) DO UPDATE SET
+         built_at = EXCLUDED.built_at, rate_from = EXCLUDED.rate_from, rate_to = EXCLUDED.rate_to,
+         sales_from = EXCLUDED.sales_from, sales_to = EXCLUDED.sales_to, combos = EXCLUDED.combos,
+         rate_rows = EXCLUDED.rate_rows, order_rows = EXCLUDED.order_rows, note = EXCLUDED.note`,
+      [
+        meta.brand, meta.built_at, meta.rate_from, meta.rate_to, meta.sales_from,
+        meta.sales_to, meta.combos, meta.rate_rows, meta.order_rows, meta.note,
+      ]
+    )
+  }
   return meta
 }
 
@@ -479,10 +533,11 @@ export async function buildAllLocalForecasts({ force = false, maxAgeHours = 20 }
   const fresh = new Map()
   if (!force) {
     const cutoff = new Date(Date.now() - maxAgeHours * 3600_000).toISOString()
-    for (const r of await pg.all(
-      'SELECT brand, built_at FROM local_forecast_meta WHERE built_at > ? AND rate_rows > 0',
-      [cutoff]
-    )) {
+    const metaRows = readFromFiles()
+      ? fileLocalForecastMetaAll()
+      : await pg.all('SELECT brand, built_at FROM local_forecast_meta WHERE built_at > ? AND rate_rows > 0', [cutoff])
+    for (const r of metaRows) {
+      if (readFromFiles() && !(r.built_at > cutoff && Number(r.rate_rows) > 0)) continue
       fresh.set(r.brand, r.built_at)
     }
   }
@@ -545,6 +600,31 @@ export async function localForecastRows({
   limit = 5000,
   offset = 0,
 } = {}) {
+  if (readFromFiles()) {
+    const fromD = String(from).slice(0, 10)
+    const toD = String(to).slice(0, 10)
+    const brandSet = brands.length ? new Set(brands) : null
+    const locSet = locations.length ? new Set(locations) : null
+    const srcBrands = brandSet
+      ? (config.brands ?? []).filter(b => brandSet.has(b.code)).map(b => b.code)
+      : (config.brands ?? []).map(b => b.code)
+    let all = []
+    for (const b of srcBrands) {
+      all = all.concat(fileLocalForecastAll(b))
+    }
+    let rows = all.filter(r =>
+      r.date >= fromD && r.date <= toD &&
+      r.orders !== null && r.orders !== undefined &&
+      (!locSet || locSet.has(r.location))
+    )
+    rows.sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 :
+      (a.location < b.location ? -1 : a.location > b.location ? 1 :
+        (a.plu < b.plu ? -1 : 1)))
+    if (offset > 0) rows = rows.slice(offset)
+    if (limit > 0) rows = rows.slice(0, limit)
+    return rows
+  }
+
   const where = ['o.date >= ?', 'o.date <= ?']
   const params = [String(from).slice(0, 10), String(to).slice(0, 10)]
   /*
@@ -597,6 +677,25 @@ export async function localForecastRows({
 export async function localDailyFor(brandCode, dates) {
   const brand = brandOf(brandCode)
   if (!brand || !dates?.length) return []
+
+  if (readFromFiles()) {
+    const dateSet = new Set(dates)
+    const rows = fileLocalForecastAll(brand.code)
+      .filter(r => dateSet.has(r.date) && r.orders !== null && r.orders !== undefined)
+    const agg = new Map()
+    for (const r of rows) {
+      const key = `${r.date}|${r.product}|${r.plu}`
+      if (!agg.has(key)) agg.set(key, {
+        'Forecast_Product_Table[Date]': r.date,
+        'Forecast_Product_Table[ProductName_Fixed_Option]': r.product,
+        'Forecast_Product_Table[Clean_ItemID]': r.plu,
+        '[Qty]': 0,
+      })
+      agg.get(key)['[Qty]'] += r.qty
+    }
+    return [...agg.values()].filter(r => r['[Qty]'] > 0)
+  }
+
   return pg.all(
     `SELECT o.date                             AS "Forecast_Product_Table[Date]",
             r.product                          AS "Forecast_Product_Table[ProductName_Fixed_Option]",
@@ -619,6 +718,14 @@ export async function localDailyFor(brandCode, dates) {
 export async function localCoverage(brandCode, dates) {
   const brand = brandOf(brandCode)
   if (!brand || !dates?.length) return new Set()
+
+  if (readFromFiles()) {
+    const dateSet = new Set(dates)
+    const rows = fileLocalForecastAll(brand.code)
+      .filter(r => dateSet.has(r.date) && r.orders !== null && r.orders !== undefined)
+    return new Set(rows.map(r => String(r.date).slice(0, 10)))
+  }
+
   const rows = await pg.all(
     `SELECT DISTINCT o.date
        FROM local_forecast_orders o
@@ -635,11 +742,23 @@ export async function localCoverage(brandCode, dates) {
 
 /** The brands built, and how far each reaches — the admin page's status strip. */
 export async function localForecastStatus() {
+  if (readFromFiles()) return fileLocalForecastMetaAll()
   return pg.all('SELECT * FROM local_forecast_meta ORDER BY brand')
 }
 
 /** Branches available to filter by, per brand. */
 export async function localForecastBranches() {
+  if (readFromFiles()) {
+    const seen = new Set()
+    const out = []
+    for (const b of config.brands) {
+      for (const r of fileLocalRateAll(b.code)) {
+        const key = `${r.brand}|${r.location}`
+        if (!seen.has(key)) { seen.add(key); out.push({ brand: r.brand, location: r.location }) }
+      }
+    }
+    return out.sort((a, b) => a.brand < b.brand ? -1 : a.brand > b.brand ? 1 : (a.location < b.location ? -1 : 1))
+  }
   return pg.all(
     'SELECT DISTINCT brand, location FROM local_forecast_rate ORDER BY brand, location'
   )

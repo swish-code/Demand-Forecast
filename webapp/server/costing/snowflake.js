@@ -85,6 +85,7 @@ function connectionOptions() {
     schema: env('SNOWFLAKE_SCHEMA'),
     application: 'SWiSH_DemandForecast',
     clientSessionKeepAlive: true,
+    timeout: Number(env('SNOWFLAKE_TIMEOUT')) || 60_000,
   }
   if (env('SNOWFLAKE_ROLE')) opts.role = env('SNOWFLAKE_ROLE')
   if (env('SNOWFLAKE_PRIVATE_KEY_PATH')) {

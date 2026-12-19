@@ -2,6 +2,9 @@ import { pg } from '../db/accounts.js'
 import { config } from '../config.js'
 import { COOKIE_NAME, readCookie, resolveSession } from './sessions.js'
 import { restrictedByPageOnly, worksAtBrandLevel, seesEverything } from '../departments.js'
+import { fileGetScopes } from './userStore.js'
+
+const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
 
 /**
  * Authentication, roles, and — most importantly — data scoping.
@@ -106,7 +109,9 @@ export async function loadScope(userId, role, department = null, pages = null) {
     return { brands: null, locations: null, byBrand: null, anyBrand: null }
   }
 
-  const rows = await pg.all('SELECT brand_code, location_id FROM user_scopes WHERE user_id = ?', [userId])
+  const rows = readFromFiles()
+    ? fileGetScopes(userId)
+    : await pg.all('SELECT brand_code, location_id FROM user_scopes WHERE user_id = ?', [userId])
   // No grants means nothing, never everything.
   if (!rows.length) return { brands: new Set(), locations: new Set(), byBrand: new Map(), anyBrand: new Set() }
 
