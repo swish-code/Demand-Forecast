@@ -829,6 +829,7 @@ export function startCubeSchedule() {
   loadOutputCache()
   loadUnitCachesFromDisk()
   loadComponentCacheFromDisk()
+  clearResponses().catch(() => {})
 
   // After boot, check for stale unit caches in the background,
   // then rebuild component caches (recipe explosion) for instant Stock Article.
