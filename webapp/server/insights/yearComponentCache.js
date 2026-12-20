@@ -17,6 +17,8 @@ import path from 'node:path'
 import { config } from '../config.js'
 import { cachedUnitRows, isUnitCacheReady } from './yearUnitCache.js'
 import { recipeLines, explodeYearComponents } from './yearForecast.js'
+import { nonRecipeRows } from './nonRecipe.js'
+import { nonRecipeRowsFromMcConsumption } from './nonRecipeRawForecast.js'
 
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, '$1')), '..', '..', 'data')
 const CACHE_DIR = path.join(DATA_DIR, 'year-component-cache')
@@ -105,6 +107,11 @@ export function isComponentCacheBuilding(brand) {
   return building.has(brand)
 }
 
+export function hasNonRecipeCache(brand) {
+  const entry = cache.get(brand)
+  return Boolean(entry?.nonRecipe?.length)
+}
+
 /* ---- public: read from cache ---- */
 
 export function cachedComponentRows(brand, f = {}, grain = {}) {
@@ -145,7 +152,18 @@ export function cachedComponentRows(brand, f = {}, grain = {}) {
     rows = rows.filter(r => s.has(r['Node Type']))
   }
 
-  return rows.sort((a, b) => b.Component_Forecast_Qty - a.Component_Forecast_Qty)
+  // Append non-recipe articles (no date dimension, not in monthly buckets).
+  // Only when no item/recipeGroup/nodeType filter narrows the result to recipe rows.
+  if (entry.nonRecipe?.length && !f.items?.length && !f.recipeGroups?.length) {
+    let nr = entry.nonRecipe
+    if (f.nodeTypes?.length) {
+      const s = new Set(f.nodeTypes.map(String))
+      nr = nr.filter(r => s.has(r['Node Type']))
+    }
+    rows = [...rows, ...nr]
+  }
+
+  return rows.sort((a, b) => (b.Component_Forecast_Qty ?? 0) - (a.Component_Forecast_Qty ?? 0))
 }
 
 /* ---- public: build ---- */
@@ -185,8 +203,43 @@ export async function buildComponentCache(brand) {
     const monthlyBuckets = toMonthlyBuckets(dailyRows)
 
     const year = Number(String(units[0]?.date ?? '2027').slice(0, 4)) || 2027
-    const elapsed = ((Date.now() - t0) / 1000).toFixed(1)
     const builtAt = new Date().toISOString()
+
+    // Build non-recipe articles: warehouse-constant and MC-consumption articles
+    // that no recipe covers. These have no date dimension — stored flat.
+    const coveredArticles = new Set()
+    for (const bucket of monthlyBuckets.values()) {
+      for (const r of bucket.values()) coveredArticles.add(String(r['Item No.'] ?? '').trim())
+    }
+    coveredArticles.delete('')
+
+    const allBrands = (config.brands ?? []).map(b => b.code)
+    const fullYearFilter = {
+      dateFrom: `${year}-01-01`,
+      dateTo: `${year}-12-31`,
+    }
+
+    let nrRows = []
+    try {
+      const outbound = await nonRecipeRows(brandConfig, fullYearFilter, { covered: coveredArticles })
+      if (outbound?.length) nrRows.push(...outbound)
+    } catch (err) {
+      console.warn(`  [year-component-cache] ${brand}: non-recipe fetch failed — ${String(err.message).slice(0, 100)}`)
+    }
+
+    const outboundArticles = new Set(nrRows.map(r => String(r['Item No.'] ?? '').trim()).filter(Boolean))
+    try {
+      const mc = await nonRecipeRowsFromMcConsumption(brand, {
+        allBrands,
+        covered: coveredArticles,
+        outboundArticles,
+      })
+      if (mc?.length) nrRows.push(...mc)
+    } catch (err) {
+      console.warn(`  [year-component-cache] ${brand}: MC non-recipe fetch failed — ${String(err.message).slice(0, 100)}`)
+    }
+
+    const elapsed = ((Date.now() - t0) / 1000).toFixed(1)
 
     // Persist monthly buckets to disk (smaller than daily rows).
     const serialized = {}
@@ -195,14 +248,14 @@ export async function buildComponentCache(brand) {
       serialized[m] = [...bucket.values()]
       totalRows += serialized[m].length
     }
-    writeSafe(brandFile(brand), { brand, year, builtAt, recipeSource, totalRows, months: serialized })
-    cache.set(brand, { builtAt, year, months: monthlyBuckets })
+    writeSafe(brandFile(brand), { brand, year, builtAt, recipeSource, totalRows, nonRecipeCount: nrRows.length, nonRecipe: nrRows, months: serialized })
+    cache.set(brand, { builtAt, year, months: monthlyBuckets, nonRecipe: nrRows })
 
     const diskMB = (fs.statSync(brandFile(brand)).size / (1024 * 1024)).toFixed(1)
     const heapMB = (process.memoryUsage().heapUsed / (1024 * 1024)).toFixed(0)
-    console.log(`  [year-component-cache] ${brand}: ${totalRows} monthly component rows (recipes: ${recipeSource}), ${diskMB}MB disk, ${elapsed}s (heap ${heapMB}MB)`)
+    console.log(`  [year-component-cache] ${brand}: ${totalRows} recipe + ${nrRows.length} non-recipe rows (recipes: ${recipeSource}), ${diskMB}MB disk, ${elapsed}s (heap ${heapMB}MB)`)
 
-    return { brand, builtAt, componentRows: totalRows, diskMB, elapsedSeconds: elapsed, recipeSource }
+    return { brand, builtAt, componentRows: totalRows, nonRecipeRows: nrRows.length, diskMB, elapsedSeconds: elapsed, recipeSource }
   } catch (err) {
     console.warn(`  [year-component-cache] ${brand}: build failed — ${String(err.message).slice(0, 200)}`)
     return { brand, error: err.message }
@@ -233,9 +286,10 @@ export function loadComponentCacheFromDisk() {
           }
           buckets.set(Number(mStr), bucket)
         }
-        cache.set(brand, { builtAt: data.builtAt, year: data.year || 2027, months: buckets })
+        const nonRecipe = Array.isArray(data.nonRecipe) ? data.nonRecipe : []
+        cache.set(brand, { builtAt: data.builtAt, year: data.year || 2027, months: buckets, nonRecipe })
         loaded++
-        console.log(`  [year-component-cache] ${brand}: loaded from disk (${data.totalRows} rows across 12 months)`)
+        console.log(`  [year-component-cache] ${brand}: loaded from disk (${data.totalRows} recipe + ${nonRecipe.length} non-recipe rows)`)
       }
     } catch (err) {
       console.warn(`  [year-component-cache] ${brand}: disk load failed — ${err.message}`)

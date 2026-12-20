@@ -137,6 +137,7 @@ import { yearStoreConfigured, yearStoreMissing } from '../insights/yearForecastS
 import { salesFromSnowflake } from '../snowflake/foodicsSales.js'
 import { newStoreForecast, newStoreProducts } from '../insights/newStore.js'
 import { siteOnlyRows } from '../insights/siteArticles.js'
+import { hasNonRecipeCache } from '../insights/yearComponentCache.js'
 import { coveredByStock } from '../insights/stockCover.js'
 import { forecastFromConstants, constantsFor, pastMonths } from '../insights/whConstant.js'
 import {
@@ -5841,12 +5842,14 @@ export async function componentLevel(req, res) {
 
   const results = await g.fanOut(async ({ ds, f, brand }) => {
     // A future-only window (dateFrom > today) has no actual consumption data.
-    // Non-recipe articles still appear: the warehouse constant is computed from
-    // historical outbound and applies to any window including future years.
+    // Non-recipe articles are pre-computed into the component cache alongside
+    // recipe articles, so the separate nonRecipeFor / mcExtra / siteOnly calls
+    // can be skipped when the cache covers them.
     const futureWindow = (() => {
       const from = String(f?.dateFrom ?? '').slice(0, 10)
       return /^\d{4}-\d{2}-\d{2}$/.test(from) && from > new Date().toISOString().slice(0, 10)
     })()
+    const nrCached = futureWindow && hasNonRecipeCache(brand.code)
     /*
      * A planned year's recipe rows come from the forecast store, decided here
      * rather than in the data layer - 3 Dec 2026, insights/futureYear.js. The
@@ -5895,7 +5898,7 @@ export async function componentLevel(req, res) {
      * often it was loaded. Keyed on the brand and the window, which is all it
      * depends on.
      */
-    const extra = await nonRecipeFor({ ds, f, brand, rows, grain })
+    const extra = nrCached ? [] : await nonRecipeFor({ ds, f, brand, rows, grain })
 
     /*
      * NON-RECIPE ROWS FROM MC CONSUMPTION — 10 Dec 2026. Articles a brand's
@@ -5903,7 +5906,7 @@ export async function componentLevel(req, res) {
      * Same guards as the outbound-based rows above: monthly, brand-level only.
      */
     const mcExtra =
-      wantNonRecipe && !grain.date && !grain.location && !f.items?.length && !f.recipeGroups?.length && allowsRaw(f)
+      !nrCached && wantNonRecipe && !grain.date && !grain.location && !f.items?.length && !f.recipeGroups?.length && allowsRaw(f)
         ? await nonRecipeRowsFromMcConsumption(brand.code, {
             allBrands: g.parts.map((p) => p.brand.code),
             covered: new Set(rows.map((r) => String(r['Item No.'] ?? '').trim()).filter(Boolean)),
@@ -5930,7 +5933,7 @@ export async function componentLevel(req, res) {
      * no date and no branch, so splitting by either would place them arbitrarily.
      */
     const siteOnly =
-      grain.date || grain.location || f.items?.length || f.recipeGroups?.length
+      nrCached || grain.date || grain.location || f.items?.length || f.recipeGroups?.length
         ? []
         : await siteOnlyRows(new Set(rows.map((r) => String(r['Item No.'] ?? '').trim())), {
             sources: sourcesAsked,
@@ -6315,7 +6318,7 @@ export async function componentLevel(req, res) {
    * an allocation.
    */
   const finishRows = (rows) =>
-    wantNonRecipe && !grain.date && !grain.location
+    !futureOnly && wantNonRecipe && !grain.date && !grain.location
       ? withNonRecipeRawForecast(rows, {
           brands: brandCodes,
           filters: window,
@@ -6351,9 +6354,12 @@ export async function componentLevel(req, res) {
   const withStoreStockFn = skipWh(withStoreStock)
   const withOpenPoFn = skipWh(withOpenPo)
   const withSafetyStockFn = skipWh(withSafetyStock)
+  const withOracleConsumptionFn = futureOnly
+    ? async (rows) => rows
+    : (rows, ...a) => withOracleConsumption(rows, ...a)
 
   if (g.single) {
-    const singleRows = await finalPost(await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
+    const singleRows = await finalPost(await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumptionFn(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
         await withRecipeFile(await withSafetyStockFn(
           await withOpenPoFn(
             await withStoreStockFn(
@@ -6384,7 +6390,7 @@ export async function componentLevel(req, res) {
 
   // Components are shared recipes, so the same item in two brands is genuinely
   // the same thing to order — these do add up.
-  const multiRows = await finalPost(await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
+  const multiRows = await finalPost(await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumptionFn(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
       await withRecipeFile(await withSafetyStockFn(
         await withOpenPoFn(
           await withStoreStockFn(
