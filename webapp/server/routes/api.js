@@ -1799,6 +1799,53 @@ function guardMany(req, res) {
 }
 
 
+/*
+ * Temporary diagnostic endpoint — trace why a specific article is missing
+ * from non-recipe. Requires login. REMOVE after the issue is resolved.
+ */
+api.get('/diag/non-recipe', requireAuth, handle(async (req, res) => {
+  const article = String(req.query.article ?? '104200081').trim()
+  const dateFrom = String(req.query.dateFrom ?? '2026-12-17')
+  const dateTo = String(req.query.dateTo ?? '2027-02-28')
+  const filters = { dateFrom, dateTo }
+
+  const { forecastFromConstants } = await import('../insights/whConstant.js')
+  const { fileOutboundMonthly } = await import('../cube/cubeStore.js')
+  const { nonRecipeRows } = await import('../insights/nonRecipe.js')
+
+  const brands = config.brands.filter(b => b.datasetId)
+  const results = []
+
+  for (const brand of brands) {
+    const entry = { brand: brand.code }
+    try {
+      const monthly = fileOutboundMonthly(brand.code)
+      const articleMonths = monthly.filter(r => String(r.article) === article)
+      entry.outboundMonths = articleMonths.length
+      entry.outboundDetail = articleMonths.map(r => ({ month: r.month, qty: r.qty }))
+
+      const forecasts = await forecastFromConstants(brand.code, filters)
+      entry.totalForecasts = forecasts.size
+      entry.articleInForecasts = forecasts.has(article)
+      if (forecasts.has(article)) entry.forecastQty = forecasts.get(article)
+
+      const nrRows = await nonRecipeRows(brand.code, filters, { covered: new Set() })
+      entry.totalNonRecipe = nrRows.length
+      entry.articleInNonRecipe = nrRows.some(r => r['Item No.'] === article)
+    } catch (err) {
+      entry.error = err.message.slice(0, 200)
+    }
+    results.push(entry)
+  }
+
+  res.json({
+    article, filters,
+    readSource: process.env.FORECAST_READ_SOURCE ?? '(not set)',
+    pgliteWrites: process.env.FORECAST_PGLITE_WRITES ?? '(not set)',
+    brands: results,
+  })
+}))
+
 api.get('/brands', requireAuth, handle(async (req, res) => {
   const scope = await loadScope(req.user.id, req.user.role, req.user.department, req.user.pages)
   res.json({ brands: allowedBrands(scope).map(({ code, label }) => ({ code, label })) })
@@ -5987,6 +6034,19 @@ export async function componentLevel(req, res) {
           })
 
     const mine = mtdAll?.get(brand.code) ?? null
+
+    // Diagnostic: trace article 104200081 through the pipeline
+    {
+      const TRACE = '104200081'
+      const inRows = rows.some(r => String(r['Item No.'] ?? '').trim() === TRACE)
+      const inExtra = extra.some(r => String(r['Item No.'] ?? '').trim() === TRACE)
+      const inMc = mcExtra.some(r => String(r['Item No.'] ?? '').trim() === TRACE)
+      const inSite = siteOnly.some(r => String(r['Item No.'] ?? '').trim() === TRACE)
+      if (inRows || inExtra || inMc || inSite) {
+        console.warn(`  [trace-104200081] ${brand.code}: rows=${inRows} extra=${inExtra} mc=${inMc} site=${inSite}`)
+      }
+    }
+
     /*
      * Stamped here, inside the per-brand fan, because both figures are read
      * per brand - the destination filter is what makes a quantity this brand's
