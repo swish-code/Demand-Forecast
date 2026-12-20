@@ -16,6 +16,9 @@ cookies.txt
 # token, so this must never be committed. See server/db/backup.js.
 /backups/
 
+# Mail OAuth credential — holds a refresh token that the deploy scanner flags.
+server/data/forecast-mail-identity.json
+
 # The Snowflake driver writes this into the project root on a connection
 # error. A log, not source, and it rewrites itself every run.
 snowflake.log
