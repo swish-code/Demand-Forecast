@@ -928,6 +928,10 @@ async function refreshShapesForPlannedYears() {
         // The other brands' recipe copy, re-extracted once without rounding.
         .then(() => unroundedMixIfPending())
         .then(() => refreshRecentAll())
+        // Each step above catches its own errors, but a truly unexpected throw
+        // must not prevent the outbound files from being written — they are the
+        // only source for the warehouse forecast when FORECAST_READ_SOURCE=files.
+        .catch((err) => console.log(`  [cube] backfill chain error before outbound: ${err.message?.slice(0, 120)}`))
         // Outbound last: the constants are derived from what the others hold.
         .then(() => outboundIfStale())
     )
