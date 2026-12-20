@@ -833,7 +833,7 @@ export function startCubeSchedule() {
   // After boot, check for stale unit caches in the background,
   // then rebuild component caches (recipe explosion) for instant Stock Article.
   const brandCodes = config.brands.filter(b => b.datasetId).map(b => b.code)
-  detached('year-unit-cache refresh', () => refreshUnitCaches(brandCodes).then(() => refreshComponentCaches(brandCodes)))
+  detached('year-unit-cache refresh', () => refreshUnitCaches(brandCodes).then(() => refreshComponentCaches(brandCodes)).then(() => clearResponses().catch(() => {})))
 
 /**
  * Re-read every brand's seasonal shape for the years that have a plan.
@@ -967,7 +967,7 @@ async function refreshShapesForPlannedYears() {
     detached('local forecast', () => buildAllLocalForecasts())
     // The next-year product forecast the Products page reads for 2027 - see
     // insights/yearForecast.js. Its own task, built on boot if stale.
-    detached('year forecast', () => buildAllYearForecasts().then(() => buildAllYearOutputs()).then(() => refreshUnitCaches(brandCodes)).then(() => refreshComponentCaches(brandCodes)))
+    detached('year forecast', () => buildAllYearForecasts().then(() => buildAllYearOutputs()).then(() => refreshUnitCaches(brandCodes)).then(() => refreshComponentCaches(brandCodes)).then(() => clearResponses().catch(() => {})))
     // Stock Article's PM Forecast (store) was built ahead of the page here
     // (`warmRawL1`, every 5 hours). The column was removed on 2 Dec 2026, on
     // request - Forecast qty is the page's forecast - so nothing is warmed.
@@ -1000,6 +1000,7 @@ async function refreshShapesForPlannedYears() {
         .then(() => buildAllYearOutputs())
         .then(() => refreshUnitCaches(brandCodes))
         .then(() => refreshComponentCaches(brandCodes))
+        .then(() => clearResponses().catch(() => {}))
         .then(() => vacuum({ full: true }))
     detached('nightly backfill', nightly)
     setInterval(() => detached('nightly backfill', nightly), 24 * HOUR).unref?.()
