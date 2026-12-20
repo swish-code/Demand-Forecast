@@ -119,7 +119,15 @@ export async function loadCoverage() {
     ? fileCoverageAll()
     : await pg.all('SELECT * FROM cube_coverage')
   coverageCache.clear()
-  for (const r of rows) coverageCache.set(r.brand, r)
+  for (const r of rows) {
+    // The model calendar (model_from / model_to) is null until the extract's
+    // first full run. Without it the date picker has no bounds and
+    // widenForPlans cannot extend into 2027. Fall back to the copy's own
+    // date range so every downstream consumer sees a usable calendar.
+    if (!r.model_from && r.from_date) r.model_from = r.from_date
+    if (!r.model_to && r.to_date) r.model_to = r.to_date
+    coverageCache.set(r.brand, r)
+  }
   widenForPlans()
   return coverageCache.size
 }

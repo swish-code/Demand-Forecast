@@ -148,6 +148,7 @@ export async function withMethodForecastByLocation(rows, brand, filters) {
   const from = String(filters?.dateFrom ?? '').slice(0, 10)
   const to = String(filters?.dateTo ?? '').slice(0, 10)
   if (!Array.isArray(rows) || !rows.length || !from || !to) return rows
+  if (from > new Date().toISOString().slice(0, 10)) return rows
 
   const forecast = await methodForecast(brand, from, to, { location: true }).catch((err) => {
     console.warn(`  [location-method] ${brand.code}: ${String(err.message).slice(0, 110)}`)
@@ -177,6 +178,7 @@ export async function withMethodForecast(rows, brand, filters, grain = {}) {
   const from = String(filters?.dateFrom ?? '').slice(0, 10)
   const to = String(filters?.dateTo ?? '').slice(0, 10)
   if (!Array.isArray(rows) || !rows.length || !from || !to) return rows
+  if (from > new Date().toISOString().slice(0, 10)) return rows
 
   const forecast = await methodForecast(brand, from, to, grain).catch((err) => {
     console.warn(`  [product-method] ${brand.code}: ${String(err.message).slice(0, 110)}`)
