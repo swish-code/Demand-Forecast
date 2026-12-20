@@ -5840,6 +5840,13 @@ export async function componentLevel(req, res) {
     : null
 
   const results = await g.fanOut(async ({ ds, f, brand }) => {
+    // A future-only window (dateFrom > today) has no consumption, no site
+    // outbound, no MC data — skip those calls so the page doesn't hang
+    // waiting for Power BI round trips that return empty.
+    const futureWindow = (() => {
+      const from = String(f?.dateFrom ?? '').slice(0, 10)
+      return /^\d{4}-\d{2}-\d{2}$/.test(from) && from > new Date().toISOString().slice(0, 10)
+    })()
     /*
      * A planned year's recipe rows come from the forecast store, decided here
      * rather than in the data layer - 3 Dec 2026, insights/futureYear.js. The
@@ -5888,7 +5895,7 @@ export async function componentLevel(req, res) {
      * often it was loaded. Keyed on the brand and the window, which is all it
      * depends on.
      */
-    const extra = await nonRecipeFor({ ds, f, brand, rows, grain })
+    const extra = futureWindow ? [] : await nonRecipeFor({ ds, f, brand, rows, grain })
 
     /*
      * NON-RECIPE ROWS FROM MC CONSUMPTION — 10 Dec 2026. Articles a brand's
@@ -5896,7 +5903,7 @@ export async function componentLevel(req, res) {
      * Same guards as the outbound-based rows above: monthly, brand-level only.
      */
     const mcExtra =
-      wantNonRecipe && !grain.date && !grain.location && !f.items?.length && !f.recipeGroups?.length && allowsRaw(f)
+      !futureWindow && wantNonRecipe && !grain.date && !grain.location && !f.items?.length && !f.recipeGroups?.length && allowsRaw(f)
         ? await nonRecipeRowsFromMcConsumption(brand.code, {
             allBrands: g.parts.map((p) => p.brand.code),
             covered: new Set(rows.map((r) => String(r['Item No.'] ?? '').trim()).filter(Boolean)),
@@ -5923,7 +5930,7 @@ export async function componentLevel(req, res) {
      * no date and no branch, so splitting by either would place them arbitrarily.
      */
     const siteOnly =
-      grain.date || grain.location || f.items?.length || f.recipeGroups?.length
+      futureWindow || grain.date || grain.location || f.items?.length || f.recipeGroups?.length
         ? []
         : await siteOnlyRows(new Set(rows.map((r) => String(r['Item No.'] ?? '').trim())), {
             sources: sourcesAsked,
@@ -5982,7 +5989,9 @@ export async function componentLevel(req, res) {
      * per brand - the destination filter is what makes a quantity this brand's
      * rather than another's. After the merge there is no brand to ask with.
      */
-    const consumed = await withConsumption([...rows, ...extra, ...mcExtra, ...siteOnly], brand, f, grain, mine)
+    const consumed = futureWindow
+      ? [...rows, ...extra, ...mcExtra, ...siteOnly]
+      : await withConsumption([...rows, ...extra, ...mcExtra, ...siteOnly], brand, f, grain, mine)
     /*
      * All destinations on the YELO Factory page only - asked for 30 Sep 2026.
      * Tested on the sources the request actually resolved to, so a page grant
@@ -6053,7 +6062,7 @@ export async function componentLevel(req, res) {
      * consumption forecast, stamped inside the fan-out where the brand is known.
      */
     const withBrandForecast =
-      wantNonRecipe && !grain.date && !grain.location
+      !futureWindow && wantNonRecipe && !grain.date && !grain.location
         ? await withPerBrandNonRecipeForecast(withPaScope, {
             brand: brand.code,
             allBrands: g.parts.map((p) => p.brand.code),

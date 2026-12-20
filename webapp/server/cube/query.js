@@ -1,4 +1,5 @@
 import { timed } from '../perf.js'
+import { cachedUnitRows, isUnitCacheReady } from '../insights/yearUnitCache.js'
 import { pg } from '../db/accounts.js'
 import { planWindow, plannedThrough, salesPlans, planBoundaryError, forecastSourceError } from '../insights/salesPlan.js'
 import { planProductRows } from '../insights/planForecast.js'
@@ -861,6 +862,21 @@ export async function listsFor(brand, f, need) {
         if (!rows) continue
         out.articleNames = rows
         out.articles = rows.map((r) => r.value)
+      }
+    }
+  }
+
+  // Future-only windows: the cube has no rows for 2027, but locations don't
+  // change by year. Pull distinct locations from the year unit cache so the
+  // slicer works even when Power BI is unreachable.
+  if (!out.locations && wanted.includes('locations')) {
+    const from = String(f?.dateFrom ?? '').slice(0, 10)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(from) && from > new Date().toISOString().slice(0, 10) && isUnitCacheReady(brand)) {
+      const rows = cachedUnitRows(brand, f, { grain: { location: true, date: true }, withProduct: false, rounded: false })
+      if (rows?.length) {
+        const set = new Set()
+        for (const r of rows) if (r.location) set.add(r.location)
+        if (set.size) out.locations = [...set].sort()
       }
     }
   }
