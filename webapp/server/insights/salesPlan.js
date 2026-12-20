@@ -79,10 +79,12 @@
  *     data superseding a plan is the right precedence.
  */
 import { pg } from '../db/accounts.js'
+import { config } from '../config.js'
 import { loadPlanSources, forecastAnnual } from '../cube/planSource.js'
 import {
   fileSalesPlanAll, fileSalesPlanSave, fileSalesPlanDelete,
   filePlanShapeAll,
+  fileArticleMonthly, fileComponentMonthly, fileSalesDailyAll,
 } from '../cube/cubeStore.js'
 
 const pgliteWrites = () => String(process.env.FORECAST_PGLITE_WRITES ?? 'on').trim() !== 'off'
@@ -211,22 +213,52 @@ export async function loadSalesPlans() {
    * can describe what a brand sells. The sales copy is consulted only if
    * neither has been filled, which is a fresh install.
    */
-  const [byArticle, byComponent] = await Promise.all([
-    pg.all(
-      `SELECT LEFT(month, 4) AS y, COUNT(DISTINCT month) AS n
-         FROM cube_article_monthly GROUP BY LEFT(month, 4)`,
-      []
-    ),
-    pg.all(
-      `SELECT LEFT(month, 4) AS y, COUNT(DISTINCT month) AS n
-         FROM cube_component_monthly GROUP BY LEFT(month, 4)`,
-      []
-    ),
-  ])
+  let byArticle, byComponent
+  if (readFromFiles()) {
+    const artMonths = new Map()
+    const compMonths = new Map()
+    for (const b of config.brands) {
+      for (const r of fileArticleMonthly(b.code)) {
+        const y = String(r.month).slice(0, 4)
+        if (!artMonths.has(y)) artMonths.set(y, new Set())
+        artMonths.get(y).add(r.month)
+      }
+      for (const r of fileComponentMonthly(b.code)) {
+        const y = String(r.month).slice(0, 4)
+        if (!compMonths.has(y)) compMonths.set(y, new Set())
+        compMonths.get(y).add(r.month)
+      }
+    }
+    byArticle = [...artMonths].map(([y, s]) => ({ y, n: s.size }))
+    byComponent = [...compMonths].map(([y, s]) => ({ y, n: s.size }))
+  } else {
+    ;[byArticle, byComponent] = await Promise.all([
+      pg.all(
+        `SELECT LEFT(month, 4) AS y, COUNT(DISTINCT month) AS n
+           FROM cube_article_monthly GROUP BY LEFT(month, 4)`,
+        []
+      ),
+      pg.all(
+        `SELECT LEFT(month, 4) AS y, COUNT(DISTINCT month) AS n
+           FROM cube_component_monthly GROUP BY LEFT(month, 4)`,
+        []
+      ),
+    ])
+  }
   baseYear = pickBaseYear(byArticle) ?? pickBaseYear(byComponent)
   if (baseYear === null) {
-    const latest = await pg.all(`SELECT MAX(date) AS hi FROM cube_sales_daily`, [])
-    const hi = String(latest[0]?.hi ?? '').slice(0, 10)
+    let hi = ''
+    if (readFromFiles()) {
+      for (const b of config.brands) {
+        for (const r of fileSalesDailyAll(b.code)) {
+          const d = String(r.date ?? '').slice(0, 10)
+          if (d > hi) hi = d
+        }
+      }
+    } else {
+      const latest = await pg.all(`SELECT MAX(date) AS hi FROM cube_sales_daily`, [])
+      hi = String(latest[0]?.hi ?? '').slice(0, 10)
+    }
     baseYear = hi ? Number(hi.slice(0, 4)) : null
   }
 
@@ -235,11 +267,25 @@ export async function loadSalesPlans() {
       ? fileSalesPlanAll()
       : pg.all(`SELECT brand, year, value, updated_at, updated_by FROM cube_sales_plan`, []),
     baseYear
-      ? pg.all(
-          `SELECT brand, SUM(value) AS total FROM cube_sales_daily
-            WHERE date >= ? AND date <= ? GROUP BY brand`,
-          [`${baseYear}-01-01`, `${baseYear}-12-31`]
-        )
+      ? (readFromFiles()
+          ? (() => {
+              const totals = new Map()
+              const lo = `${baseYear}-01-01`, hi = `${baseYear}-12-31`
+              for (const b of config.brands) {
+                let sum = 0
+                for (const r of fileSalesDailyAll(b.code)) {
+                  const d = String(r.date ?? '').slice(0, 10)
+                  if (d >= lo && d <= hi) sum += Number(r.value) || 0
+                }
+                if (sum) totals.set(b.code, sum)
+              }
+              return [...totals].map(([brand, total]) => ({ brand, total }))
+            })()
+          : pg.all(
+              `SELECT brand, SUM(value) AS total FROM cube_sales_daily
+                WHERE date >= ? AND date <= ? GROUP BY brand`,
+              [`${baseYear}-01-01`, `${baseYear}-12-31`]
+            ))
       : Promise.resolve([]),
     readFromFiles()
       ? filePlanShapeAll()
