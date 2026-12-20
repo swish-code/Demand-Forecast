@@ -15,6 +15,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import v8 from 'node:v8'
 import { yearUnitRows, yearCoverage, yearStoreConfigured } from './yearForecastStore.js'
 
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/i, '$1')), '..', '..', 'data')
@@ -142,6 +143,8 @@ export function cachedUnitRows(brand, f = {}, { grain = {}, withProduct = true, 
 export async function buildUnitCache(brand) {
   if (building.has(brand)) return { skipped: true, reason: 'already building' }
   if (!yearStoreConfigured()) return { error: 'Snowflake not configured' }
+  const heapLimit = v8.getHeapStatistics().heap_size_limit
+  if (heapLimit < MIN_HEAP_BYTES) return { skipped: true, reason: `heap limit ${Math.round(heapLimit / 1024 / 1024)}MB below 4GB` }
 
   const cov = await yearCoverage(brand)
   if (!cov?.buildId) return { error: `no published forecast for ${brand}` }
@@ -203,8 +206,15 @@ export async function buildUnitCache(brand) {
 
 /* ---- public: boot + refresh ---- */
 
+const MIN_HEAP_BYTES = 4 * 1024 * 1024 * 1024
+
 export function loadUnitCachesFromDisk() {
   if (!fs.existsSync(CACHE_DIR)) return
+  const heapLimit = v8.getHeapStatistics().heap_size_limit
+  if (heapLimit < MIN_HEAP_BYTES) {
+    console.log(`  [year-unit-cache] skipping disk load — heap limit ${Math.round(heapLimit / 1024 / 1024)}MB is below 4GB (set NODE_OPTIONS="--max-old-space-size=6144")`)
+    return
+  }
   let loaded = 0
   for (const file of fs.readdirSync(CACHE_DIR)) {
     const m = file.match(/^([A-Z0-9]+)-rounded\.json$/)

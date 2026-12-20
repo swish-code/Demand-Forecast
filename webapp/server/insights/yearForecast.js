@@ -495,21 +495,13 @@ export async function yearForecastCovers(code, f) {
   return from >= m.orders_from && to <= m.orders_to
 }
 
-async function yearUnitRowsOrThrow(code, f, opts) {
+async function yearUnitRowsFallback(code, f, opts) {
   if (!isUnitCacheBuilding(code)) {
     buildUnitCache(code).catch(err => {
       console.warn(`  [year-unit-cache] background build for ${code} failed: ${String(err.message).slice(0, 200)}`)
     })
   }
-  const year = String(f?.dateFrom ?? '').slice(0, 4)
-  const err = new Error(
-    `The ${year} forecast cache for ${code} is being prepared. ` +
-    'The first load after a source update takes a few minutes; subsequent loads are instant.'
-  )
-  err.status = 503
-  err.futureYear = true
-  err.cacheBuilding = true
-  throw err
+  return yearUnitRows(code, f, opts)
 }
 
 /**
@@ -520,7 +512,7 @@ async function yearUnitRowsOrThrow(code, f, opts) {
  */
 export async function yearForecastProductRows(code, f, grain = {}) {
   const rows = cachedUnitRows(code, f, { grain, withProduct: true, rounded: true })
-    ?? await yearUnitRowsOrThrow(code, f, { grain, withProduct: true })
+    ?? await yearUnitRowsFallback(code, f, { grain, withProduct: true })
   const wanted = f.products?.length ? new Set(f.products.map(String)) : null
   const merged = new Map()
   for (const r of rows) {
@@ -570,7 +562,7 @@ export async function yearForecastProductRows(code, f, grain = {}) {
 /** Overview trend: one row a day, `{ Date, Actual_Qty, Forecast_Qty }`, oldest first. */
 export async function yearForecastTrendRows(code, f) {
   const units = cachedUnitRows(code, f, { grain: { date: true }, withProduct: false, rounded: true })
-    ?? await yearUnitRowsOrThrow(code, f, { grain: { date: true }, withProduct: false })
+    ?? await yearUnitRowsFallback(code, f, { grain: { date: true }, withProduct: false })
   const byDate = new Map()
   for (const u of units) byDate.set(u.date, (byDate.get(u.date) ?? 0) + u.qty)
   return [...byDate]
@@ -581,7 +573,7 @@ export async function yearForecastTrendRows(code, f) {
 /** Overview by-branch: `{ LocationID, Actual_Qty, Forecast_Qty }`, heaviest first. */
 export async function yearForecastLocationRows(code, f) {
   const units = cachedUnitRows(code, f, { grain: { location: true }, withProduct: false, rounded: true })
-    ?? await yearUnitRowsOrThrow(code, f, { grain: { location: true }, withProduct: false })
+    ?? await yearUnitRowsFallback(code, f, { grain: { location: true }, withProduct: false })
   const byLoc = new Map()
   for (const u of units) byLoc.set(u.location, (byLoc.get(u.location) ?? 0) + u.qty)
   return [...byLoc]
@@ -709,7 +701,7 @@ export async function yearForecastComponentRows(code, f, grain = {}) {
    */
   // Unrounded, like the 2026 Product Mix - see `rounded` in yearForecastStore.js.
   const units = cachedUnitRows(code, f, { grain, withProduct: false, rounded: false })
-    ?? await yearUnitRowsOrThrow(code, f, { grain, withProduct: false, rounded: false })
+    ?? await yearUnitRowsFallback(code, f, { grain, withProduct: false, rounded: false })
   if (!units.length) return []
   const pick = (vals) => (vals?.length ? new Set(vals.map(String)) : null)
   const items = pick(f.items)
