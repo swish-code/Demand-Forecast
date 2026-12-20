@@ -5840,9 +5840,9 @@ export async function componentLevel(req, res) {
     : null
 
   const results = await g.fanOut(async ({ ds, f, brand }) => {
-    // A future-only window (dateFrom > today) has no consumption, no site
-    // outbound, no MC data — skip those calls so the page doesn't hang
-    // waiting for Power BI round trips that return empty.
+    // A future-only window (dateFrom > today) has no actual consumption data.
+    // Non-recipe articles still appear: the warehouse constant is computed from
+    // historical outbound and applies to any window including future years.
     const futureWindow = (() => {
       const from = String(f?.dateFrom ?? '').slice(0, 10)
       return /^\d{4}-\d{2}-\d{2}$/.test(from) && from > new Date().toISOString().slice(0, 10)
@@ -5895,7 +5895,7 @@ export async function componentLevel(req, res) {
      * often it was loaded. Keyed on the brand and the window, which is all it
      * depends on.
      */
-    const extra = futureWindow ? [] : await nonRecipeFor({ ds, f, brand, rows, grain })
+    const extra = await nonRecipeFor({ ds, f, brand, rows, grain })
 
     /*
      * NON-RECIPE ROWS FROM MC CONSUMPTION — 10 Dec 2026. Articles a brand's
@@ -5903,7 +5903,7 @@ export async function componentLevel(req, res) {
      * Same guards as the outbound-based rows above: monthly, brand-level only.
      */
     const mcExtra =
-      !futureWindow && wantNonRecipe && !grain.date && !grain.location && !f.items?.length && !f.recipeGroups?.length && allowsRaw(f)
+      wantNonRecipe && !grain.date && !grain.location && !f.items?.length && !f.recipeGroups?.length && allowsRaw(f)
         ? await nonRecipeRowsFromMcConsumption(brand.code, {
             allBrands: g.parts.map((p) => p.brand.code),
             covered: new Set(rows.map((r) => String(r['Item No.'] ?? '').trim()).filter(Boolean)),
@@ -5930,7 +5930,7 @@ export async function componentLevel(req, res) {
      * no date and no branch, so splitting by either would place them arbitrarily.
      */
     const siteOnly =
-      futureWindow || grain.date || grain.location || f.items?.length || f.recipeGroups?.length
+      grain.date || grain.location || f.items?.length || f.recipeGroups?.length
         ? []
         : await siteOnlyRows(new Set(rows.map((r) => String(r['Item No.'] ?? '').trim())), {
             sources: sourcesAsked,
@@ -6062,7 +6062,7 @@ export async function componentLevel(req, res) {
      * consumption forecast, stamped inside the fan-out where the brand is known.
      */
     const withBrandForecast =
-      !futureWindow && wantNonRecipe && !grain.date && !grain.location
+      wantNonRecipe && !grain.date && !grain.location
         ? await withPerBrandNonRecipeForecast(withPaScope, {
             brand: brand.code,
             allBrands: g.parts.map((p) => p.brand.code),
