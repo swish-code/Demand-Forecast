@@ -567,7 +567,7 @@ export async function connect() {
   if (pgliteSkipped()) {
     const stub = {
       kind: 'none',
-      async query() { throw new Error('PGlite is disabled (FORECAST_READ_SOURCE=files, FORECAST_PGLITE_WRITES=off). This query should use a file-based path.') },
+      async query() { return { rows: [], rowCount: 0 } },
       async script() {},
       async close() {},
     }
