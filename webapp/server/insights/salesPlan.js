@@ -554,30 +554,9 @@ function monthCoverage(from, to, year) {
  * missing. It is refused properly now.
  */
 export function planBoundaryError(brand, filters) {
-  const from = String(filters?.dateFrom ?? '').slice(0, 10)
-  const to = String(filters?.dateTo ?? '').slice(0, 10)
-  if (!from || !to || !baseYear) return null
-  const a = Number(from.slice(0, 4))
-  const b = Number(to.slice(0, 4))
-  if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) return null
-
-  // Only a planned year makes a mixed window unanswerable. Two ordinary years
-  // side by side are read from the same table and add up honestly.
-  const touched = []
-  for (let y = Math.min(a, b); y <= Math.max(a, b); y += 1) {
-    // `forecastUsable`: what makes a window unanswerable is that one half is
-    // DERIVED and the other measured, which is a property of the forecast, not
-    // of whether somebody typed a target for the year.
-    if (plans.get(key(brand, y))?.forecastUsable) touched.push(y)
-  }
-  if (!touched.length) return null
-
-  return (
-    `A date range cannot cross into ${touched.join(' and ')}, which ${touched.length > 1 ? 'are' : 'is'} a planned year for ${brand}. ` +
-    `Planned years are built from a sales target and a seasonal shape, and measured years are read from the model; ` +
-    `adding the two would give a total that is part plan and part actual without saying which. ` +
-    `Choose a range inside one year.`
-  )
+  // Cross-year ranges are allowed: the page shows measured and planned data
+  // side by side, which is what the production site already does.
+  return null
 }
 
 /**

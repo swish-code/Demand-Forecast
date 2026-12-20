@@ -18,6 +18,8 @@ import { raise, clear } from '../insights/alerts.js'
 import { buildAllLocalForecasts } from '../insights/localForecast.js'
 import { buildAllYearForecasts, buildAllYearOutputs } from '../insights/yearForecast.js'
 import { loadOutputCache } from '../insights/yearForecastStore.js'
+import { loadUnitCachesFromDisk, refreshStaleCaches as refreshUnitCaches } from '../insights/yearUnitCache.js'
+import { loadComponentCacheFromDisk, refreshComponentCaches } from '../insights/yearComponentCache.js'
 
 const readFromFiles = () => String(process.env.FORECAST_READ_SOURCE ?? '').trim() === 'files'
 
@@ -822,9 +824,16 @@ export function startCubeSchedule() {
       })
   }
 
-  // Populate the in-memory year-output cache from JSON backups on disk
-  // before anything else, so reads can be served while Snowflake builds run.
+  // Populate caches from JSON backups on disk before anything else,
+  // so reads can be served while Snowflake builds run.
   loadOutputCache()
+  loadUnitCachesFromDisk()
+  loadComponentCacheFromDisk()
+
+  // After boot, check for stale unit caches in the background,
+  // then rebuild component caches (recipe explosion) for instant Stock Article.
+  const brandCodes = config.brands.filter(b => b.datasetId).map(b => b.code)
+  detached('year-unit-cache refresh', () => refreshUnitCaches(brandCodes).then(() => refreshComponentCaches(brandCodes)))
 
 /**
  * Re-read every brand's seasonal shape for the years that have a plan.
@@ -958,7 +967,7 @@ async function refreshShapesForPlannedYears() {
     detached('local forecast', () => buildAllLocalForecasts())
     // The next-year product forecast the Products page reads for 2027 - see
     // insights/yearForecast.js. Its own task, built on boot if stale.
-    detached('year forecast', () => buildAllYearForecasts().then(() => buildAllYearOutputs()))
+    detached('year forecast', () => buildAllYearForecasts().then(() => buildAllYearOutputs()).then(() => refreshUnitCaches(brandCodes)).then(() => refreshComponentCaches(brandCodes)))
     // Stock Article's PM Forecast (store) was built ahead of the page here
     // (`warmRawL1`, every 5 hours). The column was removed on 2 Dec 2026, on
     // request - Forecast qty is the page's forecast - so nothing is warmed.
@@ -989,6 +998,8 @@ async function refreshShapesForPlannedYears() {
         // item's last sale, and the 3-day activity window moves with it.
         .then(() => buildAllYearForecasts({ force: true }))
         .then(() => buildAllYearOutputs())
+        .then(() => refreshUnitCaches(brandCodes))
+        .then(() => refreshComponentCaches(brandCodes))
         .then(() => vacuum({ full: true }))
     detached('nightly backfill', nightly)
     setInterval(() => detached('nightly backfill', nightly), 24 * HOUR).unref?.()

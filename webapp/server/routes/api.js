@@ -6166,6 +6166,15 @@ export async function componentLevel(req, res) {
     return reconcileFinalTop(out)
   }
   const window = g.parts[0].f
+  // A window entirely in a future year has no warehouse actuals, no current
+  // stock, no open POs — skip those enrichment lookups entirely so the page
+  // loads in milliseconds instead of waiting for Power BI.
+  const futureOnly = (() => {
+    const from = String(window?.dateFrom ?? '').slice(0, 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return false
+    const today = new Date().toISOString().slice(0, 10)
+    return from > today
+  })()
   const pinnedDepartment = window?.responsibility?.length === 1 ? window.responsibility[0] : null
   /*
    * Every brand this request really covers, for `withOracleConsumption`.
@@ -6255,43 +6264,36 @@ export async function componentLevel(req, res) {
   const asAt =
     clampAsAt(window?.dateTo ? String(window.dateTo).slice(0, 10) : null, cube.lastActualDate()) ??
     new Date().toISOString().slice(0, 10)
-  const warm = [
-    warehouseSourcedArticles(),
-    /*
-     * Started here rather than awaited in the pipeline below.
-     *
-     * The two channel reads take about 1.7s cold against the warehouse model,
-     * and the row pipeline is sequential - so awaiting it in place added that
-     * to every cold load. Launched alongside the other prefetches it overlaps
-     * the brand fan-out instead, and `withOrderingChannel` joins the same
-     * cached promise rather than starting a second one.
-     */
-    channelsForWindow(window?.dateFrom ?? null, window?.dateTo ?? null),
-    /*
-     * The FM lookups, started early for the same reason.
-     *
-     * Together they are about 4.6s cold - one scan of every outbound
-     * destination and one of the recipe master - and both are membership sets
-     * that change only when a site opens or the workbook is edited, so after
-     * the first request they answer instantly for the life of the process.
-     */
-    fmOnlyArticles(),
-    recipeMasterArticles(),
-    classifyArticles({ asAt }),
-    categoryByArticle(),
-    productionSourceByArticle(),
-    ...(admin ? [packByArticle()] : []),
-    ...(admin && !fine ? [safetyStockByArticle(), warehouseStockNow()] : []),
-    ...(poAdmin && !fine ? [openPoByArticle(window?.dateTo ?? null)] : []),
-    // Store stock, responsibility lookups, and article status — previously only
-    // fetched inside the sequential chain, adding their latency in series.
-    ...(!fine ? [storeStock({ dateFrom: window?.dateFrom, dateTo: window?.dateTo, buckets })] : []),
-    purchasesByArticle(),
-    transfersByArticle(),
-    receiptsByArticle(),
-    grnByArticle(),
-    articleStatusForWindow({ from: window?.dateFrom ?? null, to: window?.dateTo ?? null }),
-  ]
+  const warm = futureOnly
+    ? [
+        // Future-year windows: only the lookups that label articles (category,
+        // classification, recipe file, FM). Warehouse stock, open POs, store
+        // stock and ordering channels do not exist for a year that has not
+        // started and would only add Power BI latency for empty answers.
+        fmOnlyArticles(),
+        recipeMasterArticles(),
+        classifyArticles({ asAt }),
+        categoryByArticle(),
+        productionSourceByArticle(),
+      ]
+    : [
+        warehouseSourcedArticles(),
+        channelsForWindow(window?.dateFrom ?? null, window?.dateTo ?? null),
+        fmOnlyArticles(),
+        recipeMasterArticles(),
+        classifyArticles({ asAt }),
+        categoryByArticle(),
+        productionSourceByArticle(),
+        ...(admin ? [packByArticle()] : []),
+        ...(admin && !fine ? [safetyStockByArticle(), warehouseStockNow()] : []),
+        ...(poAdmin && !fine ? [openPoByArticle(window?.dateTo ?? null)] : []),
+        ...(!fine ? [storeStock({ dateFrom: window?.dateFrom, dateTo: window?.dateTo, buckets })] : []),
+        purchasesByArticle(),
+        transfersByArticle(),
+        receiptsByArticle(),
+        grnByArticle(),
+        articleStatusForWindow({ from: window?.dateFrom ?? null, to: window?.dateTo ?? null }),
+      ]
   for (const p of warm) p.catch(() => {})
 
   /*
@@ -6328,14 +6330,27 @@ export async function componentLevel(req, res) {
     })
   }
 
+  // For future-year windows, the warehouse enrichment passes (supply, ordering
+  // channel, store stock, open POs, safety stock, warehouse stock) would call
+  // Power BI for data that does not exist yet and return empty. Skip them so
+  // the page loads in milliseconds instead of waiting for round trips.
+  const skipWh = (fn) => futureOnly ? async (rows, ...a) => rows : fn
+  const addWarehouseWideFn = futureOnly ? async (rows) => rows : addWarehouseWide
+  const withSupplyFn = skipWh(withSupply)
+  const withOrderingChannelFn = skipWh(withOrderingChannel)
+  const withStatusFn = skipWh(withStatus)
+  const withStoreStockFn = skipWh(withStoreStock)
+  const withOpenPoFn = skipWh(withOpenPo)
+  const withSafetyStockFn = skipWh(withSafetyStock)
+
   if (g.single) {
     const singleRows = await finalPost(await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
-        await withRecipeFile(await withSafetyStock(
-          await withOpenPo(
-            await withStoreStock(
-              await withStatus(
-                await withOrderingChannel(await withSupply(
-                  await addWarehouseWide(results[0], window, grain, mtdAll?.get(OTHER_BUCKET)),
+        await withRecipeFile(await withSafetyStockFn(
+          await withOpenPoFn(
+            await withStoreStockFn(
+              await withStatusFn(
+                await withOrderingChannelFn(await withSupplyFn(
+                  await addWarehouseWideFn(results[0], window, grain, mtdAll?.get(OTHER_BUCKET)),
                   window
                 ), window),
                 window
@@ -6361,14 +6376,12 @@ export async function componentLevel(req, res) {
   // Components are shared recipes, so the same item in two brands is genuinely
   // the same thing to order — these do add up.
   const multiRows = await finalPost(await stampSupplySource(await finishRows(await withArticleStatus(await withOracleConsumption(narrowToBrands(await withFmArticles(await withIngredientDemand(await withResponsibility(await withProductionSource(await withRoundedForecast(await withCategory(withRecipeKind(
-      // The file decides the badge BEFORE the slicer reads it — see above.
-      await withRecipeFile(await withSafetyStock(
-        await withOpenPo(
-          await withStoreStock(
-            await withStatus(
-              await withOrderingChannel(await withSupply(
-                await addWarehouseWide(
-                  // Split by brand, the brands are the answer, so they are not added up.
+      await withRecipeFile(await withSafetyStockFn(
+        await withOpenPoFn(
+          await withStoreStockFn(
+            await withStatusFn(
+              await withOrderingChannelFn(await withSupplyFn(
+                await addWarehouseWideFn(
                   grain.brand ? results.flat() : merged(results),
                   window,
                   grain,

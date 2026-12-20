@@ -67,6 +67,8 @@ import {
   cacheOutputBuild,
   loadOutputCache,
 } from './yearForecastStore.js'
+import { cachedUnitRows, isUnitCacheReady, isUnitCacheBuilding, buildUnitCache } from './yearUnitCache.js'
+import { cachedComponentRows, isComponentCacheReady } from './yearComponentCache.js'
 
 const DAY = 86_400_000
 const CAP = 100_000 // Power BI's executeQueries row cap; a result this size may be cut short
@@ -493,6 +495,23 @@ export async function yearForecastCovers(code, f) {
   return from >= m.orders_from && to <= m.orders_to
 }
 
+async function yearUnitRowsOrThrow(code, f, opts) {
+  if (!isUnitCacheBuilding(code)) {
+    buildUnitCache(code).catch(err => {
+      console.warn(`  [year-unit-cache] background build for ${code} failed: ${String(err.message).slice(0, 200)}`)
+    })
+  }
+  const year = String(f?.dateFrom ?? '').slice(0, 4)
+  const err = new Error(
+    `The ${year} forecast cache for ${code} is being prepared. ` +
+    'The first load after a source update takes a few minutes; subsequent loads are instant.'
+  )
+  err.status = 503
+  err.futureYear = true
+  err.cacheBuilding = true
+  throw err
+}
+
 /**
  * The Products page's rows for a covered window, one per product PLU (plus the
  * branch and/or day when the page asks for them). A PLU sold under several
@@ -500,7 +519,8 @@ export async function yearForecastCovers(code, f) {
  * product filter matches any of its names.
  */
 export async function yearForecastProductRows(code, f, grain = {}) {
-  const rows = await yearUnitRows(code, f, { grain, withProduct: true })
+  const rows = cachedUnitRows(code, f, { grain, withProduct: true, rounded: true })
+    ?? await yearUnitRowsOrThrow(code, f, { grain, withProduct: true })
   const wanted = f.products?.length ? new Set(f.products.map(String)) : null
   const merged = new Map()
   for (const r of rows) {
@@ -549,7 +569,8 @@ export async function yearForecastProductRows(code, f, grain = {}) {
 
 /** Overview trend: one row a day, `{ Date, Actual_Qty, Forecast_Qty }`, oldest first. */
 export async function yearForecastTrendRows(code, f) {
-  const units = await yearUnitRows(code, f, { grain: { date: true }, withProduct: false })
+  const units = cachedUnitRows(code, f, { grain: { date: true }, withProduct: false, rounded: true })
+    ?? await yearUnitRowsOrThrow(code, f, { grain: { date: true }, withProduct: false })
   const byDate = new Map()
   for (const u of units) byDate.set(u.date, (byDate.get(u.date) ?? 0) + u.qty)
   return [...byDate]
@@ -559,7 +580,8 @@ export async function yearForecastTrendRows(code, f) {
 
 /** Overview by-branch: `{ LocationID, Actual_Qty, Forecast_Qty }`, heaviest first. */
 export async function yearForecastLocationRows(code, f) {
-  const units = await yearUnitRows(code, f, { grain: { location: true }, withProduct: false })
+  const units = cachedUnitRows(code, f, { grain: { location: true }, withProduct: false, rounded: true })
+    ?? await yearUnitRowsOrThrow(code, f, { grain: { location: true }, withProduct: false })
   const byLoc = new Map()
   for (const u of units) byLoc.set(u.location, (byLoc.get(u.location) ?? 0) + u.qty)
   return [...byLoc]
@@ -670,6 +692,14 @@ export function explodeYearComponents(units, lines, grain = {}) {
 export async function yearForecastComponentRows(code, f, grain = {}) {
   const brand = brandOf(code)
   if (!brand) return []
+
+  // Serve from the pre-computed component cache when available — instant,
+  // no Power BI recipe call and no CPU-intensive recipe explosion needed.
+  if (isComponentCacheReady(code)) {
+    const rows = cachedComponentRows(code, f, grain)
+    if (rows) return rows
+  }
+
   /*
    * `withProduct: false` - one row per PLU, not per PLU and name.
    *
@@ -678,7 +708,8 @@ export async function yearForecastComponentRows(code, f, grain = {}) {
    * double the article.
    */
   // Unrounded, like the 2026 Product Mix - see `rounded` in yearForecastStore.js.
-  const units = await yearUnitRows(code, f, { grain, withProduct: false, rounded: false })
+  const units = cachedUnitRows(code, f, { grain, withProduct: false, rounded: false })
+    ?? await yearUnitRowsOrThrow(code, f, { grain, withProduct: false, rounded: false })
   if (!units.length) return []
   const pick = (vals) => (vals?.length ? new Set(vals.map(String)) : null)
   const items = pick(f.items)
