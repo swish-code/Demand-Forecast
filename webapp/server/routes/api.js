@@ -1809,29 +1809,64 @@ api.get('/diag/non-recipe', requireAuth, handle(async (req, res) => {
   const dateTo = String(req.query.dateTo ?? '2027-02-28')
   const filters = { dateFrom, dateTo }
 
-  const { forecastFromConstants } = await import('../insights/whConstant.js')
-  const { fileOutboundMonthly } = await import('../cube/cubeStore.js')
+  const { forecastFromConstants, constantsFor, resolveBasis } = await import('../insights/whConstant.js')
+  const { fileOutboundMonthly, fileOutboundDailyAll } = await import('../cube/cubeStore.js')
   const { nonRecipeRows } = await import('../insights/nonRecipe.js')
+  const { monthlySales } = await import('../cube/query.js')
+  const { pastMonths } = await import('../insights/whConstant.js')
+  const fs = await import('node:fs')
+  const path = await import('node:path')
 
   const brands = config.brands.filter(b => b.datasetId)
   const results = []
 
+  // Check file system state
+  const cubeDir = path.join(DATA_DIR, 'forecast-cube')
+  let cubeDirExists = false
+  try { cubeDirExists = fs.statSync(cubeDir).isDirectory() } catch {}
+
   for (const brand of brands) {
     const entry = { brand: brand.code }
     try {
-      const monthly = fileOutboundMonthly(brand.code)
-      const articleMonths = monthly.filter(r => String(r.article) === article)
-      entry.outboundMonths = articleMonths.length
-      entry.outboundDetail = articleMonths.map(r => ({ month: r.month, qty: r.qty }))
+      // Check if outbound-daily directory exists and has files
+      const obDir = path.join(cubeDir, brand.code, 'outbound-daily')
+      let obFiles = []
+      try { obFiles = fs.readdirSync(obDir).filter(f => f.endsWith('.json')) } catch {}
+      entry.outboundDirFiles = obFiles.length
 
+      // Check total rows in outbound-daily files
+      const allDaily = fileOutboundDailyAll(brand.code)
+      entry.outboundDailyRows = allDaily.length
+      const uniqueArticles = new Set(allDaily.map(r => String(r.article)))
+      entry.outboundUniqueArticles = uniqueArticles.size
+
+      // Check monthly aggregated
+      const monthly = fileOutboundMonthly(brand.code)
+      entry.outboundMonthlyRows = monthly.length
+      const articleMonths = monthly.filter(r => String(r.article) === article)
+      entry.articleOutboundMonths = articleMonths.length
+      if (articleMonths.length) {
+        entry.articleOutboundDetail = articleMonths.map(r => ({ month: r.month, qty: r.qty }))
+      }
+
+      // Check sales data for training months
+      const { anchor } = resolveBasis(filters)
+      const months = pastMonths(anchor, 6)
+      entry.trainingMonths = months
+      try {
+        const sales = await monthlySales(brand.code, months)
+        const salesSummary = months.map(m => ({ month: m, actual: sales.get(m)?.actual ?? null }))
+        entry.sales = salesSummary
+        entry.usableMonths = salesSummary.filter(s => (s.actual ?? 0) > 0).length
+      } catch (err) {
+        entry.salesError = err.message.slice(0, 120)
+      }
+
+      // Check forecastFromConstants
       const forecasts = await forecastFromConstants(brand.code, filters)
       entry.totalForecasts = forecasts.size
       entry.articleInForecasts = forecasts.has(article)
       if (forecasts.has(article)) entry.forecastQty = forecasts.get(article)
-
-      const nrRows = await nonRecipeRows(brand.code, filters, { covered: new Set() })
-      entry.totalNonRecipe = nrRows.length
-      entry.articleInNonRecipe = nrRows.some(r => r['Item No.'] === article)
     } catch (err) {
       entry.error = err.message.slice(0, 200)
     }
@@ -1840,6 +1875,8 @@ api.get('/diag/non-recipe', requireAuth, handle(async (req, res) => {
 
   res.json({
     article, filters,
+    dataDir: DATA_DIR,
+    cubeDirExists,
     readSource: process.env.FORECAST_READ_SOURCE ?? '(not set)',
     pgliteWrites: process.env.FORECAST_PGLITE_WRITES ?? '(not set)',
     brands: results,
