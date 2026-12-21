@@ -33,20 +33,32 @@ async function restoreFromSnowflake() {
   try {
     const { query, table, snowflakeConfigured } = await import('../costing/snowflake.js')
     if (!snowflakeConfigured()) return false
-    const rows = await query(`
+    const accessRows = await query(`
       SELECT USER_ID, EMAIL, NAME, ROLE, STATUS, DEPARTMENT, AUTH_PROVIDER,
              PAGES, BRAND_CODES, LOCATION_IDS, CREATED_AT, LAST_LOGIN_AT
       FROM ${table('APP_USER_ACCESS')}
       ORDER BY USER_ID
     `)
-    if (!rows.length) return false
-    const restored = rows.map(r => {
+    const eventRows = await query(`
+      SELECT USER_ID, USER_EMAIL AS EMAIL, USER_NAME AS NAME,
+             USER_ROLE AS ROLE, DEPARTMENT,
+             MIN(OCCURRED_AT) AS CREATED_AT, MAX(OCCURRED_AT) AS LAST_LOGIN_AT
+      FROM ${table('APP_USAGE_EVENT')}
+      WHERE USER_ID IS NOT NULL
+      GROUP BY USER_ID, USER_EMAIL, USER_NAME, USER_ROLE, DEPARTMENT
+      ORDER BY USER_ID
+    `).catch(() => [])
+    if (!accessRows.length && !eventRows.length) return false
+    const seen = new Set()
+    const restored = []
+    for (const r of accessRows) {
+      seen.add(Number(r.USER_ID))
       const scopes = []
       const brands = r.BRAND_CODES ? r.BRAND_CODES.split(',').map(s => s.trim()).filter(Boolean) : []
       const locs = r.LOCATION_IDS ? r.LOCATION_IDS.split(',').map(s => s.trim()).filter(Boolean) : []
       for (const b of brands) scopes.push({ brand_code: b, location_id: null })
       for (const l of locs) scopes.push({ brand_code: null, location_id: l })
-      return {
+      restored.push({
         id: Number(r.USER_ID), email: r.EMAIL, name: r.NAME || '',
         password_hash: '', role: r.ROLE, status: r.STATUS || 'active',
         failed_attempts: 0, locked_until: null,
@@ -56,13 +68,29 @@ async function restoreFromSnowflake() {
         auth_provider: r.AUTH_PROVIDER || 'microsoft',
         pages: r.PAGES ? JSON.stringify(r.PAGES.split(',').map(s => s.trim()).filter(Boolean)) : null,
         scopes,
-      }
-    })
+      })
+    }
+    for (const r of eventRows) {
+      if (seen.has(Number(r.USER_ID))) continue
+      restored.push({
+        id: Number(r.USER_ID), email: r.EMAIL, name: r.NAME || '',
+        password_hash: '', role: r.ROLE || 'viewer', status: 'active',
+        failed_attempts: 0, locked_until: null,
+        created_at: r.CREATED_AT ? new Date(r.CREATED_AT).toISOString().slice(0, 19).replace('T', ' ') : null,
+        last_login_at: r.LAST_LOGIN_AT ? new Date(r.LAST_LOGIN_AT).toISOString().slice(0, 19).replace('T', ' ') : null,
+        department: r.DEPARTMENT || null,
+        auth_provider: 'microsoft',
+        pages: null,
+        scopes: [],
+      })
+    }
     users = restored
     reindex()
     nextUserId = users.length ? Math.max(...users.map(u => u.id)) + 1 : 1
     persistUsers()
-    console.log(`  [user-store] restored ${users.length} users from Snowflake APP_USER_ACCESS`)
+    const fromAccess = accessRows.length
+    const fromEvents = restored.length - fromAccess
+    console.log(`  [user-store] restored ${restored.length} users from Snowflake (${fromAccess} from access, ${fromEvents} from events)`)
     return true
   } catch (err) {
     console.warn(`  [user-store] Snowflake recovery failed: ${String(err.message).slice(0, 120)}`)
