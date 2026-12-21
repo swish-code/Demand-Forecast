@@ -6,7 +6,8 @@ import { pg } from '../db/accounts.js'
 import { backfillAll, backfillBrand, backfillWide, refreshAllPlans, refreshAllRecent, refreshSalesValues, coverage, rebuildRollup, vacuum, pruneSalesVintages, rebuildComponents, settleLocalCopy } from './extract.js'
 import { usesLocalMix } from '../insights/localMix.js'
 import { clearResponses } from '../responseCache.js'
-import { refreshAllOutbound, refreshSiteOutbound, repairOutboundRollup } from './outbound.js'
+import { refreshAllOutbound, refreshOutboundAllBrands, refreshSiteOutbound, repairOutboundRollup } from './outbound.js'
+import { forgetConstants } from '../insights/whConstant.js'
 import { refreshAllSalesOnly } from './salesOnly.js'
 import { clearCache, clearCopyDependents } from '../cache.js'
 import { loadCoverage, canAnswerComponents } from './query.js'
@@ -851,7 +852,7 @@ export function startCubeSchedule() {
    * safe without the lock — they use atomic rename, and PGlite writes are
    * off in production.
    */
-  detached('outbound-files', () => {
+  detached('outbound-files', async () => {
     const cubeDir = path.join(DATA_DIR, 'forecast-cube')
     const anyFiles = config.brands.some(b => {
       const dir = path.join(cubeDir, b.code, 'outbound-daily')
@@ -859,10 +860,21 @@ export function startCubeSchedule() {
     })
     if (anyFiles) {
       console.log('  [outbound-files] outbound-daily files exist — skipping early pull')
-      return Promise.resolve()
+      return
     }
-    console.log('  [outbound-files] no outbound-daily files found — pulling from Power BI')
-    return refreshOutboundAll()
+    const today = new Date()
+    const y = today.getUTCFullYear()
+    const m = today.getUTCMonth()
+    const day = (yy, mm, d) => new Date(Date.UTC(yy, mm, d)).toISOString().slice(0, 10)
+    const from = day(y, m - 7, 1)
+    const to = day(y, m + 2, 0)
+    console.log(`  [outbound-files] no files found — pulling ${from} to ${to}`)
+    await refreshOutboundAllBrands({ from, to })
+    forgetConstants()
+    console.log('  [outbound-files] critical months written — queuing full backfill')
+    refreshOutboundAll().catch(err =>
+      console.log(`  [outbound-files] full backfill failed: ${err.message?.slice(0, 80)}`)
+    )
   })
 
 /**
