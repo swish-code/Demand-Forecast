@@ -140,6 +140,7 @@ import { siteOnlyRows } from '../insights/siteArticles.js'
 import { hasNonRecipeCache } from '../insights/yearComponentCache.js'
 import { coveredByStock } from '../insights/stockCover.js'
 import { forecastFromConstants, constantsFor, pastMonths } from '../insights/whConstant.js'
+import { pageStarted, pageFinished } from '../cube/pageActivity.js'
 import {
   productionSourceByArticle,
   UNCLASSIFIED,
@@ -6593,7 +6594,10 @@ function componentLevelInProcess(parent, body) {
   return promise
 }
 
-api.all('/component-level', handleKept('component-level', componentLevel))
+api.all('/component-level', handleKept('component-level', async (req, res) => {
+  pageStarted()
+  try { await componentLevel(req, res) } finally { pageFinished() }
+}))
 
 /**
  * The production plan's measures across however many brands were asked for.

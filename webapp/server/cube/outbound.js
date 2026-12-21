@@ -11,6 +11,7 @@ import { siteOutboundByMonth } from '../powerbi/siteOutbound.js'
 import { outboundFromMc, siteOutboundFromMc } from '../mc/warehouse.js'
 import { forgetShipped, forgetElsewhere, forgetMaster, forgetShipHistory } from './query.js'
 import { forgetConstants } from '../insights/whConstant.js'
+import { yieldToPages } from './pageActivity.js'
 import {
   fileCoverageUpsert, fileArticleWrite, fileElsewhereWrite,
   fileConstantWrite, fileArticleAll,
@@ -94,6 +95,7 @@ export async function refreshOutboundAllBrands({ from, to }) {
   let written = 0
 
   for (let start = from; start <= to; start = addDays(start, 31)) {
+    await yieldToPages()
     const end = addDays(start, 30) > to ? to : addDays(start, 30)
 
     const brandCodes = config.brands.map((b) => b.code)
@@ -504,7 +506,9 @@ export async function refreshConstants(brand, { month, from, to, allBrands = fal
 
 /** Every brand: outbound, the article master, then the constants. */
 export async function refreshAllOutbound({ from, to, month, lastFrom, lastTo }) {
+  await yieldToPages()
   await refreshArticles().catch(() => ({ rows: 0 }))
+  await yieldToPages()
   await refreshElsewhere({ from, to }).catch((err) => {
     console.log(`  [cube] elsewhere failed: ${err.message.slice(0, 80)}`)
     return { rows: 0 }
@@ -525,6 +529,7 @@ export async function refreshAllOutbound({ from, to, month, lastFrom, lastTo }) 
    * second forecast, and a throttled site query must not cost the warehouse its
    * copy. Seven whole months, one query each, every brand at once.
    */
+  await yieldToPages()
   try {
     out.push({ site: await refreshSiteOutbound() })
   } catch (err) {
