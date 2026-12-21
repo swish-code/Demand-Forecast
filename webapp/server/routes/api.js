@@ -2356,6 +2356,29 @@ api.all('/product-level', handleKept('product-level', async (req, res) => {
  * why the column has no total in the table: a measured quantity cannot be split
  * across recipes without inventing an allocation nobody asked for.
  */
+async function withWhForecast(rows, brand, filters) {
+  const byConstant = await forecastFromConstants(brand.code ?? brand, filters).catch((err) => {
+    console.warn(`  [wh-constant] ${brand.code ?? brand}: ${err.message}`)
+    return new Map()
+  })
+  if (!byConstant.size) return rows
+  const owner = new Map()
+  for (const r of rows) {
+    const a = String(r['Item No.'] ?? '').trim()
+    if (!a) continue
+    const size = Number(r.Component_Forecast_Qty) || 0
+    const held = owner.get(a)
+    if (!held || size > held.size) owner.set(a, { row: r, size })
+  }
+  return rows.map(r => {
+    const a = String(r['Item No.'] ?? '').trim()
+    if (!a || owner.get(a)?.row !== r) return r
+    const constant = byConstant.get(a) ?? null
+    if (constant === null) return r
+    return { ...r, WH_Constant_Forecast_Qty: constant }
+  })
+}
+
 async function withConsumption(rows, brand, filters, grain = {}, mtd = null) {
   /*
    * Split by branch, there is nothing truthful to show.
@@ -6089,9 +6112,10 @@ export async function componentLevel(req, res) {
      * per brand - the destination filter is what makes a quantity this brand's
      * rather than another's. After the merge there is no brand to ask with.
      */
+    const merged = [...rows, ...extra, ...mcExtra, ...siteOnly]
     const consumed = futureWindow
-      ? [...rows, ...extra, ...mcExtra, ...siteOnly]
-      : await withConsumption([...rows, ...extra, ...mcExtra, ...siteOnly], brand, f, grain, mine)
+      ? await withWhForecast(merged, brand, f)
+      : await withConsumption(merged, brand, f, grain, mine)
     /*
      * All destinations on the YELO Factory page only - asked for 30 Sep 2026.
      * Tested on the sources the request actually resolved to, so a page grant
