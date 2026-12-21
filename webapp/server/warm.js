@@ -28,7 +28,7 @@ const iso = (ms) => new Date(ms).toISOString().slice(0, 10)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const ENABLED = process.env.PBI_PREWARM !== '0'
-const GAP_MS = Number(process.env.PBI_PREWARM_GAP_MS) || 2_500
+const GAP_MS = Number(process.env.PBI_PREWARM_GAP_MS) || 1_000
 const FIRST_RUN_MS = Number(process.env.PBI_PREWARM_DELAY_MS) || 10_000
 
 /** How often to re-warm, default half the cache TTL. Configurable via env. */
@@ -217,7 +217,18 @@ export async function warmOnce() {
     // Kuwait time so daytime page views never touch Oracle's big table.
     warmed += await warmMcNightly().catch(() => 0)
 
-    for (const brand of config.brands) await warmBrand(brand)
+    // Two brands at a time: halves the cold window after a restart while
+    // staying well within Power BI's 100 queries/min allowance.
+    const brands = [...config.brands]
+    let next = 0
+    await Promise.all(
+      Array.from({ length: Math.min(2, brands.length) }, async () => {
+        while (next < brands.length) {
+          const brand = brands[next++]
+          await warmBrand(brand)
+        }
+      })
+    )
     lastError = null
   } catch (err) {
     lastError = err.message
