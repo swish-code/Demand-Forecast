@@ -56,13 +56,8 @@ const sumKey = (key) => (list) => {
   return any ? s : null
 }
 
-const TABS = [
-  { id: 'recipe', label: 'Recipe', sub: 'PA and PREP articles from the recipe forecast for the store' },
-  { id: 'nonrecipe', label: 'Non-recipe', sub: 'Articles no recipe names, forecast from the store’s own consumption against its sales' },
-]
-
 export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
-  const [tab, setTab] = useState('recipe')
+  const tab = 'recipe'
   // Node type filter on the Articles level table (5 Dec 2026): All (PA+PREP only), PA, or PREP.
   const [nodeType, setNodeType] = useState('all')
 
@@ -239,34 +234,22 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
         busy={articles.loading}
         title="Production Articles"
         count={articles.loading ? undefined : `${aRows.length.toLocaleString()} rows`}
-        sub={TABS.find((t) => t.id === tab)?.sub}
+        sub="PA and PREP articles from the recipe forecast for the store"
         flush
         tools={
           <button
             type="button"
             className="btn"
             disabled={!aRows.length}
-            onClick={() => excel(`Store articles level - ${tab === 'recipe' ? 'recipe' : 'non-recipe'}.xlsx`, tab === 'recipe' ? 'Recipe' : 'Non-recipe', aRows, articleColumns)}
+            onClick={() => excel('Production Articles.xlsx', 'Articles', aRows, articleColumns)}
           >
             <IconDownload size={12} />
             Export to Excel
           </button>
         }
       >
-        <div className="sws-tabs" role="tablist" aria-label="Article type">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              className={`sws-tab sws-tab--${t.id}${tab === t.id ? ' sws-tab--on' : ''}`}
-              onClick={() => setTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-          <label className="tgroup" style={{ marginLeft: 12 }}>
+        <div className="sws-tabs">
+          <label className="tgroup">
             <span title="Show only purchase articles (PA) or prep-step (PREP) articles.">Node type</span>
             <select value={nodeType} onChange={(e) => setNodeType(e.target.value)}>
               <option value="all">All</option>
@@ -283,7 +266,7 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
           </div>
         ) : !aRows.length ? (
           <Empty title="No articles">
-            {`No ${nodeType === 'all' ? '' : `${nodeType} `}${tab === 'recipe' ? 'recipe' : 'non-recipe'} articles for this selection and these dates.`}
+            {`No ${nodeType === 'all' ? '' : `${nodeType} `}articles for this selection and these dates.`}
           </Empty>
         ) : (
           <DataTable tableId={`store-articles-${tab}`} columns={articleColumns} rows={aRows} totals searchable initialSort={{ key: 'forecast', dir: 'desc' }} sortGroup="_typeRank" maxHeight="60vh" />
