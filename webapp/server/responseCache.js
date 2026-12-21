@@ -66,7 +66,7 @@ export function policyFor(req) {
   // is not changing every two minutes. Five-minute revalidate keeps it fresh
   // enough while letting readers hit cache far more often.
   if (spansToday(src?.dateFrom, src?.dateTo)) return { revalidateMs: 5 * MIN, maxStaleMs: 8 * HOUR }
-  return { revalidateMs: 2 * MIN, maxStaleMs: 10 * MIN }
+  return { revalidateMs: 2 * MIN, maxStaleMs: 8 * HOUR }
 }
 
 function spansToday(dateFrom, dateTo) {
