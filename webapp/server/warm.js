@@ -2,8 +2,10 @@ import { config } from './config.js'
 import { data } from './data/sources.js'
 import { previousWindow, nonRecipeFor, forecastHistoryFrom } from './routes/api.js'
 import { pmByArticle } from './insights/powerbiMethod.js'
+import { pmForecastByArticle } from './insights/pmForecast.js'
 import { snowflakeSalesDaily } from './snowflake/foodicsSales.js'
 import { warmMcNightly } from './mc/warehouse.js'
+import { mcConsumptionByArticle } from './mc/consumptionLive.js'
 
 /**
  * Keeping the cache warm, so nobody waits for the capacity.
@@ -166,7 +168,7 @@ async function warmBrand(brand) {
 
     // The current month: the most commonly viewed window and previously never
     // warmed because it includes today. The response cache now holds it for
-    // 5 min / 30 min, but the PBI data under it still needs to be fetched at
+    // 5 min / 60 min, but the PBI data under it still needs to be fetched at
     // least once so the first visitor doesn't wait for 9 brands × all queries.
     () => {
       const cm = currentMonthWindow()
@@ -175,6 +177,21 @@ async function warmBrand(brand) {
     () => {
       const cm = currentMonthWindow()
       return data.productLevel({ ...base, ...cm }, brand.datasetId)
+    },
+
+    // Store Supply: pmForecastByArticle is the bottleneck (Snowflake sales +
+    // Power BI forecast). Warm for the current month so the first Store Supply
+    // visit doesn't wait.
+    () => {
+      const cm = currentMonthWindow()
+      return pmForecastByArticle(brand.code, { from: cm.dateFrom, to: cm.dateTo })
+    },
+
+    // MC consumption for the current month: the heaviest single call (~15s)
+    // on Stock Article and Production pages. Warm it so nobody waits.
+    () => {
+      const cm = currentMonthWindow()
+      return mcConsumptionByArticle({ from: cm.dateFrom, to: cm.dateTo, brands: [brand.chain ?? brand.code] })
     },
   ]
 

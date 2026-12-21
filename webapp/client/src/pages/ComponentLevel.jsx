@@ -5665,29 +5665,21 @@ export function ComponentLevel({
     return { list, branches: branches.size, fc, cons }
   }, [priced])
   const columns = useMemo(() => {
+    const FUTURE_HIDDEN = new Set([
+      'Consumed_Qty', 'Accuracy', 'WH_Accuracy', 'Sales_Accuracy',
+      'Component_Actual_Qty', 'Actual_Variance', 'Sales_Day_Accuracy',
+      'Site_Acc', 'Site_Outbound_Qty', 'Site_Forecast_Qty', 'Site_Fc_Acc',
+      'Shop_Consumption', 'SA_Cons_Acc', 'SA_Mix_Cons_Acc', 'SA_Mix_Adj',
+      'NR_Brand_Forecast_Cons_Acc', 'Final_Forecast_Acc', 'Final_Forecast_Adj_Acc',
+      'PM_Forecast_PA', 'PM_Theoretical',
+      'MC_Theoretical', 'MC_Cons_Acc', 'SA_MC_Cons_Acc',
+      'Mix_Cons_Acc', 'Mix_Adj',
+      'Forecast_Variance', 'New_Variance', 'Actual_Accuracy',
+      'Transaction Type', 'Path', 'Transfer Type', 'Transfer Status',
+      'WH_Ratio_Acc', 'WH_New_Pct', 'WH_Rounded',
+    ])
     let list = future
-      ? ORDERED_COLUMNS.filter(
-          (c) =>
-            c.key !== 'Consumed_Qty' &&
-            c.key !== 'Accuracy' &&
-            c.key !== 'WH_Accuracy' &&
-            c.key !== 'Sales_Accuracy' &&
-            /*
-             * Actual qty goes too, and this was the one real defect behind the
-             * "why 0 here and a dash there" question.
-             *
-             * The copy stores actual as a literal 0 for a month that has not
-             * happened: October, November and December 2026 are 2,666 rows
-             * each with an actual total of exactly nought. Printed through
-             * fmtQty that is a column of "0" beside a full forecast, which
-             * reads as a total shortfall rather than as a period nobody has
-             * traded yet. Consumed_Qty and the accuracies were already dropped
-             * here for precisely this reason; this column was missed.
-             */
-            c.key !== 'Component_Actual_Qty' &&
-            // Depends on both of the above, so it cannot be formed either.
-            c.key !== 'Actual_Variance'
-        )
+      ? ORDERED_COLUMNS.filter((c) => !FUTURE_HIDDEN.has(c.key))
       : ORDERED_COLUMNS
     /*
      * Store inventory and replenishment are for maintainers for now.
@@ -5715,6 +5707,11 @@ export function ComponentLevel({
      * now sees a rounded figure with nothing on screen saying it was rounded.
      */
     if (!isAdmin) list = list.filter((c) => !ADMIN_ONLY_COLUMNS.has(c.key))
+    if (future && !isAdmin) list = list.filter((c) =>
+      c.key !== 'Component_Forecast_Qty' &&
+      c.key !== 'NR_Brand_Forecast_Qty' &&
+      c.key !== 'WH_Constant_Forecast_Qty'
+    )
     if (!STORE_COLUMNS_ON || !stockDetail) list = list.filter((c) => !STOCK_COLUMNS.has(c.key))
     if (!STORE_SOH_ON || !stockDetail) list = list.filter((c) => !STORE_SOH_COLUMNS.has(c.key))
     if (!stockDetail) list = list.filter((c) => !WH_STOCK_COLUMNS.has(c.key))

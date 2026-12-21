@@ -278,14 +278,6 @@ export async function nonRecipeRows(brand, filters, { today = new Date(), covere
   }
   const already = covered ?? inAnyRecipe
 
-  const TRACE = '104200081'
-  if (forecasts.has(TRACE)) {
-    const qty = forecasts.get(TRACE)
-    console.warn(`  [non-recipe-diag] ${code}: ${TRACE} forecast qty=${qty}, in covered=${already.has(TRACE)}, isFinite=${Number.isFinite(qty)}, positive=${qty > 0}`)
-  } else {
-    console.warn(`  [non-recipe-diag] ${code}: ${TRACE} NOT in forecastFromConstants (${forecasts.size} articles total)`)
-  }
-
   const rows = []
   for (const [article, qty] of forecasts) {
     if (already.has(article)) continue

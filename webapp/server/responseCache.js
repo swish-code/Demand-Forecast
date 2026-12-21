@@ -65,7 +65,7 @@ export function policyFor(req) {
   // historical — PBI refreshes on a schedule, not in real time, so the data
   // is not changing every two minutes. Five-minute revalidate keeps it fresh
   // enough while letting readers hit cache far more often.
-  if (spansToday(src?.dateFrom, src?.dateTo)) return { revalidateMs: 5 * MIN, maxStaleMs: 30 * MIN }
+  if (spansToday(src?.dateFrom, src?.dateTo)) return { revalidateMs: 5 * MIN, maxStaleMs: 60 * MIN }
   return { revalidateMs: 2 * MIN, maxStaleMs: 10 * MIN }
 }
 

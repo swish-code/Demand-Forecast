@@ -1800,90 +1800,6 @@ function guardMany(req, res) {
 }
 
 
-/*
- * Temporary diagnostic endpoint — trace why a specific article is missing
- * from non-recipe. Requires login. REMOVE after the issue is resolved.
- */
-api.get('/diag/non-recipe', requireAuth, handle(async (req, res) => {
-  const article = String(req.query.article ?? '104200081').trim()
-  const dateFrom = String(req.query.dateFrom ?? '2026-12-17')
-  const dateTo = String(req.query.dateTo ?? '2027-02-28')
-  const filters = { dateFrom, dateTo }
-
-  const { forecastFromConstants, constantsFor, resolveBasis } = await import('../insights/whConstant.js')
-  const { fileOutboundMonthly, fileOutboundDailyAll } = await import('../cube/cubeStore.js')
-  const { nonRecipeRows } = await import('../insights/nonRecipe.js')
-  const { monthlySales } = await import('../cube/query.js')
-  const { pastMonths } = await import('../insights/whConstant.js')
-  const fs = await import('node:fs')
-  const path = await import('node:path')
-
-  const brands = config.brands.filter(b => b.datasetId)
-  const results = []
-
-  // Check file system state
-  const cubeDir = path.join(DATA_DIR, 'forecast-cube')
-  let cubeDirExists = false
-  try { cubeDirExists = fs.statSync(cubeDir).isDirectory() } catch {}
-
-  for (const brand of brands) {
-    const entry = { brand: brand.code }
-    try {
-      // Check if outbound-daily directory exists and has files
-      const obDir = path.join(cubeDir, brand.code, 'outbound-daily')
-      let obFiles = []
-      try { obFiles = fs.readdirSync(obDir).filter(f => f.endsWith('.json')) } catch {}
-      entry.outboundDirFiles = obFiles.length
-
-      // Check total rows in outbound-daily files
-      const allDaily = fileOutboundDailyAll(brand.code)
-      entry.outboundDailyRows = allDaily.length
-      const uniqueArticles = new Set(allDaily.map(r => String(r.article)))
-      entry.outboundUniqueArticles = uniqueArticles.size
-
-      // Check monthly aggregated
-      const monthly = fileOutboundMonthly(brand.code)
-      entry.outboundMonthlyRows = monthly.length
-      const articleMonths = monthly.filter(r => String(r.article) === article)
-      entry.articleOutboundMonths = articleMonths.length
-      if (articleMonths.length) {
-        entry.articleOutboundDetail = articleMonths.map(r => ({ month: r.month, qty: r.qty }))
-      }
-
-      // Check sales data for training months
-      const { anchor } = resolveBasis(filters)
-      const months = pastMonths(anchor, 6)
-      entry.trainingMonths = months
-      try {
-        const sales = await monthlySales(brand.code, months)
-        const salesSummary = months.map(m => ({ month: m, actual: sales.get(m)?.actual ?? null }))
-        entry.sales = salesSummary
-        entry.usableMonths = salesSummary.filter(s => (s.actual ?? 0) > 0).length
-      } catch (err) {
-        entry.salesError = err.message.slice(0, 120)
-      }
-
-      // Check forecastFromConstants
-      const forecasts = await forecastFromConstants(brand.code, filters)
-      entry.totalForecasts = forecasts.size
-      entry.articleInForecasts = forecasts.has(article)
-      if (forecasts.has(article)) entry.forecastQty = forecasts.get(article)
-    } catch (err) {
-      entry.error = err.message.slice(0, 200)
-    }
-    results.push(entry)
-  }
-
-  res.json({
-    article, filters,
-    dataDir: DATA_DIR,
-    cubeDirExists,
-    readSource: process.env.FORECAST_READ_SOURCE ?? '(not set)',
-    pgliteWrites: process.env.FORECAST_PGLITE_WRITES ?? '(not set)',
-    brands: results,
-  })
-}))
-
 api.get('/brands', requireAuth, handle(async (req, res) => {
   const scope = await loadScope(req.user.id, req.user.role, req.user.department, req.user.pages)
   res.json({ brands: allowedBrands(scope).map(({ code, label }) => ({ code, label })) })
@@ -6095,18 +6011,6 @@ export async function componentLevel(req, res) {
           })
 
     const mine = mtdAll?.get(brand.code) ?? null
-
-    // Diagnostic: trace article 104200081 through the pipeline
-    {
-      const TRACE = '104200081'
-      const inRows = rows.some(r => String(r['Item No.'] ?? '').trim() === TRACE)
-      const inExtra = extra.some(r => String(r['Item No.'] ?? '').trim() === TRACE)
-      const inMc = mcExtra.some(r => String(r['Item No.'] ?? '').trim() === TRACE)
-      const inSite = siteOnly.some(r => String(r['Item No.'] ?? '').trim() === TRACE)
-      if (inRows || inExtra || inMc || inSite) {
-        console.warn(`  [trace-104200081] ${brand.code}: rows=${inRows} extra=${inExtra} mc=${inMc} site=${inSite}`)
-      }
-    }
 
     /*
      * Stamped here, inside the per-brand fan, because both figures are read
