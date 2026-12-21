@@ -208,6 +208,14 @@ export const DEPARTMENT_PAGES = {
    * Sales Plan carries its own explanation on the page.
    */
   Finance: ['sales-plan'],
+  /*
+   * Store Supply & Forecast and Tomorrow's Prep, and nothing else - 21 Dec 2026.
+   *
+   * Branch staff see the forecast and prep plan for the location they are
+   * granted. Brand and location grants already narrow the data; this restricts
+   * the pages to the two that are about a single store's daily work.
+   */
+  Branches: ['stores', 'production'],
 }
 
 /**
