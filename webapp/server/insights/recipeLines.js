@@ -107,3 +107,51 @@ SELECTCOLUMNS(
     { seconds: TTL }
   )
 }
+
+/**
+ * PREP node lines for a set of PLUs: `[{ plu, item, qty }]`.
+ *
+ * PREP nodes are intermediate production steps (Has Children = "Y",
+ * Node Type = "PREP") that have no article number. This function reads their
+ * PLU, name and QTY BU so the caller can calculate how much of each PREP
+ * needs to be produced: `forecast_units(PLU) × PREP_QTY_BU`.
+ */
+export function prepNodeLinesFor(brand, plus) {
+  const list = [...plus].map((p) => String(p).trim()).filter(Boolean).sort()
+  return cached(
+    `prepnodes:${brand.code}:${fingerprint(list)}`,
+    async () => {
+      if (!list.length) return []
+      const slices = []
+      for (let i = 0; i < list.length; i += 1500) slices.push(list.slice(i, i + 1500))
+      const parts = await Promise.all(
+        slices.map((slice) =>
+          executeQuery(
+            `EVALUATE
+SELECTCOLUMNS(
+  FILTER('RECIPE TABLE',
+    'RECIPE TABLE'[Has Children] = "Y"
+      && 'RECIPE TABLE'[Node Type] = "PREP"
+      && 'RECIPE TABLE'[Product PLU] IN {${slice.map(lit).join(', ')}}),
+  "plu", 'RECIPE TABLE'[Product PLU],
+  "item", 'RECIPE TABLE'[Item],
+  "qty", 'RECIPE TABLE'[QTY BU]
+)`,
+            brand.datasetId,
+            { bulk: true, workspace: brand.workspaceId || undefined }
+          ).then((rows) => assertComplete(rows, `prep nodes ${brand.code}`))
+        ),
+      )
+      const out = []
+      for (const r of parts.flat()) {
+        const plu = String(val(r, 'plu') ?? '').trim()
+        const item = String(val(r, 'item') ?? '').trim()
+        const qty = Number(val(r, 'qty')) || 0
+        if (!plu || !item || !qty) continue
+        out.push({ plu, item, qty })
+      }
+      return out
+    },
+    { seconds: TTL },
+  )
+}

@@ -16,7 +16,7 @@ import { downloadXlsx, S } from '../xlsx.js'
  *
  *   1. Products   per store per PLU: Forecast qty, Actual qty, ACC%
  *   2. Articles   per store per article, two tabs:
- *        Recipe      PA and RAW articles from the recipe forecast
+ *        Recipe      PA and PREP articles from the recipe forecast
  *        Non-recipe  articles no recipe names, forecast from consumption
  *
  * Actual qty, Consumption and ACC% only exist once a window has finished, so a
@@ -34,7 +34,7 @@ const accOf = (f, ref) => ({ acc: closeness(f, ref), dir: direction(f, ref) })
  */
 const weightedAcc = (list) => weightedCloseness(list.filter((r) => r.acc !== null && r.acc !== undefined).map((r) => ({ f: r.forecast, r: r.ref })))
 
-const accTotal = (t) => (t ? <AccPct value={t.value} dir={t.direction} title={`Weighted by volume over ${t.count} rows`} /> : '–')
+const accTotal = (t) => (t ? <AccPct value={t.value} title={`Weighted by volume over ${t.count} rows`} /> : '–')
 const accTone = (v) => (v >= 0.95 ? 'good' : v >= 0.85 ? 'fair' : 'poor')
 const accCell = (v, r) =>
   v === null || v === undefined ? (
@@ -57,13 +57,13 @@ const sumKey = (key) => (list) => {
 }
 
 const TABS = [
-  { id: 'recipe', label: 'Recipe', sub: 'PA and RAW articles from the recipe forecast for the store' },
+  { id: 'recipe', label: 'Recipe', sub: 'PA and PREP articles from the recipe forecast for the store' },
   { id: 'nonrecipe', label: 'Non-recipe', sub: 'Articles no recipe names, forecast from the store’s own consumption against its sales' },
 ]
 
 export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
   const [tab, setTab] = useState('recipe')
-  // Node type filter on the Articles level table (5 Dec 2026): All, PA, RAW or PREP.
+  // Node type filter on the Articles level table (5 Dec 2026): All (PA+PREP only), PA, or PREP.
   const [nodeType, setNodeType] = useState('all')
 
   const products = useData(api.storeProducts, filters, { enabled: ready, nonce: refreshNonce, onLoaded })
@@ -86,9 +86,13 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
       (articles.data?.rows ?? []).map((r) => {
         // Recipe: against Actual qty. Non-recipe has no actual qty: against Consumption.
         const ref = tab === 'recipe' ? r.actual : r.consumption
-        return { ...r, ref, ...(aPast ? accOf(r.forecast, ref) : { acc: null, dir: null }) }
+        return { ...r, _typeRank: r.itemType === 'PREP' ? 1 : 0, ref, ...(aPast ? accOf(r.forecast, ref) : { acc: null, dir: null }) }
       })
-        .filter((r) => nodeType === 'all' || String(r.itemType ?? '').toUpperCase() === nodeType),
+        .filter((r) => {
+          const t = String(r.itemType ?? '').toUpperCase()
+          if (t === 'RAW') return false
+          return nodeType === 'all' || t === nodeType
+        }),
     [articles.data, aPast, tab, nodeType]
   )
 
@@ -133,7 +137,7 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
         renderTotal: qtyOrDash,
         hint:
           tab === 'recipe'
-            ? 'The store’s product forecast through the recipe, stopped at prepared (PA) articles.'
+            ? "The store’s product forecast through the recipe: PA articles (stopped at PA) and PREP articles (intermediate production steps)."
             : 'For each of the six completed months before the window: the store’s consumption ÷ its actual sales (KWD), weighted 5/10/10/15/25/35% oldest to latest, × the store’s forecast sales for the window. “Insufficient History” with fewer than three usable months.',
         render: (v, r) =>
           v === null || v === undefined ? <span className="muted">{r.forecastStatus ?? '–'}</span> : fmtQty(v),
@@ -233,7 +237,7 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
 
       <Panel
         busy={articles.loading}
-        title="Articles level"
+        title="Production Articles"
         count={articles.loading ? undefined : `${aRows.length.toLocaleString()} rows`}
         sub={TABS.find((t) => t.id === tab)?.sub}
         flush
@@ -263,11 +267,10 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
             </button>
           ))}
           <label className="tgroup" style={{ marginLeft: 12 }}>
-            <span title="Show only prepared (PA), raw (RAW) or prep-step (PREP) articles.">Node type</span>
+            <span title="Show only purchase articles (PA) or prep-step (PREP) articles.">Node type</span>
             <select value={nodeType} onChange={(e) => setNodeType(e.target.value)}>
               <option value="all">All</option>
               <option value="PA">PA</option>
-              <option value="RAW">RAW</option>
               <option value="PREP">PREP</option>
             </select>
           </label>
@@ -280,12 +283,10 @@ export function StoreSupply({ filters, ready, refreshNonce, onLoaded }) {
           </div>
         ) : !aRows.length ? (
           <Empty title="No articles">
-            {nodeType === 'PREP'
-              ? 'Prep steps have no article number, so the forecast carries their raw ingredients (RAW) instead of the PREP step itself.'
-              : `No ${nodeType === 'all' ? '' : `${nodeType} `}${tab === 'recipe' ? 'recipe' : 'non-recipe'} articles for this selection and these dates.`}
+            {`No ${nodeType === 'all' ? '' : `${nodeType} `}${tab === 'recipe' ? 'recipe' : 'non-recipe'} articles for this selection and these dates.`}
           </Empty>
         ) : (
-          <DataTable tableId={`store-articles-${tab}`} columns={articleColumns} rows={aRows} totals searchable initialSort={{ key: 'forecast', dir: 'desc' }} maxHeight="60vh" />
+          <DataTable tableId={`store-articles-${tab}`} columns={articleColumns} rows={aRows} totals searchable initialSort={{ key: 'forecast', dir: 'desc' }} sortGroup="_typeRank" maxHeight="60vh" />
         )}
       </Panel>
     </div>

@@ -5,7 +5,7 @@ import { canonPlu, snowflakeSales, snowflakeProductNames } from '../snowflake/fo
 import { mcPotentialCos } from '../mc/potentialCos.js'
 import { mcConsumptionByArticle } from '../mc/consumptionLive.js'
 import { pmForecastByArticle } from './pmForecast.js'
-import { level1LinesFor } from './recipeLines.js'
+import { level1LinesFor, prepNodeLinesFor } from './recipeLines.js'
 import { assemblePm } from './recipeLevel.js'
 import { articleNodeTypes } from './nodeTypes.js'
 import { mcSelect, mcOracleConfigured, chunks, intList } from '../mc/oracle.js'
@@ -265,6 +265,18 @@ export async function storeArticles(parts, kind) {
         const plus = new Set()
         for (const m of actual?.values() ?? []) for (const p of m.keys()) plus.add(p)
         const lines = past && plus.size ? await level1LinesFor(brand, plus) : []
+        // Collect all PLUs (forecast + actual) for the PREP query.
+        const prepPlus = new Set([...plus])
+        if (fc?.unitsByBranch) for (const [, h] of fc.unitsByBranch) for (const plu of h.units.keys()) prepPlus.add(plu)
+        const prepLines = prepPlus.size ? await prepNodeLinesFor(brand, prepPlus) : []
+        const prepByPlu = new Map()
+        for (const l of prepLines) {
+          const k = canonPlu(l.plu)
+          const list = prepByPlu.get(k) ?? []
+          list.push(l)
+          prepByPlu.set(k, list)
+        }
+
         for (const s of stores) {
           const F = fc?.byBranch?.get(s.branch)?.forecast ?? new Map()
           const A = past && actual?.get(s.branch) ? assemblePm(actual.get(s.branch), lines) : new Map()
@@ -275,6 +287,34 @@ export async function storeArticles(parts, kind) {
             const a0 = past ? A.get(a) ?? 0 : null
             if (!(f0 > 0) && !(a0 > 0)) continue
             rows.push({ brand: brand.code, branch: s.branch, costCenter: s.costCenter, itemType: t || 'RAW', item: a, forecast: f0, actual: a0, consumption: past ? consOf(a, s.branch) : null })
+          }
+
+          // PREP articles: intermediate production steps with no article number.
+          if (prepByPlu.size) {
+            const prepFc = new Map()
+            const prepAc = new Map()
+            const bu = fc?.unitsByBranch?.get(s.branch)
+            if (bu) {
+              for (const [plu, q] of bu.units) {
+                const plines = prepByPlu.get(canonPlu(plu))
+                if (!plines) continue
+                for (const l of plines) prepFc.set(l.item, (prepFc.get(l.item) ?? 0) + l.qty * q)
+              }
+            }
+            if (past && actual?.get(s.branch)) {
+              for (const [plu, q] of actual.get(s.branch)) {
+                const plines = prepByPlu.get(canonPlu(plu))
+                if (!plines) continue
+                for (const l of plines) prepAc.set(l.item, (prepAc.get(l.item) ?? 0) + l.qty * q)
+              }
+            }
+            const prepNames = new Set([...prepFc.keys(), ...prepAc.keys()])
+            for (const name of prepNames) {
+              const f0 = prepFc.get(name) ?? 0
+              const a0 = past ? prepAc.get(name) ?? 0 : null
+              if (!(f0 > 0) && !(a0 > 0)) continue
+              rows.push({ brand: brand.code, branch: s.branch, costCenter: s.costCenter, itemType: 'PREP', item: '', name, forecast: f0, actual: a0, consumption: null })
+            }
           }
         }
         return rows
@@ -319,7 +359,7 @@ export async function storeArticles(parts, kind) {
   const rows = perBrand.flat()
   // Article names, once.
   const nm = await namesFor([...new Set(rows.map((r) => r.item))]).catch(() => new Map())
-  for (const r of rows) r.name = nm.get(r.item) ?? ''
+  for (const r of rows) if (!r.name) r.name = nm.get(r.item) ?? ''
   // A prepared article is made to a recipe even where the recipe file does not
   // name its number; it is never a non-recipe item.
   const out = kind === 'nonrecipe' ? rows.filter((r) => !/\(PA\)\s*$/i.test(r.name)) : rows

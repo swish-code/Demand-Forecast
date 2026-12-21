@@ -173,6 +173,14 @@ export function DataTable({
    * everywhere and one line per caller.
    */
   busy = false,
+  /**
+   * A row key whose value sorts BEFORE the user's chosen column.
+   *
+   * Keeps logical groups together when the reader sorts by any column:
+   * rows with a lower sortGroup value always appear above rows with a
+   * higher one, regardless of the column sort.
+   */
+  sortGroup,
   /** Told when the hidden set changes, so a page can react to it. */
   onColumnsChange,
   /**
@@ -791,6 +799,11 @@ export function DataTable({
     if (!sort?.key) return searched
     const dir = sort.dir === 'desc' ? -1 : 1
     return [...searched].sort((a, b) => {
+      if (sortGroup) {
+        const ga = a[sortGroup] ?? 0
+        const gb = b[sortGroup] ?? 0
+        if (ga !== gb) return ga < gb ? -1 : 1
+      }
       const x = a[sort.key]
       const y = b[sort.key]
       if (x === y) return 0
@@ -799,7 +812,7 @@ export function DataTable({
       if (typeof x === 'number' && typeof y === 'number') return (x - y) * dir
       return String(x).localeCompare(String(y), undefined, { numeric: true }) * dir
     })
-  }, [searched, sort])
+  }, [searched, sort, sortGroup])
 
   /*
    * Keyed on which columns are shown rather than on the array holding them.

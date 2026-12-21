@@ -153,13 +153,14 @@ function saveSoon() {
  * waits. Replays mark their own requests so they are not recorded again.
  */
 /*
- * Routes never replayed - 5 Dec 2026. The Store Supply & Forecast tables
- * build every brand's per-store forecast (insights/storeWorkspace.js); replaying
- * them in the background ran that work over and over (165 replays in an
- * evening) and held the server. They keep their kept answers - a repeat visit
- * is still served at once - they are just not rebuilt behind the reader.
+ * Routes never replayed - 5 Dec 2026. Originally excluded store-products and
+ * store-articles because replaying them in the background ran over and over
+ * (165 replays in an evening) and held the server. Re-enabled 21 Dec 2026:
+ * MAX_ASKS=60 caps the total replay queue, and internal caches
+ * (pmForecastByArticle, articleNodeTypes, prepNodeLinesFor) prevent repeated
+ * Power BI queries within a cycle.
  */
-const NOT_REPLAYED = new Set(['store-products', 'store-articles'])
+const NOT_REPLAYED = new Set()
 
 export function recordAsk(route, req) {
   try {
