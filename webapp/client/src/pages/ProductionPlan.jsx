@@ -334,8 +334,7 @@ export function ProductionPlan({ filters, options, refreshNonce, onLoaded, onDri
         )}
       </Panel>
 
-      {/* Below the plan itself. A branch opens this page to get its list;
-          the patterns behind the list are what you read afterwards. */}
+      {/* Temporarily hidden — weekday lean + branch lean panels.
       <div className="grid2">
         <Panel
           busy={busy}
@@ -381,6 +380,7 @@ export function ProductionPlan({ filters, options, refreshNonce, onLoaded, onDri
           )}
         </Panel>
       </div>
+      */}
 
       <Panel
         busy={busy}
