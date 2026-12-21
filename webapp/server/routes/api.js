@@ -5873,7 +5873,6 @@ export async function componentLevel(req, res) {
       const from = String(f?.dateFrom ?? '').slice(0, 10)
       return /^\d{4}-\d{2}-\d{2}$/.test(from) && from > new Date().toISOString().slice(0, 10)
     })()
-    const nrCached = futureWindow && needsYearForecast(f) && hasNonRecipeCache(brand.code)
     /*
      * A planned year's recipe rows come from the forecast store, decided here
      * rather than in the data layer - 3 Dec 2026, insights/futureYear.js. The
@@ -5922,6 +5921,7 @@ export async function componentLevel(req, res) {
      * often it was loaded. Keyed on the brand and the window, which is all it
      * depends on.
      */
+    const nrCached = futureWindow && needsYearForecast(f) && hasNonRecipeCache(brand.code)
     const extra = nrCached ? [] : await nonRecipeFor({ ds, f, brand, rows, grain })
 
     /*
@@ -6091,7 +6091,7 @@ export async function componentLevel(req, res) {
      * consumption forecast, stamped inside the fan-out where the brand is known.
      */
     const withBrandForecast =
-      wantNonRecipe && !grain.date && !grain.location
+      !futureWindow && wantNonRecipe && !grain.date && !grain.location
         ? await withPerBrandNonRecipeForecast(withPaScope, {
             brand: brand.code,
             allBrands: g.parts.map((p) => p.brand.code),
