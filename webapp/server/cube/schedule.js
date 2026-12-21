@@ -836,6 +836,35 @@ export function startCubeSchedule() {
   const brandCodes = config.brands.filter(b => b.datasetId).map(b => b.code)
   detached('year-unit-cache refresh', () => refreshUnitCaches(brandCodes).then(() => refreshComponentCaches(brandCodes)).then(() => clearResponses().catch(() => {})))
 
+  /*
+   * Outbound files on its own task, independent of the backfill chain.
+   *
+   * With FORECAST_READ_SOURCE=files, the outbound-daily JSON files are the
+   * ONLY source for the warehouse forecast. If the backfill chain hangs or
+   * fails, the outbound extract never runs and every non-recipe article
+   * disappears from Stock Article. This was the root cause of TISSUE Z FOLD -
+   * BLUE missing on production: the backfill chain hung and outboundIfStale
+   * was chained after it, so the outbound files were never created.
+   *
+   * This calls refreshOutboundAll directly, bypassing the guarded lock,
+   * because the lock may be held by the hung backfill. The file writes are
+   * safe without the lock — they use atomic rename, and PGlite writes are
+   * off in production.
+   */
+  detached('outbound-files', () => {
+    const cubeDir = path.join(DATA_DIR, 'forecast-cube')
+    const anyFiles = config.brands.some(b => {
+      const dir = path.join(cubeDir, b.code, 'outbound-daily')
+      try { return fs.readdirSync(dir).some(f => f.endsWith('.json')) } catch { return false }
+    })
+    if (anyFiles) {
+      console.log('  [outbound-files] outbound-daily files exist — skipping early pull')
+      return Promise.resolve()
+    }
+    console.log('  [outbound-files] no outbound-daily files found — pulling from Power BI')
+    return refreshOutboundAll()
+  })
+
 /**
  * Re-read every brand's seasonal shape for the years that have a plan.
  *
