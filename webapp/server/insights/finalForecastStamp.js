@@ -192,7 +192,15 @@ const stripFinal = (r) => {
  * page get a figure - the page's filters have already decided which those are.
  */
 export function stampMonthlyFinal(rows, entries, { brandSplit }) {
-  const out = rows.map(stripFinal)
+  const out = rows.map(r => {
+    const a = articleOf(r)
+    if (!a || !entries.has(a)) return r
+    if (brandSplit) {
+      const b = String(r.CHAINID ?? '').trim() || NON_BRAND
+      if (!entries.get(a).has(b)) return r
+    }
+    return stripFinal(r)
+  })
   const groups = new Map()
   for (const r of out) {
     if (r.__unattributed) continue

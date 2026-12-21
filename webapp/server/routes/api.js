@@ -5933,7 +5933,7 @@ export async function componentLevel(req, res) {
       const from = String(f?.dateFrom ?? '').slice(0, 10)
       return /^\d{4}-\d{2}-\d{2}$/.test(from) && from > new Date().toISOString().slice(0, 10)
     })()
-    const nrCached = futureWindow && hasNonRecipeCache(brand.code)
+    const nrCached = futureWindow && needsYearForecast(f) && hasNonRecipeCache(brand.code)
     /*
      * A planned year's recipe rows come from the forecast store, decided here
      * rather than in the data layer - 3 Dec 2026, insights/futureYear.js. The
@@ -6198,7 +6198,7 @@ export async function componentLevel(req, res) {
           owners: ownersOf,
           mc: finalMc,
           pmBuildOk: rows.length > 0,
-          withFinal: finalOn && !finalMulti && !finalBranch,
+          withFinal: finalOn && !finalBranch,
           relabel: Boolean(ownersOf),
           kitchen,
         })
