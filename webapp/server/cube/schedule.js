@@ -853,22 +853,23 @@ export function startCubeSchedule() {
    * off in production.
    */
   detached('outbound-files', async () => {
-    const cubeDir = path.join(DATA_DIR, 'forecast-cube')
-    const anyFiles = config.brands.some(b => {
-      const dir = path.join(cubeDir, b.code, 'outbound-daily')
-      try { return fs.readdirSync(dir).some(f => f.endsWith('.json')) } catch { return false }
-    })
-    if (anyFiles) {
-      console.log('  [outbound-files] outbound-daily files exist — skipping early pull')
-      return
-    }
     const today = new Date()
     const y = today.getUTCFullYear()
     const m = today.getUTCMonth()
     const day = (yy, mm, d) => new Date(Date.UTC(yy, mm, d)).toISOString().slice(0, 10)
+    const neededMonth = day(y, m - 1, 1).slice(0, 7)
+    const cubeDir = path.join(DATA_DIR, 'forecast-cube')
+    const hasRecent = config.brands.some(b => {
+      const dir = path.join(cubeDir, b.code, 'outbound-daily')
+      try { return fs.readdirSync(dir).some(f => f.endsWith('.json') && f.slice(0, 7) >= neededMonth) } catch { return false }
+    })
+    if (hasRecent) {
+      console.log('  [outbound-files] recent outbound-daily files exist — skipping early pull')
+      return
+    }
     const from = day(y, m - 7, 1)
     const to = day(y, m + 2, 0)
-    console.log(`  [outbound-files] no files found — pulling ${from} to ${to}`)
+    console.log(`  [outbound-files] no recent files — pulling ${from} to ${to}`)
     await refreshOutboundAllBrands({ from, to })
     forgetConstants()
     console.log('  [outbound-files] critical months written — queuing full backfill')
