@@ -27,12 +27,59 @@ function timestamp() {
 
 const hash = (raw) => createHash('sha256').update(raw).digest('hex')
 
+// ─── Snowflake recovery ─────────────────────────────────────────────────
+
+async function restoreFromSnowflake() {
+  try {
+    const { query, table, snowflakeConfigured } = await import('../costing/snowflake.js')
+    if (!snowflakeConfigured()) return false
+    const rows = await query(`
+      SELECT USER_ID, EMAIL, NAME, ROLE, STATUS, DEPARTMENT, AUTH_PROVIDER,
+             PAGES, BRAND_CODES, LOCATION_IDS, CREATED_AT, LAST_LOGIN_AT
+      FROM ${table('APP_USER_ACCESS')}
+      ORDER BY USER_ID
+    `)
+    if (!rows.length) return false
+    const restored = rows.map(r => {
+      const scopes = []
+      const brands = r.BRAND_CODES ? r.BRAND_CODES.split(',').map(s => s.trim()).filter(Boolean) : []
+      const locs = r.LOCATION_IDS ? r.LOCATION_IDS.split(',').map(s => s.trim()).filter(Boolean) : []
+      for (const b of brands) scopes.push({ brand_code: b, location_id: null })
+      for (const l of locs) scopes.push({ brand_code: null, location_id: l })
+      return {
+        id: Number(r.USER_ID), email: r.EMAIL, name: r.NAME || '',
+        password_hash: '', role: r.ROLE, status: r.STATUS || 'active',
+        failed_attempts: 0, locked_until: null,
+        created_at: r.CREATED_AT ? new Date(r.CREATED_AT).toISOString().slice(0, 19).replace('T', ' ') : null,
+        last_login_at: r.LAST_LOGIN_AT ? new Date(r.LAST_LOGIN_AT).toISOString().slice(0, 19).replace('T', ' ') : null,
+        department: r.DEPARTMENT || null,
+        auth_provider: r.AUTH_PROVIDER || 'microsoft',
+        pages: r.PAGES ? JSON.stringify(r.PAGES.split(',').map(s => s.trim()).filter(Boolean)) : null,
+        scopes,
+      }
+    })
+    users = restored
+    reindex()
+    nextUserId = users.length ? Math.max(...users.map(u => u.id)) + 1 : 1
+    persistUsers()
+    console.log(`  [user-store] restored ${users.length} users from Snowflake APP_USER_ACCESS`)
+    return true
+  } catch (err) {
+    console.warn(`  [user-store] Snowflake recovery failed: ${String(err.message).slice(0, 120)}`)
+    return false
+  }
+}
+
 // ─── Users + scopes ──────────────────────────────────────────────────────
 
 let users = readJson(USERS_FILE, [])
 let byId = new Map(users.map(u => [u.id, u]))
 let byEmail = new Map(users.map(u => [u.email.toLowerCase().trim(), u]))
 let nextUserId = users.length ? Math.max(...users.map(u => u.id)) + 1 : 1
+
+if (!users.length) {
+  restoreFromSnowflake().catch(() => {})
+}
 
 function reindex() {
   byId = new Map(users.map(u => [u.id, u]))
