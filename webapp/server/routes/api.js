@@ -5930,7 +5930,7 @@ export async function componentLevel(req, res) {
      * Same guards as the outbound-based rows above: monthly, brand-level only.
      */
     const mcExtra =
-      !nrCached && wantNonRecipe && !grain.date && !grain.location && !f.items?.length && !f.recipeGroups?.length && allowsRaw(f)
+      !futureWindow && !nrCached && wantNonRecipe && !grain.date && !grain.location && !f.items?.length && !f.recipeGroups?.length && allowsRaw(f)
         ? await nonRecipeRowsFromMcConsumption(brand.code, {
             allBrands: g.parts.map((p) => p.brand.code),
             covered: new Set(rows.map((r) => String(r['Item No.'] ?? '').trim()).filter(Boolean)),
@@ -5957,7 +5957,7 @@ export async function componentLevel(req, res) {
      * no date and no branch, so splitting by either would place them arbitrarily.
      */
     const siteOnly =
-      nrCached || grain.date || grain.location || f.items?.length || f.recipeGroups?.length
+      futureWindow || nrCached || grain.date || grain.location || f.items?.length || f.recipeGroups?.length
         ? []
         : await siteOnlyRows(new Set(rows.map((r) => String(r['Item No.'] ?? '').trim())), {
             sources: sourcesAsked,
