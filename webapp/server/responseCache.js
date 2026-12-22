@@ -126,10 +126,22 @@ function normalizeBody(src) {
   return out
 }
 
+/*
+ * Admin users with unrestricted scope all see the same data for the same
+ * request, so they share one cache entry instead of each waiting for their
+ * own computation. A new admin gets the existing admin's cached response
+ * instantly instead of triggering a 30-90 second handler run.
+ */
+function scopeUserId(req) {
+  const s = req.scope
+  if (s && s.brands === null && s.locations === null) return '*unrestricted*'
+  return (req.user ?? {}).id
+}
+
 export function keyOf(route, req) {
   const u = req.user ?? {}
   const text = JSON.stringify(
-    [ANSWER_SHAPE, route, req.method, u.id, u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, normalizeBody(req.body), req.query ?? {}],
+    [ANSWER_SHAPE, route, req.method, scopeUserId(req), u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, normalizeBody(req.body), req.query ?? {}],
     stable
   )
   return crypto.createHash('sha256').update(text).digest('hex')
@@ -153,7 +165,7 @@ export function broadKeyOf(route, req) {
     if (!NARROW_FILTERS.has(k)) broad[k] = v
   }
   const text = JSON.stringify(
-    [ANSWER_SHAPE, route, req.method, u.id, u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, broad, {}],
+    [ANSWER_SHAPE, route, req.method, scopeUserId(req), u.role, u.department ?? null, u.pages ?? null, req.scope ?? null, broad, {}],
     stable
   )
   return crypto.createHash('sha256').update(text).digest('hex')

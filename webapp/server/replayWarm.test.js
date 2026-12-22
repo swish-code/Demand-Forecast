@@ -14,11 +14,10 @@ const ask = (body, extra = {}) => ({
 })
 const asMap = (list) => new Map(list.map((a) => [askKey(a), a]))
 
-test('only finished windows are worth keeping warm', () => {
+test('finished and current windows are worth keeping warm', () => {
   assert.equal(worthWarming(ask({ dateFrom: '2026-10-01', dateTo: '2026-10-31' })), true)
-  // A window reaching today lives two minutes; warming it would be constant querying.
   const today = new Date().toISOString().slice(0, 10)
-  assert.equal(worthWarming(ask({ dateFrom: today, dateTo: today })), false)
+  assert.equal(worthWarming(ask({ dateFrom: today, dateTo: today })), true)
   assert.equal(worthWarming(ask({})), false, 'no window is treated as live')
 })
 

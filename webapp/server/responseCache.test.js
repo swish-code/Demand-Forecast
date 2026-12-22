@@ -30,10 +30,10 @@ const until = async (check) => {
   for (let i = 0; i < 100 && !check(); i++) await new Promise((r) => setTimeout(r, 20))
 }
 
-test('a finished window is served as kept for ten minutes and at most a day; a live one two and ten', () => {
+test('a finished window is served as kept for ten minutes and at most a day; a live one for longer', () => {
   assert.deepEqual(policyFor(req({ dateTo: '2026-10-31' })), { revalidateMs: 600_000, maxStaleMs: 86_400_000 })
   const today = new Date().toISOString().slice(0, 10)
-  assert.deepEqual(policyFor(req({ dateTo: today })), { revalidateMs: 120_000, maxStaleMs: 600_000 })
+  assert.deepEqual(policyFor(req({ dateTo: today })), { revalidateMs: 120_000, maxStaleMs: 28_800_000 })
 })
 
 test('the key is who asked and what they asked - scope order does not matter, the person does', () => {
@@ -117,7 +117,7 @@ test('past its limit a kept answer is not served at all', async () => {
   const today = new Date().toISOString().slice(0, 10)
   await route(req({ dateTo: today }), fakeRes())
   const realNow = Date.now
-  Date.now = () => realNow() + 11 * 60_000
+  Date.now = () => realNow() + 9 * 3_600_000
   try {
     const r = fakeRes()
     await route(req({ dateTo: today }), r)

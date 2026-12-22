@@ -68,6 +68,16 @@ function currentMonthWindow() {
   return { dateFrom: from, dateTo: to }
 }
 
+function previousMonthWindow() {
+  const now = new Date()
+  const y = now.getUTCMonth() === 0 ? now.getUTCFullYear() - 1 : now.getUTCFullYear()
+  const m = now.getUTCMonth() === 0 ? 11 : now.getUTCMonth() - 1
+  const from = `${y}-${String(m + 1).padStart(2, '0')}-01`
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+  const to = `${y}-${String(m + 1).padStart(2, '0')}-${String(last).padStart(2, '0')}`
+  return { dateFrom: from, dateTo: to }
+}
+
 function nextMonthWindow() {
   const now = new Date()
   const y = now.getUTCMonth() === 11 ? now.getUTCFullYear() + 1 : now.getUTCFullYear()
@@ -106,6 +116,8 @@ async function warmBrand(brand) {
    * the dependency between the two jobs visible.
    */
   let componentRows = null
+  let currentMonthRows = null
+  let prevMonthRows = null
   let nextMonthRows = null
 
   const jobs = [
@@ -183,13 +195,19 @@ async function warmBrand(brand) {
     // warmed because it includes today. The response cache now holds it for
     // 5 min / 60 min, but the PBI data under it still needs to be fetched at
     // least once so the first visitor doesn't wait for 9 brands × all queries.
-    () => {
+    async () => {
       const cm = currentMonthWindow()
-      return data.componentLevel({ ...base, ...cm }, brand.datasetId)
+      currentMonthRows = await data.componentLevel({ ...base, ...cm }, brand.datasetId)
+      return currentMonthRows
     },
     () => {
       const cm = currentMonthWindow()
       return data.productLevel({ ...base, ...cm }, brand.datasetId)
+    },
+    async () => {
+      if (!currentMonthRows) return null
+      const cm = currentMonthWindow()
+      return nonRecipeFor({ ds: brand.datasetId, f: { ...base, ...cm }, brand, rows: currentMonthRows })
     },
 
     // Store Supply: pmForecastByArticle is the bottleneck (Snowflake sales +
@@ -205,6 +223,20 @@ async function warmBrand(brand) {
     () => {
       const cm = currentMonthWindow()
       return mcConsumptionByArticle({ from: cm.dateFrom, to: cm.dateTo, brands: [brand.chain ?? brand.code] })
+    },
+
+    // Previous month: the second most commonly viewed window after the current
+    // month. Without this, switching to November (or any past month) triggers
+    // 100+ cold Power BI queries — nonRecipeFor alone averages 194.8s per brand.
+    async () => {
+      const pm = previousMonthWindow()
+      prevMonthRows = await data.componentLevel({ ...base, ...pm }, brand.datasetId)
+      return prevMonthRows
+    },
+    async () => {
+      if (!prevMonthRows) return null
+      const pm = previousMonthWindow()
+      return nonRecipeFor({ ds: brand.datasetId, f: { ...base, ...pm }, brand, rows: prevMonthRows })
     },
 
     // Next month LAST: recipe explosion + nonRecipeFor for Jan 2027 etc.
