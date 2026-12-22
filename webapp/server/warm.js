@@ -109,6 +109,23 @@ async function warmBrand(brand) {
   let nextMonthRows = null
 
   const jobs = [
+    // Next month FIRST: the Stock Article page for Jan 2027 etc. hits ~27
+    // Power BI queries cold and hangs for 10+ minutes. Warming this before
+    // everything else means the cache is ready within 2-3 min of startup.
+    async () => {
+      const nm = nextMonthWindow()
+      const nmf = { ...base, ...nm }
+      nextMonthRows = needsYearForecast(nmf)
+        ? await futureYearComponentRows(brand.code, nmf, {})
+        : await data.componentLevel(nmf, brand.datasetId)
+      return nextMonthRows
+    },
+    async () => {
+      if (!nextMonthRows) return null
+      const nm = nextMonthWindow()
+      return nonRecipeFor({ ds: brand.datasetId, f: { ...base, ...nm }, brand, rows: nextMonthRows })
+    },
+
     // Overview
     () => data.trend(spanning, brand.datasetId),
     () => data.topProducts(f, 0, brand.datasetId),
@@ -207,22 +224,6 @@ async function warmBrand(brand) {
       return mcConsumptionByArticle({ from: cm.dateFrom, to: cm.dateTo, brands: [brand.chain ?? brand.code] })
     },
 
-    // Next month (future year): recipe explosion + nonRecipeFor so the first
-    // Stock Article load for Jan 2027 etc. is served from cache. Without this
-    // the page hits ~27 Power BI queries cold and hangs for 10+ minutes.
-    async () => {
-      const nm = nextMonthWindow()
-      const nmf = { ...base, ...nm }
-      nextMonthRows = needsYearForecast(nmf)
-        ? await futureYearComponentRows(brand.code, nmf, {})
-        : await data.componentLevel(nmf, brand.datasetId)
-      return nextMonthRows
-    },
-    async () => {
-      if (!nextMonthRows) return null
-      const nm = nextMonthWindow()
-      return nonRecipeFor({ ds: brand.datasetId, f: { ...base, ...nm }, brand, rows: nextMonthRows })
-    },
   ]
 
   for (const job of jobs) {
