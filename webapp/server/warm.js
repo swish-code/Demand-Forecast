@@ -1,6 +1,8 @@
 import { config } from './config.js'
 import { data } from './data/sources.js'
 import { previousWindow, nonRecipeFor, forecastHistoryFrom } from './routes/api.js'
+import { futureYearComponentRows } from './insights/futureYear.js'
+import { needsYearForecast } from './insights/yearForecast.js'
 import { pmByArticle } from './insights/powerbiMethod.js'
 import { pmForecastByArticle } from './insights/pmForecast.js'
 import { snowflakeSalesDaily } from './snowflake/foodicsSales.js'
@@ -66,6 +68,16 @@ function currentMonthWindow() {
   return { dateFrom: from, dateTo: to }
 }
 
+function nextMonthWindow() {
+  const now = new Date()
+  const y = now.getUTCMonth() === 11 ? now.getUTCFullYear() + 1 : now.getUTCFullYear()
+  const m = (now.getUTCMonth() + 1) % 12
+  const from = `${y}-${String(m + 1).padStart(2, '0')}-01`
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+  const to = `${y}-${String(m + 1).padStart(2, '0')}-${String(last).padStart(2, '0')}`
+  return { dateFrom: from, dateTo: to }
+}
+
 async function warmBrand(brand) {
   const base = { brand: brand.code, ...(brand.chain ? { brands: [brand.chain] } : {}) }
 
@@ -94,6 +106,7 @@ async function warmBrand(brand) {
    * the dependency between the two jobs visible.
    */
   let componentRows = null
+  let nextMonthRows = null
 
   const jobs = [
     // Overview
@@ -192,6 +205,23 @@ async function warmBrand(brand) {
     () => {
       const cm = currentMonthWindow()
       return mcConsumptionByArticle({ from: cm.dateFrom, to: cm.dateTo, brands: [brand.chain ?? brand.code] })
+    },
+
+    // Next month (future year): recipe explosion + nonRecipeFor so the first
+    // Stock Article load for Jan 2027 etc. is served from cache. Without this
+    // the page hits ~27 Power BI queries cold and hangs for 10+ minutes.
+    async () => {
+      const nm = nextMonthWindow()
+      const nmf = { ...base, ...nm }
+      nextMonthRows = needsYearForecast(nmf)
+        ? await futureYearComponentRows(brand.code, nmf, {})
+        : await data.componentLevel(nmf, brand.datasetId)
+      return nextMonthRows
+    },
+    async () => {
+      if (!nextMonthRows) return null
+      const nm = nextMonthWindow()
+      return nonRecipeFor({ ds: brand.datasetId, f: { ...base, ...nm }, brand, rows: nextMonthRows })
     },
   ]
 
