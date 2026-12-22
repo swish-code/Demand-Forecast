@@ -5864,28 +5864,26 @@ export async function componentLevel(req, res) {
         })
     : null
 
-  // Future-year windows: limit to 2 brands at a time instead of all 9 in
-  // parallel. Running 27 Power BI queries simultaneously floods the capacity
-  // and causes 10+ minute hangs. 2 at a time keeps total time under 2 min.
-  const fanOutFn = (() => {
-    const from = String(g.parts[0]?.f?.dateFrom ?? '').slice(0, 10)
-    const isFuture = /^\d{4}-\d{2}-\d{2}$/.test(from) && from > new Date().toISOString().slice(0, 10)
-    if (!isFuture) return (fn) => g.fanOut(fn)
-    return async (fn) => {
-      const items = [...g.parts]
-      const out = new Array(items.length)
-      let next = 0
-      await Promise.all(
-        Array.from({ length: Math.min(2, items.length) }, async () => {
-          while (next < items.length) {
-            const i = next++
-            out[i] = await fn(items[i])
-          }
-        })
-      )
-      return out
-    }
-  })()
+  // Limit to 3 brands at a time instead of all 9 in parallel. Running 9
+  // brands × many Power BI queries simultaneously floods the capacity and
+  // causes 10+ minute hangs on cold cache. 3 at a time keeps Power BI
+  // responsive while still finishing within ~1-2 minutes. When the cache is
+  // warm the queries return in milliseconds so the pacing adds no delay.
+  const fanOutFn = async (fn) => {
+    const items = [...g.parts]
+    if (items.length <= 3) return g.fanOut(fn)
+    const out = new Array(items.length)
+    let next = 0
+    await Promise.all(
+      Array.from({ length: 3 }, async () => {
+        while (next < items.length) {
+          const i = next++
+          out[i] = await fn(items[i])
+        }
+      })
+    )
+    return out
+  }
 
   const results = await fanOutFn(async ({ ds, f, brand }) => {
     // A future-only window (dateFrom > today) has no actual consumption data.
