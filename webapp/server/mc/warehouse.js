@@ -202,66 +202,74 @@ export async function openPoFromMc() {
 
   return cached(`mc:open-po:warehouse:${today}`, async () => {
     const rows = await mcSelectSafe(`
-SELECT art.ART_NUMMER AS ARTICLE_NO,
+SELECT a.ART_NUMMER AS ARTICLE_NO,
        SUM(GREATEST(
-         NVL(s.BP_MENGE * v.VPK_GRMENGE, 0)
-         - NVL(r.RECEIVED_BASE, 0),
+         s.BP_MENGE * v.VPK_GRMENGE
+         - COALESCE((
+             SELECT SUM(p.LFP_MENGEGE)
+               FROM LIEFERPOS p
+               JOIN LIEFERSCHEIN l ON l.LFS_ID = p.LFS_ID
+              WHERE p.SB_NR = s.SB_ID
+                AND NVL(p.LFP_STATUS, 0) <> 64
+                AND NOT (l.LFS_STATUS = 32 AND NVL(l.LFS_RTS, 0) = 1)
+                AND p.LFP_MENGEGE > 0
+           ), 0)
+         - COALESCE((
+             SELECT SUM(p.LFP_MENGEGE)
+               FROM RECHPOS p
+               JOIN RECHNUNG l ON l.RNG_ID = p.RNG_ID
+              WHERE p.SB_NR = s.SB_ID
+                AND NVL(p.LFP_STATUS, 0) <> 64
+                AND NVL(p.LFP_MENGEGE, 0) <> 0
+           ), 0),
        0)) AS OPEN_QTY,
        SUM(GREATEST(
-         NVL(s.BP_MENGE * s.BP_EKP, 0)
-         - NVL(r.RECEIVED_VALUE, 0),
+         s.BP_MENGE * s.BP_EKP
+         - COALESCE((
+             SELECT SUM(p.LFP_EKP)
+               FROM LIEFERPOS p
+               JOIN LIEFERSCHEIN l ON l.LFS_ID = p.LFS_ID
+              WHERE p.SB_NR = s.SB_ID
+                AND NVL(p.LFP_STATUS, 0) <> 64
+                AND NOT (l.LFS_STATUS = 32 AND NVL(l.LFS_RTS, 0) = 1)
+                AND p.LFP_MENGEGE > 0
+           ), 0)
+         - COALESCE((
+             SELECT SUM(p.LFP_EKP)
+               FROM RECHPOS p
+               JOIN RECHNUNG l ON l.RNG_ID = p.RNG_ID
+              WHERE p.SB_NR = s.SB_ID
+                AND NVL(p.LFP_STATUS, 0) <> 64
+                AND NVL(p.LFP_MENGEGE, 0) <> 0
+           ), 0),
        0)) AS OPEN_VALUE
   FROM SAMMELPOS s
-  JOIN ARTIKEL art ON art.ART_ID = s.ART_ID
+  JOIN ARTIKEL a   ON a.ART_ID = s.ART_ID
   JOIN VPCKEINH v  ON v.VPK_ID = s.VPK_ID
   JOIN KOSTST k    ON k.KST_ID = s.KST_ID
-  LEFT JOIN (
-    SELECT PO_LINE_ID,
-           SUM(RECEIVED_BASE) AS RECEIVED_BASE,
-           SUM(RECEIVED_VALUE) AS RECEIVED_VALUE,
-           MIN(FIRST_RECEIPT) AS FIRST_RECEIPT,
-           MAX(LAST_RECEIPT) AS LAST_RECEIPT
-      FROM (
-        SELECT lp.SB_NR AS PO_LINE_ID,
-               SUM(lp.LFP_MENGEGE) AS RECEIVED_BASE,
-               SUM(lp.LFP_EKP) AS RECEIVED_VALUE,
-               MIN(ls.LFS_DATUM) AS FIRST_RECEIPT,
-               MAX(ls.LFS_DATUM) AS LAST_RECEIPT
-          FROM LIEFERPOS lp
-          JOIN LIEFERSCHEIN ls ON ls.LFS_ID = lp.LFS_ID
-         WHERE NVL(lp.LFP_STATUS, 0) <> 64
-           AND NOT (ls.LFS_STATUS = 32 AND NVL(ls.LFS_RTS, 0) = 1)
-           AND NVL(lp.LFP_MENGEGE, 0) > 0
-         GROUP BY lp.SB_NR
-        UNION ALL
-        SELECT rp.SB_NR,
-               SUM(rp.LFP_MENGEGE),
-               SUM(rp.LFP_EKP),
-               MIN(NVL(rp.LFS_DATUM, rg.RNG_DATUM)),
-               MAX(NVL(rp.LFS_DATUM, rg.RNG_DATUM))
-          FROM RECHPOS rp
-          JOIN RECHNUNG rg ON rg.RNG_ID = rp.RNG_ID
-         WHERE NVL(rp.LFP_STATUS, 0) <> 64
-           AND NVL(rp.LFP_MENGEGE, 0) <> 0
-         GROUP BY rp.SB_NR
-      )
-     GROUP BY PO_LINE_ID
-  ) r ON r.PO_LINE_ID = s.SB_ID
- WHERE s.BP_STATUS = 21
-   AND k.KST_INDEX LIKE '${WH_PREFIX}'
+ WHERE k.KST_INDEX LIKE '${WH_PREFIX}'
    AND (
      (s.BP_LTERM >= TO_DATE(:fixedFrom, 'YYYY-MM-DD')
       AND s.BP_LTERM <= TO_DATE(:fixedTo, 'YYYY-MM-DD'))
-     OR (r.LAST_RECEIPT >= TO_DATE(:fixedFrom, 'YYYY-MM-DD')
-         AND r.FIRST_RECEIPT <= TO_DATE(:fixedTo, 'YYYY-MM-DD'))
+     OR EXISTS (
+       SELECT 1
+         FROM LIEFERPOS lp
+         JOIN LIEFERSCHEIN ls ON ls.LFS_ID = lp.LFS_ID
+        WHERE lp.SB_NR = s.SB_ID
+          AND ls.LFS_DATUM >= TO_DATE(:fixedFrom, 'YYYY-MM-DD')
+          AND ls.LFS_DATUM <= TO_DATE(:fixedTo, 'YYYY-MM-DD'))
    )
- GROUP BY art.ART_NUMMER
+ GROUP BY a.ART_NUMMER
 HAVING SUM(GREATEST(
-         NVL(s.BP_MENGE * v.VPK_GRMENGE, 0)
-         - NVL(r.RECEIVED_BASE, 0), 0)) > 0
+         s.BP_MENGE * v.VPK_GRMENGE
+         - COALESCE((SELECT SUM(p.LFP_MENGEGE) FROM LIEFERPOS p JOIN LIEFERSCHEIN l ON l.LFS_ID = p.LFS_ID WHERE p.SB_NR = s.SB_ID AND NVL(p.LFP_STATUS, 0) <> 64 AND NOT (l.LFS_STATUS = 32 AND NVL(l.LFS_RTS, 0) = 1) AND p.LFP_MENGEGE > 0), 0)
+         - COALESCE((SELECT SUM(p.LFP_MENGEGE) FROM RECHPOS p JOIN RECHNUNG l ON l.RNG_ID = p.RNG_ID WHERE p.SB_NR = s.SB_ID AND NVL(p.LFP_STATUS, 0) <> 64 AND NVL(p.LFP_MENGEGE, 0) <> 0), 0),
+       0)) > 0
     OR SUM(GREATEST(
-         NVL(s.BP_MENGE * s.BP_EKP, 0)
-         - NVL(r.RECEIVED_VALUE, 0), 0)) > 0`,
+         s.BP_MENGE * s.BP_EKP
+         - COALESCE((SELECT SUM(p.LFP_EKP) FROM LIEFERPOS p JOIN LIEFERSCHEIN l ON l.LFS_ID = p.LFS_ID WHERE p.SB_NR = s.SB_ID AND NVL(p.LFP_STATUS, 0) <> 64 AND NOT (l.LFS_STATUS = 32 AND NVL(l.LFS_RTS, 0) = 1) AND p.LFP_MENGEGE > 0), 0)
+         - COALESCE((SELECT SUM(p.LFP_EKP) FROM RECHPOS p JOIN RECHNUNG l ON l.RNG_ID = p.RNG_ID WHERE p.SB_NR = s.SB_ID AND NVL(p.LFP_STATUS, 0) <> 64 AND NVL(p.LFP_MENGEGE, 0) <> 0), 0),
+       0)) > 0`,
       { fixedFrom, fixedTo })
 
     const out = new Map()
