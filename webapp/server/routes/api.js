@@ -4496,7 +4496,7 @@ async function withOpenPo(rows, filters, grain, admin) {
    * `insights/openPo.js` for why the filter has to land on 'CC Date' and what
    * happens when the range runs past the inventory feed.
    */
-  const held = await openPoByArticle(filters?.dateTo ?? null).catch((err) => {
+  const held = await openPoByArticle(filters?.dateTo ?? null, filters?.dateFrom ?? null).catch((err) => {
     console.warn(`  [open-po] ${err.message.slice(0, 90)}`)
     return null
   })
@@ -6345,7 +6345,7 @@ export async function componentLevel(req, res) {
         productionSourceByArticle(),
         ...(admin ? [packByArticle()] : []),
         ...(admin && !fine ? [safetyStockByArticle(), warehouseStockNow()] : []),
-        ...(poAdmin && !fine ? [openPoByArticle(window?.dateTo ?? null)] : []),
+        ...(poAdmin && !fine ? [openPoByArticle(window?.dateTo ?? null, window?.dateFrom ?? null)] : []),
         ...(!fine ? [storeStock({ dateFrom: window?.dateFrom, dateTo: window?.dateTo, buckets })] : []),
         purchasesByArticle(),
         transfersByArticle(),

@@ -101,8 +101,8 @@ const literal = (v) => v.map((x) => `"${String(x).replace(/"/g, '""')}"`).join('
  * Null when there is no inventory model to ask, so the caller leaves the
  * columns off rather than showing a page of blanks that look like missing data.
  */
-export async function openPoByArticle(dateTo = null) {
-  const mc = await openPoFromMc().catch((err) => {
+export async function openPoByArticle(dateTo = null, dateFrom = null) {
+  const mc = await openPoFromMc({ dateFrom, dateTo }).catch((err) => {
     console.warn(`  [open-po] MC Oracle failed, falling back to Power BI: ${String(err.message).slice(0, 80)}`)
     return null
   })

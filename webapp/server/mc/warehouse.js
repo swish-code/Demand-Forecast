@@ -184,27 +184,85 @@ export function clearLocationCache() {
 /**
  * Article number → { qty, value } outstanding with suppliers.
  *
- * Replaces openPo.js's Power BI read of [CC Open PO Qty] and
- * [CC Open PO Pending Value]. MC's own SB_GELIEF already nets receipts,
- * so bp_menge - sb_gelief is the open quantity.
+ * Calculates received quantity from actual delivery note + invoice lines
+ * (LIEFERPOS/RECHPOS), excluding status 64 duplicates and open returns —
+ * the same logic the Warehouse Inbound page uses. Does NOT use MC's own
+ * SB_GELIEF counter, which double-counts when a delivery note date is
+ * changed (old copy stays as status 64).
  */
-export async function openPoFromMc() {
+export async function openPoFromMc({ dateFrom, dateTo } = {}) {
   if (!oracleAvailable()) return null
 
-  return cached('mc:open-po:warehouse', async () => {
+  const hasWindow = dateFrom && dateTo
+  const cacheKey = `mc:open-po:warehouse:${dateFrom ?? 'all'}:${dateTo ?? 'all'}`
+  return cached(cacheKey, async () => {
+    const dateFilter = hasWindow
+      ? `
+   AND (
+     (s.BP_LTERM >= TO_DATE(:dateFrom, 'YYYY-MM-DD')
+      AND s.BP_LTERM <= TO_DATE(:dateTo, 'YYYY-MM-DD'))
+     OR (r.LAST_RECEIPT >= TO_DATE(:dateFrom, 'YYYY-MM-DD')
+         AND r.FIRST_RECEIPT <= TO_DATE(:dateTo, 'YYYY-MM-DD'))
+   )`
+      : ''
+    const binds = hasWindow ? { dateFrom, dateTo } : {}
+
     const rows = await mcSelectSafe(`
-      SELECT a.ART_NUMMER AS ARTICLE_NO,
-             SUM((s.BP_MENGE - s.SB_GELIEF) * v.VPK_GRMENGE) AS OPEN_QTY,
-             SUM((s.BP_MENGE - s.SB_GELIEF) * s.BP_EKP) AS OPEN_VALUE
-        FROM SAMMELPOS s
-        JOIN ARTIKEL a   ON a.ART_ID = s.ART_ID
-        JOIN VPCKEINH v  ON v.VPK_ID = s.VPK_ID
-        JOIN KOSTST k    ON k.KST_ID = s.KST_ID
-       WHERE s.BP_STATUS = 21
-         AND k.KST_INDEX LIKE '${WH_PREFIX}'
-       GROUP BY a.ART_NUMMER
-      HAVING SUM((s.BP_MENGE - s.SB_GELIEF) * v.VPK_GRMENGE) > 0
-          OR SUM((s.BP_MENGE - s.SB_GELIEF) * s.BP_EKP) > 0`)
+SELECT art.ART_NUMMER AS ARTICLE_NO,
+       SUM(GREATEST(
+         NVL(s.BP_MENGE * v.VPK_GRMENGE, 0)
+         - NVL(r.RECEIVED_BASE, 0),
+       0)) AS OPEN_QTY,
+       SUM(GREATEST(
+         NVL(s.BP_MENGE * s.BP_EKP, 0)
+         - NVL(r.RECEIVED_VALUE, 0),
+       0)) AS OPEN_VALUE
+  FROM SAMMELPOS s
+  JOIN ARTIKEL art ON art.ART_ID = s.ART_ID
+  JOIN VPCKEINH v  ON v.VPK_ID = s.VPK_ID
+  JOIN KOSTST k    ON k.KST_ID = s.KST_ID
+  LEFT JOIN (
+    SELECT PO_LINE_ID,
+           SUM(RECEIVED_BASE) AS RECEIVED_BASE,
+           SUM(RECEIVED_VALUE) AS RECEIVED_VALUE,
+           MIN(FIRST_RECEIPT) AS FIRST_RECEIPT,
+           MAX(LAST_RECEIPT) AS LAST_RECEIPT
+      FROM (
+        SELECT lp.SB_NR AS PO_LINE_ID,
+               SUM(lp.LFP_MENGEGE) AS RECEIVED_BASE,
+               SUM(lp.LFP_EKP) AS RECEIVED_VALUE,
+               MIN(ls.LFS_DATUM) AS FIRST_RECEIPT,
+               MAX(ls.LFS_DATUM) AS LAST_RECEIPT
+          FROM LIEFERPOS lp
+          JOIN LIEFERSCHEIN ls ON ls.LFS_ID = lp.LFS_ID
+         WHERE NVL(lp.LFP_STATUS, 0) <> 64
+           AND NOT (ls.LFS_STATUS = 32 AND NVL(ls.LFS_RTS, 0) = 1)
+           AND NVL(lp.LFP_MENGEGE, 0) > 0
+         GROUP BY lp.SB_NR
+        UNION ALL
+        SELECT rp.SB_NR,
+               SUM(rp.LFP_MENGEGE),
+               SUM(rp.LFP_EKP),
+               MIN(NVL(rp.LFS_DATUM, rg.RNG_DATUM)),
+               MAX(NVL(rp.LFS_DATUM, rg.RNG_DATUM))
+          FROM RECHPOS rp
+          JOIN RECHNUNG rg ON rg.RNG_ID = rp.RNG_ID
+         WHERE NVL(rp.LFP_STATUS, 0) <> 64
+           AND NVL(rp.LFP_MENGEGE, 0) > 0
+         GROUP BY rp.SB_NR
+      )
+     GROUP BY PO_LINE_ID
+  ) r ON r.PO_LINE_ID = s.SB_ID
+ WHERE s.BP_STATUS = 21
+   AND k.KST_INDEX LIKE '${WH_PREFIX}'${dateFilter}
+ GROUP BY art.ART_NUMMER
+HAVING SUM(GREATEST(
+         NVL(s.BP_MENGE * v.VPK_GRMENGE, 0)
+         - NVL(r.RECEIVED_BASE, 0), 0)) > 0
+    OR SUM(GREATEST(
+         NVL(s.BP_MENGE * s.BP_EKP, 0)
+         - NVL(r.RECEIVED_VALUE, 0), 0)) > 0`,
+      binds)
 
     const out = new Map()
     for (const r of rows) {
