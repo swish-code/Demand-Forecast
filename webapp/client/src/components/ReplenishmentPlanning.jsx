@@ -401,7 +401,7 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
     key: 'Open_PO_Qty',
     label: 'Pending Qty',
     hint:
-      'Units already ordered from suppliers but not yet received, as at the end of the selected date range.',
+      'Pending quantity on open POs only (ordered minus received). Rolling window: one year back to one year ahead of today. Warehouse only.',
     autoWidth: true,
     num: true,
     group: 'planstock',
@@ -411,7 +411,7 @@ const COLUMNS = (today, asOf, deliveries = 2) => [
       v === null || v === undefined ? (
         dash('No open purchase orders found for this article.')
       ) : (
-        <span title="Ordered and not yet received, net of part deliveries. POs raised on or before the end of the selected range.">{fmtQty(v)}</span>
+        <span title="Pending quantity on open POs only (ordered minus received). Rolling window: one year back to one year ahead of today. Warehouse only.">{fmtQty(v)}</span>
       ),
   },
   {
@@ -866,7 +866,7 @@ const GROUPS = {
       },
       {
         term: 'Pending Qty',
-        text: 'Units already ordered from suppliers and not yet received, net of part deliveries. As at the end of the selected range: POs raised on or before it count.',
+        text: 'Pending quantity on open POs only (ordered minus received). Rolling window: one year back to one year ahead of today. Warehouse only.',
       },
       {
         term: 'DTL',

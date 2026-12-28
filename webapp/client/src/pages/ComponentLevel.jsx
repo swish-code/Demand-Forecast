@@ -2094,7 +2094,7 @@ const COLUMNS = [
           –
         </span>
       ) : (
-        <span title="Units ordered from suppliers and not yet received, in the article’s base unit. From the Inventory Control model’s own [CC Open PO Qty] measure, which nets deliveries off through the PO lifecycle. Warehouse locations only, counting POs raised on or before the end of the selected range.">
+        <span title="Pending quantity on open POs only (ordered minus received). Rolling window: one year back to one year ahead of today. Warehouse only.">
           {fmtQty(v)}
         </span>
       ),
@@ -2684,11 +2684,11 @@ const HELP = {
     },
     {
       term: 'Pending PO',
-      text: 'Units ordered from suppliers and not yet received.',
+      text: 'Pending quantity on open POs only (ordered minus received). Rolling window: one year back to one year ahead of today. Warehouse only.',
       formula:
-        "[CC Open PO Qty], grouped on 'CC Item Location'[Article No.], warehouse locations only, with 'CC Date'[Movement Date] filtered to the end of the selected range.",
+        'SUM(GREATEST(ordered - delivered, 0)) per PO line, warehouse locations only.',
       example:
-        'The Inventory Control model’s own [CC Open PO Qty] measure, which nets deliveries off through the PO lifecycle - so this column and that dashboard agree by construction. Switched to it on 17 Sep 2026 from a hand-rolled join that agreed with it on 399 of 411 articles. It DOES move with the date range: POs raised on or before the end of the selected range count, clamped to the last day the inventory feed holds.',
+        'Uses a fixed rolling window of one year before and after today, independent of the page date slicer. Each PO line is floored at zero before summing so over-deliveries on one line cannot reduce the pending total of another.',
     },
     {
       term: 'Store SOH',
