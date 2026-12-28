@@ -670,7 +670,7 @@ const FORMULAS = {
   Plan_WH_SOH:
     "Warehouse closing stock on the latest day the feed recorded THIS article, warehouse locations only - the feed's own last day for most, and the day it emptied for an article that has run out, since the feed stops reporting an article at nil. The cell names the day where it is earlier. A CURRENT balance, not the range's closing balance. Never the shops' Store SOH",
   Open_PO_Qty:
-    "Source: [CC Open PO Qty] in the Inventory Control model, grouped on 'CC Item Location'[Article No.], warehouse locations only, POs raised on or before the end of the selected range",
+    'Pending quantity on open POs only (ordered minus received), from one year ago to one year ahead of today. Warehouse only.',
   DTL: 'MAX(0, SOH + Pending Qty) / Per day qty. Warehouse stock only',
   OOS_Date: 'TODAY + DTL',
   Target_Cover:

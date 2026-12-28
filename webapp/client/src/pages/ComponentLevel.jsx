@@ -2078,7 +2078,7 @@ const COLUMNS = [
   {
     key: 'Open_PO_Qty',
     label: 'Pending PO',
-    hint: 'Units already ordered from suppliers but not yet received, after taking off anything part-delivered. Warehouse only, as at the end of the selected date range.',
+    hint: 'Pending quantity on open POs only (ordered minus received), from one year ago to one year ahead of today. Warehouse only.',
     autoWidth: true,
     num: true,
     group: 'whstock',
